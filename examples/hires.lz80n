@@ -1,0 +1,99 @@
+-- hires.lz80n -- the graphics screen in 320x240 and 640x240
+--
+--  * layer2_mode(L2_320): 320x240 pixels, the whole screen
+--  * layer2_mode(L2_640): 640x240 pixels; the pixels are half as wide as
+--    they are tall
+--  * layer2_width() / layer2_height() tell the size; every drawing
+--    function takes x up to 639
+--  * palette() sets colours of the 64-colour palette
+--
+-- Keys: SPACE = switch 320x240 / 640x240, P = normal / dimmed colours
+
+-- Colour i is palette entry i. Entries 0..15 get 16 chosen colours; the
+-- dimmed set is a darker copy of them.
+byte red[] = {0, 7, 7, 7, 4, 0, 0, 0, 3, 7, 7, 1, 2, 4, 6, 7}
+byte green[] = {0, 0, 3, 7, 7, 7, 4, 0, 0, 5, 7, 1, 2, 4, 6, 7}
+byte blue[] = {1, 0, 0, 0, 0, 1, 3, 3, 3, 3, 3, 0, 1, 1, 2, 3}
+
+function dim(byte c) -> byte
+    return (c >> 1) & 0x6C | (c & 3) >> 1
+end
+
+-- the 64 colours: entries 0..15 the chosen colours in 640x240, the
+-- RRGGBB colours otherwise; dimmed when `dark`
+function load_palette(bool wide, bool dark)
+    for i = 0, 63 do
+        byte c = byte(i & 0x30) << 2 | byte(i & 0x0C) << 1 | byte(i & 3)
+        if wide and i < 16 then c = rgb(red[i], green[i], blue[i]) end
+        if dark then c = dim(c) end
+        palette(PAL_LAYER2, byte(i), c)
+    end
+end
+
+function scene()
+    word w = layer2_width()
+    word h = layer2_height()
+    bool wide = w == 640
+    byte bg = rgb(0, 0, 1)
+    byte fg = rgb(7, 7, 3)
+    if wide then
+        bg = 0
+        fg = 15
+    end
+    layer2_clear(bg)
+    -- colour bars along the bottom
+    if wide then
+        for i = 0, 15 do
+            fill_rect(word(i) * 40, 200, 40, 40, i)
+        end
+    else
+        for x = 0, 319 do
+            vline(x, 200, 40, byte(x * 4 / 5))
+        end
+    end
+    -- a frame around the whole display and the diagonals
+    rect(0, 0, w, h, fg)
+    line(0, 0, w - 1, 199, fg)
+    line(w - 1, 0, 0, 199, fg)
+    -- circles across the full width
+    byte c = 3
+    for k = 0, 4 do
+        sword cx = sword(w / 10 + word(k) * (w / 5))
+        if wide then c = byte(k + 2) else c = rgb(byte(k + 3), byte(7 - k), 1) end
+        -- 640x240 pixels are half as wide: twice the radius across
+        byte rx = 36
+        if wide then rx = 72 end
+        fill_ellipse(cx, 110, rx, 36, c)
+        ellipse(cx, 110, rx + rx / 4, 44, fg)
+    end
+    at(1, 2)
+    write(w, " x ", h, "   ")
+end
+
+byte mode = L2_320
+bool dark = false
+layer2_mode(mode)
+load_palette(false, false)
+cls()
+ink(BRIGHT_WHITE)
+at(29, 2)
+write("SPACE: 320 / 640    P: dimmed colours")
+scene()
+while true do
+    vsync()
+    if key(KEY_SPACE) then
+        if mode == L2_320 then mode = L2_640 else mode = L2_320 end
+        layer2_mode(mode)
+        load_palette(mode == L2_640, dark)
+        ink(BRIGHT_WHITE)
+        at(29, 2)
+        write("SPACE: 320 / 640    P: dimmed colours")
+        scene()
+        while key(KEY_SPACE) do vsync() end
+    end
+    if key(KEY_P) then
+        dark = not dark
+        load_palette(mode == L2_640, dark)
+        while key(KEY_P) do vsync() end
+    end
+end

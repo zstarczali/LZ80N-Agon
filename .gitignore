@@ -1,0 +1,7 @@
+compiler/target/
+*.asm
+*.lst
+*.bin
+*.sym
+*.vsix
+*.pyc

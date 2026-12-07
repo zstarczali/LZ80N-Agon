@@ -1,0 +1,43 @@
+-- text.lz80n -- text on the Agon's screen
+-- print, write, at and 16 ink colours, in the screen mode MOS is in.
+
+ink(BRIGHT_WHITE)
+print("LZ80N text output")
+ink(WHITE)
+print("print, write, at, ink: VDU text of the VDP")
+print("")
+
+-- the full character set
+ink(BRIGHT_CYAN)
+print("Character set:")
+ink(WHITE)
+for c = 32, 127 do
+    at(4 + (c - 32) / 32, 4 + (c - 32) % 32)
+    write(chr(c))
+end
+at(8, 0)
+
+-- all 16 inks
+ink(BRIGHT_CYAN)
+print("Inks:")
+for k = 0, 15 do
+    ink(k)
+    at(9 + k / 8, (k % 8) * 5)
+    write("ink", k)
+end
+at(12, 0)
+ink(BRIGHT_YELLOW)
+print("The quick brown fox jumps over")
+print("THE LAZY DOG. the lazy dog!")
+print("0123456789 +-*/ = <> () [] {} ?! @#$%&")
+ink(WHITE)
+
+-- a colour cycling counter, updated every frame
+word n = 0
+while true do
+    vsync()
+    at(16, 0)
+    ink(byte(n >> 3) & 7 + 8)
+    write("frame ", n, "   ")
+    n += 1
+end

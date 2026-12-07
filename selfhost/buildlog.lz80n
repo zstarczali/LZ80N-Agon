@@ -1,0 +1,352 @@
+-- selfhost/buildlog.lz80n - the build log of the compiler's stages
+--
+-- Every stage writes its messages to the screen and to build.log. A stage
+-- started by the one before shows the log so far first, so the screen reads
+-- like one command line session; the IDE shows the log after a compile.
+-- The lexer (the first stage) starts a new log.
+--
+-- The screen is the 80x32 text mode with the IDE's small font (on the Agon:
+-- mode 0, 80x60 characters, 16 colours), made to look like the IDE with a
+-- window for the log.
+--
+-- A line is built in log_buf (log_s, log_n, log_c, log_time), then log_end
+-- writes it (no string temporaries: the code generator counts them).
+
+word log_t0 = 0
+byte log_row = 0            -- the next screen row
+byte log_buf[256]
+byte log_len = 0
+
+function log_c(byte c)
+    if log_len < 250 then
+        log_buf[log_len] = c
+        log_len += 1
+    end
+end
+
+function log_s(string s)
+    byte i = 0
+    while i < len(s) do
+        log_c(asc(s, i))
+        i += 1
+    end
+end
+
+function log_n(word v)
+    byte d[5]
+    byte n = 0
+    while v >= 10 do
+        d[n] = byte(v % 10)
+        n += 1
+        v = v / 10
+    end
+    log_c('0' + byte(v))
+    while n > 0 do
+        n -= 1
+        log_c('0' + d[n])
+    end
+end
+
+const LOG_HZ = 60     -- frames a second
+
+-- the time since log_start: " (1.2 s)"
+function log_time()
+    word t = frames() - log_t0
+    log_s(" (")
+    log_n(t / LOG_HZ)
+    log_c('.')
+    log_n((t % LOG_HZ) / (LOG_HZ / 10))
+    log_s(" s)")
+end
+
+-- The screen is the IDE's as it was when the compile started (ide.scr: the
+-- characters and colours of the screen, written by the IDE), with a window with the
+-- log in the middle; without ide.scr, a menu bar and a status line like the
+-- IDE's. The window's colours are pairs 48..55, after the IDE's.
+const LB_X = 6              -- the window: columns 6..73, rows 22..37
+const LB_W = 68
+const LB_Y = 22
+const LB_ROWS = 14          -- log rows 23..36
+const LS_ROW = 59   -- the status line
+const LB_TEXT = 64          -- characters of a log row
+-- colour pairs (attribute = pair * 2)
+const LA_MENU = 100
+const LA_TITLE = 102
+const LA_STATUS = 104
+const LA_BOX = 106
+const LA_CYAN = 108
+const LA_RED = 110
+byte log_name[64]           -- the program's name (from ide.on)
+byte log_nlen = 0
+
+-- The IDE's mouse arrow (sprite 0) moves during the compile too: the frame
+-- interrupt moves it, from where it was (ide.ptr: shown, x, y; each stage
+-- writes it again for the next one and for the IDE)
+word ms_x = 0
+word ms_y = 0
+bool ms_on = false
+byte ms_buf[5]
+
+-- where the arrow is, for the next program
+function log_mouse_save()
+    if not ms_on then return end
+    ms_on = false
+    ms_buf[0] = 1
+    ms_buf[1] = byte(ms_x & 255)
+    ms_buf[2] = byte(ms_x >> 8)
+    ms_buf[3] = byte(ms_y & 255)
+    ms_buf[4] = byte(ms_y >> 8)
+    byte h = file_open("ide.ptr", FILE_WRITE)
+    if h == FILE_ERROR then return end
+    file_write(h, addr(ms_buf), 5)
+    file_close(h)
+end
+
+-- the program's name (ide.on)
+function log_read_name()
+    log_nlen = 0
+    byte h = file_open("ide.on", FILE_READ)
+    if h ~= FILE_ERROR then
+        word c = file_getc(h)
+        while c ~= FILE_EOF and c ~= 10 and log_nlen < 60 do
+            log_name[log_nlen] = byte(c)
+            log_nlen += 1
+            c = file_getc(h)
+        end
+        file_close(h)
+    end
+    if log_nlen == 0 then
+        byte k = 0
+        while k < 8 do
+            log_name[k] = asc("in.lz80n", k)
+            k += 1
+        end
+        log_nlen = 8
+    end
+end
+
+-- is "error" or "cannot" in the line?
+function log_bad() -> bool
+    byte i = 0
+    while i + 5 <= log_len do
+        if log_buf[i] == 'e' and log_buf[i + 1] == 'r' and log_buf[i + 2] == 'r' and log_buf[i + 3] == 'o' and log_buf[i + 4] == 'r' then return true end
+        if i + 6 <= log_len and log_buf[i] == 'c' and log_buf[i + 1] == 'a' and log_buf[i + 2] == 'n' and log_buf[i + 3] == 'n' and log_buf[i + 4] == 'o' and log_buf[i + 5] == 't' then return true end
+        i += 1
+    end
+    return false
+end
+
+-- a line on the screen only
+function log_note(string s)
+    log_s(s)
+    log_show()
+end
+
+-- the line on the screen and at the end of build.log
+function log_end()
+    byte h = file_open("build.log", FILE_APPEND)
+    if h ~= FILE_ERROR then
+        log_buf[log_len] = 10
+        file_write(h, addr(log_buf), log_len + 1)
+        file_close(h)
+    end
+    log_show()
+end
+
+function log_say(string s)
+    log_s(s)
+    log_end()
+end
+
+-- the start of a stage: the log so far on the screen (fresh: a new log)
+function log_start(bool fresh)
+    log_t0 = frames()
+    log_len = 0
+    log_screen()
+    if fresh then
+        if file_exists("build.log") then file_delete("build.log") end
+        return
+    end
+    byte h = file_open("build.log", FILE_READ)
+    if h == FILE_ERROR then return end
+    word c = file_getc(h)
+    while c ~= FILE_EOF do
+        if c == 10 then log_show() else log_c(byte(c)) end
+        c = file_getc(h)
+    end
+    file_close(h)
+    log_len = 0
+end
+
+-- the file of a stage: "lexer" -> "lexer.bin"
+function stage(string name) -> string
+    return name .. ".bin"
+end
+
+-- start the next program (file_run); a message when it cannot
+function log_exec(string nex)
+    log_mouse_save()
+    if not file_run(nex) then
+        log_s("cannot start ")
+        log_s(nex)
+        log_s(", error ")
+        log_n(file_status)
+        log_end()
+    end
+end
+
+-- the colours (foreground, background) of the pairs LA_DIM..LA_RED in the
+-- 16-colour palette
+const LA_DIM = 96
+byte la_fg[8] = {8, 8, 0, 4, 0, 15, 14, 9}
+byte la_bg[8] = {4, 4, 7, 7, 6, 4, 4, 4}
+
+-- a byte to the VDP
+function lvdu(byte b)
+    asm
+        ld a,(p_lvdu_b)
+        rst.lis $10
+    end
+end
+
+-- the colours of attribute a
+function lattr(byte a)
+    byte i = (a - LA_DIM) >> 1
+    lvdu(17)
+    lvdu(la_fg[i])
+    lvdu(17)
+    lvdu(128 + la_bg[i])
+end
+
+-- the text cursor to (r, c), the colours of attribute a
+function lpos(byte r, byte c, byte a)
+    lvdu(31)
+    lvdu(c)
+    lvdu(r)
+    lattr(a)
+end
+
+-- n cells from (r, c): the character ch, attribute a
+function lfill(byte r, byte c, byte n, byte ch, byte a)
+    lpos(r, c, a)
+    byte j = 0
+    while j < n do
+        lvdu(ch)
+        j += 1
+    end
+end
+
+function ltext(byte r, byte c, string t, byte a)
+    lpos(r, c, a)
+    byte j = 0
+    while j < len(t) and c + j < 80 do
+        lvdu(asc(t, j))
+        j += 1
+    end
+end
+
+-- the program's name behind the window (no IDE screen)
+function log_backdrop()
+    -- the menu bar, the status line
+    lfill(0, 0, 80, ' ', LA_MENU)
+    ltext(0, 1, "File  Edit  Search  Build  Help", LA_MENU)
+    ltext(0, 35, "LZ80N IDE", LA_TITLE)
+    byte k = 0
+    lpos(0, 79 - log_nlen, LA_MENU)
+    while k < log_nlen do
+        lvdu(log_name[k])
+        k += 1
+    end
+    lfill(LS_ROW, 0, 80, ' ', LA_STATUS)
+    ltext(LS_ROW, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+end
+
+-- the screen: 80x32 text mode, the small font, the IDE's look, the window
+byte log_mode = 0
+
+function log_screen()
+    -- mode 0 (640x480, 80x60 characters) unless it is that already
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$27)       ; sysvar_scrMode
+        ld (g_log_mode),a
+        pop ix
+    end
+    if log_mode ~= 0 then
+        lvdu(22)
+        lvdu(0)
+    end
+    lvdu(23)                      -- no text cursor
+    lvdu(1)
+    lvdu(0)
+    lvdu(23)                      -- no scrolling at the bottom right
+    lvdu(16)
+    lvdu(1)
+    lvdu(0xFE)
+    log_read_name()
+    log_backdrop()
+    log_window()
+end
+
+-- the window: a title row, the log rows, a bottom row
+function log_window()
+    byte r = LB_Y
+    while r < LB_Y + LB_ROWS + 2 do
+        lfill(r, LB_X, LB_W, ' ', LA_BOX)
+        r += 1
+    end
+    lfill(LB_Y, LB_X, LB_W, ' ', LA_MENU)
+    ltext(LB_Y, LB_X + 2, "Compiling ", LA_MENU)
+    byte k = 0
+    lpos(LB_Y, LB_X + 12, LA_TITLE)
+    while k < log_nlen and k < 50 do
+        lvdu(log_name[k])
+        k += 1
+    end
+    log_row = 0
+end
+
+-- the line in the window (LB_TEXT characters a row; the window scrolls):
+-- the first line in cyan, errors in red, the others white
+function log_show()
+    byte at_ = LA_BOX
+    if log_len >= 5 and log_buf[0] == 'L' and log_buf[1] == 'Z' then at_ = LA_CYAN end
+    if log_bad() then at_ = LA_RED end
+    byte i = 0
+    bool first = true
+    while first or i < log_len do
+        first = false
+        if log_row >= LB_ROWS then
+            -- up one row: a text viewport on the log rows, a line feed
+            -- at its bottom
+            lattr(LA_BOX)
+            lvdu(28)
+            lvdu(LB_X)
+            lvdu(LB_Y + LB_ROWS)
+            lvdu(LB_X + LB_W - 1)
+            lvdu(LB_Y + 1)
+            lvdu(31)
+            lvdu(0)
+            lvdu(LB_ROWS - 1)
+            lvdu(10)
+            lvdu(26)
+            log_row = LB_ROWS - 1
+        end
+        lpos(LB_Y + 1 + log_row, LB_X + 2, at_)
+        byte ax = 0
+        while ax < LB_TEXT do
+            byte ch = ' '
+            if i < log_len then
+                ch = log_buf[i]
+                if ch < 32 then ch = ' ' end
+                i += 1
+            end
+            lvdu(ch)
+            ax += 1
+        end
+        log_row += 1
+    end
+    log_len = 0
+end
+

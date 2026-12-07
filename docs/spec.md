@@ -1,0 +1,599 @@
+# LZ80N 1.0 - implemented language and decisions
+
+This is the *working* specification for what `lz80nc` 1.0 implements for
+the Agon Light and the Agon Console8. It turns the open questions of the
+design document into concrete (and revisable) decisions. Anything not
+listed here is not implemented yet.
+
+## Toolchain
+
+* Host cross-compiler written in Rust (`compiler/`, binary `lz80nc`).
+* Output: eZ80 assembly (`.asm`, `DEVICE AGON`), assembled by the built-in
+  eZ80 assembler (`compiler/src/asm/`) into a MOS executable (`.bin`,
+  loaded and started at `$040000` in ADL mode, the `MOS` header at
+  `$040040`).
+* `lz80nc prog.lz80n [-o out.bin] [-S] [-O0] [--sym]` — `-S` stops after
+  the `.asm`; an `.asm` input is assembled as it is.
+
+## Lexical
+
+* Line comments `-- ...`, block comments `--[[ ... ]]`.
+* Integers: `123`, `0x7F`, `$7F`, `0b1010`, `_` separators allowed.
+* Decimal literals `1.5` are `fixed` (see below).
+* Strings `"..."` with `\n \t \\ \" \0` escapes, up to 255 characters.
+* Character literals `'a'`, `'\n'` are integer constants (the ASCII code).
+* Newlines and indentation are insignificant; blocks end with `end`.
+
+## Types
+
+| Type    | Size | Notes |
+|---------|------|-------|
+| `bool`  | 1    | 0 / 1; not interchangeable with integers |
+| `byte`  | 1    | unsigned |
+| `sbyte` | 1    | signed (two's complement) |
+| `word`  | 2    | unsigned, little endian |
+| `sword` | 2    | signed |
+| `fixed` | 2    | signed 8.8 fixed point: -128 .. 127.996, step 1/256 |
+| `string` | 65  | up to 64 characters (length byte + text), copied by value |
+| `long`  | 4    | signed 32-bit (see 32-bit types) |
+| `fixed16` | 4  | signed 16.16 fixed point |
+
+### Fixed point (`fixed`)
+
+There is no floating point: the eZ80 has no FPU and a software float costs
+hundreds to thousands of cycles per operation. `fixed` is a 16-bit
+8.8 number (raw value / 256), which is what games use for smooth
+movement, speeds and gravity.
+
+* Literals with a decimal point are `fixed`: `1.5`, `-0.25`, `0.1` (stored
+  rounded: 0.1 is 26/256 = 0.1016, so ten times 0.1 is 1.02).
+  `const G = 0.2` declares a fixed constant.
+* Integer constants adapt: `f + 1`, `f > 2`, `fixed v = 0`.
+* Integer *variables* never mix implicitly with `fixed` in `+ - %` and
+  comparisons: write `fixed(n)`. Exceptions, because they are exact and
+  cheap: `fixed * integer`, `integer * fixed` and `fixed / integer` are
+  plain 16-bit operations (`v * 2` is one `ADD HL,HL`).
+* `fixed * fixed` and `fixed / fixed` use runtime routines (`MLT`
+  based; results truncated toward zero, overflow wraps, `/ 0` gives 127.99).
+* Conversions: `fixed(n)` from an integer; `sword(f)`, `byte(f)` … floor;
+  `round(f)` → `sword` rounds half up.
+* `print`/`write` show up to two decimals: `1.5`, `-0.38`, `3`.
+* Bitwise operators and `~` are not allowed on `fixed`; `<< >>` scale by
+  powers of two.
+
+### Math functions
+
+| Call | Types | |
+|------|-------|---|
+| `abs(x)` | any number | type of `x` |
+| `min(a, b)`, `max(a, b)` | any numbers | common type |
+| `clamp(x, lo, hi)` | any numbers | `min(max(x, lo), hi)` |
+| `sqrt(x)` | integer → `byte`; `fixed` → `fixed` | bit-by-bit square root (negative fixed → 0) |
+| `sin(a)`, `cos(a)` | `byte` angle → `fixed` | 256 units per turn (64 = 90°), table lookup |
+| `atan2(y, x)` | `sword` or `fixed` → `byte` angle | 0 = +x, 64 = +y; ~1 unit precision |
+| `round(f)` | `fixed` → `sword` | |
+| `random(n)` | | see hardware intrinsics |
+
+With constant arguments `abs`, `min`, `max` and `clamp` are folded at
+compile time. The sine and arctangent tables (≈ 0.6 KB) are only included
+when `sin`, `cos` or `atan2` is used. Angles fit in a `byte`, so they wrap
+around for free: `angle += 1`.
+
+### Arithmetic rules (decided)
+
+* All integer arithmetic **wraps** (modulo 2^8 / 2^16). No overflow traps.
+* An operation is evaluated at the width of the **destination** (the
+  variable, parameter or return type it flows into), never narrower than its
+  operands. So `function add(byte a, byte b) -> word  return a + b  end`
+  widens `a` and `b` to 16 bits first and `add(200, 100)` is `300`.
+* Signedness: an operation is signed if any operand or the destination is
+  signed. Byte→word widening sign-extends signed values, zero-extends
+  unsigned ones.
+* Implicit **widening** is allowed; implicit **narrowing** is an error.
+  Use a cast: `byte(w)`, `sbyte(x)`, `word(x)`, `sword(x)` (truncates).
+  Same-width signedness changes (`word` ↔ `sword`) are implicit.
+* Integer constants are untyped and take the type of the context; they
+  must fit (8-bit: -128..255, 16-bit: -32768..65535).
+* Division truncates toward zero; `%` takes the sign of the dividend.
+  Division by a constant zero is a compile error; at run time `x / 0`
+  gives `$FFFF` (remainder = dividend).
+* Shift counts use the low 5 bits; `>>` is
+  arithmetic for signed and logical for unsigned types.
+* Conditions must be `bool` — Lua's "0 is true" rule is deliberately **not**
+  adopted; write `x ~= 0`.
+
+Operator precedence (low → high): `or`, `and`, comparisons
+(`== ~= != < <= > >=`), `|`, `~` (xor), `&`, `<< >>`, `+ -`, `* / %`,
+unary (`- not ~`).
+
+## Declarations and statements
+
+```lua
+byte lives = 3          -- typed variable
+var x = 1000            -- inferred (word)
+const SPEED = 2         -- compile-time constant (folded)
+byte buf[64]            -- fixed-size array
+byte t[] = {1, 2, 3}    -- initialised array (size from the list)
+byte m[4][8]            -- multi-dimensional (up to 4), m[y][x], row-major
+far byte big[20000]     -- array outside the data segment (24-bit addresses)
+
+x = x + 1               -- also += -= *= /= %= &= |= <<= >>=
+if c then ... elseif d then ... else ... end
+while c do ... end
+for i = a, b [, step] do ... end   -- inclusive; step is a nonzero constant
+break
+return [expr]
+asm ... end             -- raw eZ80 assembly lines
+```
+
+* Top-level declarations are globals, visible to all functions.
+  Declarations inside blocks are local to the block.
+* Uninitialized scalar variables are zero-initialized; arrays start at zero
+  when the program is loaded.
+* Array initializers `{...}`: compile-time constants of the element type
+  (strings: literals / string constants). Missing values are 0 / `""`.
+  Globals: the values are emitted as data (no code). Locals: copied from a
+  constant table with `LDIR` each time the declaration runs. `name[]`
+  takes the size from the list. Arrays of structs: one `{...}` per
+  element (fields in order, nested lists for nested structs / array fields).
+  Multi-dimensional: nested lists are rows (`{{1,2},{3,4}}`) or one flat
+  list; only the first size may be `[]`.
+* `asset name = image("file.png")`: a picture (<= 256 x 255) converted to
+  RGBA2222 pixels, stored after the code (24-bit `dl` address in its
+  descriptor `a_NAME`: loaded flag, buffer id, width, height, address,
+  length). On first use it is sent to the VDP as a bitmap (buffer commands
+  `VDU 23,0,&A0`); `draw_image(name, x, y)` then draws it (clipped,
+  transparent pixels skipped); `draw_image_part(name, x, y, sx, sy, w, h)`
+  draws the w x h rectangle at (sx, sy) of the picture (x, y: sword; the
+  rest word; clipped to the picture, then like a whole picture);
+  `image_width` / `image_height` are compile-time constants.
+* `far` arrays (top level, numeric/bool elements, <= 64 KB): after the code
+  and the pictures. Arrays with an initialiser are part of the image;
+  the others are `far_NAME equ __program_end + offset` and are cleared at
+  startup, except `far noinit` arrays (no initialiser; they hold garbage
+  until written; `noinit` is a word only after `far`). The end of the
+  last one is checked against `$0AF000` (`ASSERT`). Element access: the
+  16-bit byte offset is widened to 24 bits and added to the base
+  (`ld.lil hl,far_NAME / add.lil hl,de`, a constant index folds into one
+  `ld.lil hl,far_NAME+off`), then `.lil` loads / stores. Values are
+  evaluated before the address. No place()/by-ref/addr() for far elements.
+* Reserved names: keywords, type names, `self`, built-in functions, built-in
+  constants, and the public names of the standard modules (always, even
+  when the module is not used) plus the `snd_` prefix
+  (`prelude::LIBRARY_NAMES`). Field and method names are not restricted.
+  See the manual, section 3.5.
+* `for`: the loop variable is a new local typed from the bounds; the end
+  value is evaluated once; the loop never overflows (`for i = 0, 255` on a
+  `byte` runs exactly 256 times).
+* Array indexes are not bounds-checked at run time; constant indexes are
+  checked at compile time.
+* Compound assignment to `a[expr]` evaluates `expr` twice.
+
+## Structs and classes
+
+```lua
+struct Vec2
+    sbyte x
+    sbyte y
+end
+
+class Ball                 -- a class is a struct with methods
+    byte x = 16            -- field defaults: compile-time constants
+    Vec2 vel               -- nested struct
+    byte trail[8]          -- array field (size: any constant expression)
+
+    function move() -> bool
+        self.x += self.vel.x
+        return self.x > 31
+    end
+end
+
+Ball balls[3]              -- arrays of structs
+balls[i].vel.x = -1
+if balls[i].move() then ... end
+```
+
+* Type names start with an upper-case letter. A struct may contain
+  primitives, arrays, and previously declared structs (not itself).
+* Layout is **packed** in declaration order, no padding.
+  `struct PlayerState  word x  word y  byte health  byte lives  end` is 6 bytes.
+* **Value semantics for storage**: every struct variable owns its storage;
+  `a = b` copies the whole struct (`LDIR`).
+* **Reference semantics for parameters**: struct/class parameters, and
+  `self`, are passed by address (2 bytes), so a function can modify the
+  caller's object (like Lua tables). Struct values are returned through a
+  static buffer per function (`r_<fn>`, HL = its address); the caller copies it.
+* **Struct values**: `{...}` lists (constant: an image in the data, else
+  field by field) and constructors `T(args)`: the default image `sd_T` is
+  copied in, then `init(args)` is called if `T` has one, else the args go
+  to the fields in order. Temporaries are hidden static (frame) variables.
+* Field defaults are stored each time the declaration executes (globals at
+  their place in the main program, locals on every entry to the block).
+  Without defaults, globals start at zero.
+* Methods are ordinary functions with a hidden first parameter `self`;
+  `obj.m(args)` is a direct `CALL`. `class B extends A`: A's fields come
+  first at the same offsets, methods are inherited unless redefined;
+  `super.m()` / `A.m(obj)` call a given version. A `B` is accepted where an
+  `A` is expected. Binding is static: no virtual dispatch.
+  Inside a method, fields are always accessed via `self.`.
+* Address computation picks the cheapest form: constant offsets fold
+  into the address at assembly time; a `byte` index into an array of
+  non-power-of-two-sized elements uses one `MLT`.
+
+## Strings
+
+```lua
+string name = "Agon"
+string s = "Hello, " .. name .. "! " .. 42     -- numbers are formatted like print
+if s ~= "" and find(s, "Agon") ~= NOT_FOUND then print(upper(s)) end
+```
+
+* A `string` variable, field or array element holds up to **64**
+  characters: a length byte followed by the text (65 bytes). There is no
+  heap and no garbage collector; longer results are **truncated** at 64.
+* Assignment copies the text (`a = b`, `a = "x" .. a` are safe: the
+  right side is built in a temporary first). Globals start empty, locals
+  are emptied on each entry to their declaration.
+* `..` concatenates (precedence between shifts and `+ -`, as in Lua).
+  Numbers, `fixed` values and bools on either side are converted to text.
+* `==`, `~=`, `<`, `<=`, `>`, `>=` compare in dictionary (byte) order.
+* String parameters are passed **by reference** (like structs): a function
+  that assigns to its parameter changes the caller's variable.
+  Functions can return strings (`-> string`); the result lives in a
+  per-function buffer and is copied by the caller when needed.
+* Positions are 0-based.
+* `const TITLE = "text"` declares a string constant.
+* String **literals** (and constants) may be up to 255 characters, so long
+  texts and tunes can be printed or played directly; storing one in a
+  `string` variable keeps the first 64 characters.
+
+| Function | Result | |
+|----------|--------|---|
+| `len(s)` | byte | number of characters |
+| `sub(s, from, count)` | string | substring; clipped to the end of `s` |
+| `find(s, t)` | byte | first position of `t` in `s`, `NOT_FOUND` (255) if absent |
+| `val(s)` | sword | leading decimal number (`"-45"` → -45, `"7up"` → 7, `""` → 0) |
+| `str(x)` | string | number / fixed / bool as text, like `print` |
+| `asc(s, i)` | byte | character code at `i` (0 outside the string) |
+| `chr(c)` | string | one-character string |
+| `upper(s)`, `lower(s)` | string | ASCII letters converted |
+
+`print` and `write` accept string expressions. Internally the print
+routines write through a redirectable output (`rt_emit`), so formatting a
+number into a string and printing it use the same code.
+
+## Sound (standard module)
+
+**9 channels** on the VDP's audio system (channels 0..8, `VDU 23,0,&85`).
+For the notation they form three groups of three (channel = group × 3 +
+voice), each with the registers of a three-voice sound chip: tone periods
+(0..5), noise period (6), mixer (7) and volumes (8..10). `rt_ay_write`
+keeps the registers and sends a channel's waveform (square / noise),
+frequency (109375 / period Hz) and volume (logarithmic table) when they
+change.
+
+| Call | |
+|------|---|
+| `tone(ch, period)` | square wave; frequency = 109375 / period Hz (period 1..4095) |
+| `noise(ch, period)` | noise, period 0..31 (one noise setting per group) |
+| `volume(ch, v)` | 0..15 |
+| `sound_off(ch)`, `sound_reset()` | silence one channel / everything (also stops tunes) |
+| `note_period(n)` → word | period of note `n` = octave × 12 + semitone (C4 = 48, A4 = 57 = 440 Hz) |
+| `beep(ch, note, frames)` | play a note for a number of frames, **without waiting** |
+| `play(ch, tune)` / `play_loop(ch, tune)` | play a tune in the background (once / repeating) |
+| `playing(ch)` → bool | a beep or tune is still running |
+| `ay_write(chip, reg, value)` | raw register write (group 0..2, register 0..10) |
+
+Tunes use a notation close to BASIC's `PLAY` command:
+
+| | |
+|---|---|
+| `c d e f g a b` | note; `#` or `+` sharp, `-` flat; an optional length in frames: `c8` |
+| `r` | rest (same length rules) |
+| `o4` | octave 0..8 (default 4) |
+| `>` `<` | octave up / down |
+| `l10` | default note length in frames (default 10; 60 frames = 1 s) |
+| `v12` | volume 0..15 (default 12) |
+
+Other characters (spaces, `|`) are ignored. The last frame of each note is
+silent so repeated notes stay separate. A tune may be up to 255 characters;
+`play` copies it, so it can be a temporary string.
+
+`beep` and tunes run in the background: the sound driver `sound_tick`
+(written in LZ80N, `compiler/src/prelude.rs`) runs from `vsync()` once for
+every frame since its last run (the VDP command stream cannot be used from
+an interrupt). The driver's functions must not be called from the main
+program (compile-time check).
+
+## Assets
+
+```lua
+asset sheet = "assets/sprites.png"   -- path relative to the source file
+```
+
+Converted at compile time and embedded in the program:
+
+* `.png` → sprite patterns. The image (width and height multiples of 16) is
+  cut into 16×16 cells left-to-right, top-to-bottom, converted to RGBA2222
+  (alpha < 128 → transparent). At most 64 patterns.
+* `.spr` → raw 8-bit RRRGGGBB patterns (multiple of 256 bytes, `$E3`
+  transparent), converted the same way.
+* anything else → raw bytes.
+* `image("file.png")` → a picture (see Declarations).
+
+## Sprites (standard module)
+
+The sprite module is written in LZ80N (`compiler/src/prelude.rs`) and is
+compiled in automatically when the program mentions `sprite`.
+
+```lua
+sprite_load(0, sheet)                 -- patterns 0.. as VDP bitmaps
+sprites_visible(true, false)          -- sprites on
+sprite[0].position(152, 200)          -- 128 sprites: sprite[0]..sprite[127]
+sprite[0].show(0)                     -- pattern 0, visible
+sprite[1].mirror_x = true             -- change fields ...
+sprite[1].update()                    -- ... then send them
+```
+
+`Sprite` fields: `x`, `y` (word, 9 bits: 448..511 = -64..-1; in `L2_256`
+the 256×192 picture starts at 32,32, in the other modes 0,0 is the top
+left of the screen; in `L2_640` x is doubled), `pattern`, `palette`
+(unused), `visible`, `mirror_x`, `mirror_y`, `rotate`, `scale` (0–3: ×1,
+×2, ×4, ×8), `id` (read-only). Methods: `position(x, y)`, `show(pattern)`,
+`hide()`, `update()`, `overlaps(other)` → bool (the 16 << scale squares of
+two visible sprites overlap, no wrapping). `sprite_collision()` → bool:
+any two visible sprites overlap (as `overlaps`).
+
+VDP sprites (`VDU 23,27`): a pattern is a 16×16 RGBA2222 bitmap; mirrored,
+rotated and scaled variants are made on first use into buffer
+`$4000 + variant * 64 + pattern` (variant = scale << 3 | mirror_x << 2 |
+mirror_y << 1 | rotate). Changes are shown at the next `vsync()`
+(`VDU 23,27,15`). `cls()` and mode changes switch the sprites back on.
+
+## Graphics (standard module)
+
+A 64-colour VDP mode with pixel coordinates (`VDU 23,0,&C0,0`) and a
+palette where entry n is the RRGGBB colour n; colours are written as
+RRRGGGBB and shown by dropping the low bit of red and green.
+`TRANSPARENT` (`$E3`) draws black.
+
+| Call | |
+|------|---|
+| `layer2_mode(m)` | `L2_256` (256×192 at 32,24 of 320×240, mode 8), `L2_320` (320×240, mode 8), `L2_640` (640×240, mode 3); mode + 128 (double buffered) when the program uses `layer2_flip` (not for 640×240) |
+| `layer2_clear(c)` | fill the screen (the picture's area in `L2_256`) |
+| `layer2_flip()` | double buffering: `VDU 23,0,&C3` (the text is redrawn into the new buffer) |
+| `plot(x, y, c)` / `point(x, y)` → byte | `PLOT 69` / `VDU 23,0,&84` (answered through the system variables) |
+| `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle` | PLOT commands, clipped by the VDP |
+| `rgb(r, g, b)` → byte | r, g 0–7, b 0–3 → RRRGGGBB |
+| `layer2_visible(on)` | nothing (the screen is always shown) |
+
+`plot`, `point`, `hline`, `layer2_clear` are assembly built-ins; the rest
+is written in LZ80N (`compiler/src/prelude.rs`) and compiled in when used.
+The module switches to `L2_256` at startup.
+
+## Palettes (standard module)
+
+| Call | |
+|------|---|
+| `palette(layer, index, colour)` | 8-bit RRRGGGBB colour (`VDU 19, index, 255, r, g, b`) |
+| `palette9(layer, index, colour)` | 9-bit RRRGGGBBB colour |
+| `rgb9(r, g, b)` → word | r, g, b 0–7 → RRRGGGBBB |
+| `palette_select(layer, second)` | nothing (one palette) |
+
+`layer` is not used (`PAL_LAYER2`; the other `PAL_` names exist).
+
+## Memory
+
+| Call | |
+|------|---|
+| `memory[addr]` | byte read / write at a 16-bit address of the data segment |
+| `dma_copy(src, dst, len)` | memory → memory copy (`LDIR` in the data segment) |
+| `dma_fill(dst, len, value)` | fill memory |
+| `addr(x)` → word | address of a variable, array, element or field |
+
+`len = 0` does nothing.
+
+## Target machine
+
+LZ80N targets the **Agon Light / Console8 with MOS 3**. Code runs in ADL
+mode (24-bit addresses, calls and stack). Variables, strings, the runtime's
+data and the stack are in one 64 KB **data segment** (`MB = $04`):
+the assembler gives every instruction that reads or writes memory with a
+16-bit address the `.SIS` suffix, so data is reached with 16-bit
+addresses; `.LIL` forms reach the rest of the memory. MOS is called with
+`rst.lis $08` (API) and `rst.lis $10` (VDU); API calls with pointers set
+`MB = 0` and pass 24-bit addresses (`rt_mos`, `rt_hl24`).
+
+## Text
+
+* VDU text of the VDP in the current screen mode (MOS's mode for programs
+  without graphics; 30 rows in the graphics modes, where `at` clamps the
+  row to 29). `VDU 23,1,0` switches the cursor off at startup.
+* `ink(c)`: colours 0–15 in the order BLACK BLUE RED MAGENTA GREEN CYAN
+  YELLOW WHITE (and BRIGHT_), mapped to the VDP's palette (`VDU 17`).
+* Characters 32..126 are printed, others as `?`.
+* In double-buffered modes the text is kept in an 80×30 shadow and drawn
+  again into each new buffer (before `layer2_flip`, and in `vsync()` when
+  no flip happened).
+
+## Functions and ABI
+
+```lua
+function name(byte a, word b) -> word
+    ...
+end
+```
+
+* **Static frames**: every parameter and local has a fixed address.
+  The caller stores arguments directly into the callee's parameter slots
+  (via the stack when an argument itself contains a call).
+* Return value: `A` (8-bit/bool), `HL` (16-bit) or `DE:HL` (32-bit).
+* Recursion: `call_fn` leaves `;@rec_save caller|callee` /
+  `;@rec_restore` markers around every call. After code generation
+  (`expand_recursion`), a call where the callee can reach the caller in the
+  call graph becomes: stack check (`SP - frame - 64 < __stack_bottom` ->
+  `rt_stack_overflow`, which prints a message and returns to MOS), push the
+  caller's whole frame, the call, then restore with the return value
+  parked in `af'` / `exx`. Other calls drop the markers. A self-call with
+  more than one argument evaluates its arguments onto the stack first
+  (`gcd(b, a % b)`).
+* Functions are not reentrant from interrupts: a function reachable both
+  from the main program and from the `interrupt frame` handler is a
+  compile-time error.
+* All registers except `SP` are caller-clobbered. Calls and returns are
+  24-bit (ADL); pushes and pops move 3 bytes.
+
+## Inline assembly contract
+
+* Lines between `asm` and `end` are copied verbatim into the output and
+  assembled by the built-in eZ80 assembler (ADL mode, `.SIS` added to
+  16-bit memory accesses; `.LIL` / `.SIS` / `.LIS` / `.SIL` suffixes as
+  written).
+* The compiler holds no values in registers across statements, so an `asm`
+  block may clobber `AF BC DE HL IX IY` and the shadow registers.
+  It must preserve `SP` and `MB`, must leave the stack balanced, and must
+  not change the interrupt mode.
+* Labels should be local labels (`.loop`) or unique names.
+
+## Interrupts
+
+```lua
+interrupt frame             -- runs once per frame
+    ticks += 1
+end
+```
+
+* `interrupt frame` is put in front of MOS's VBLANK handler (GPIO vector
+  `$32`, `mos_setintvector`); MOS's handler runs after it. The handler runs
+  with every register saved and `MB = $04`; it is removed when the program
+  ends or starts another one.
+* Do not print, draw or play sound from the handler: the VDP command
+  stream is shared with the main program.
+* Global variables start as 0 and the handler may run before the main
+  program's initialisers.
+
+## Built-in functions
+
+| Construct           | Code |
+|---------------------|------|
+| `vsync()`           | wait until MOS's clock (`sysvar_time`, +2 per VBLANK) changes; in graphics modes first a `VDU 23,0,&82` round trip so the VDP has drawn what was sent; then the sprites' changes and the sound driver |
+| `pause(n)`          | wait `n` frames |
+| `random(n)` → word  | pseudo-random 0..n-1 (xorshift16); `random(0)` = full 16-bit value |
+| `seed(w)`           | set the random seed (same seed → same sequence) |
+| `any_key()` → bool  | any key held |
+| `wait_key()`        | wait for all keys released, then a key press |
+| `print(a, b, ...)`  | prints numbers, fixed values, bools and strings, space-separated, then newline |
+| `write(a, b, ...)`  | like `print` but without separators and without newline |
+| `at(row, col)`      | set the print position (`VDU 31`) |
+| `ink(c)`            | text colour 0–15 |
+| `cls()`             | clear the screen (`VDU 12`), cursor to 0,0 |
+| `key(KEY_x)` → bool | a bit of MOS's keyboard map (`mos_getkbmap`) |
+| `kempston()` → byte | joystick port 1 of the Console8 (GPIO ports C and D) or the cursor keys and SPACE; bits `JOY_RIGHT/LEFT/DOWN/UP/FIRE` |
+| `frames()` → word   | `sysvar_time / 2` |
+| `border(c)`, `cpu_speed(s)` | nothing |
+
+Built-in constants: `KEY_A`..`KEY_Z`, `KEY_0`..`KEY_9`, `KEY_SPACE`,
+`KEY_ENTER`, `KEY_CAPS` (Shift), `KEY_SYM` (Ctrl), `JOY_*`, and the colours
+`BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE`, `BRIGHT_…`.
+
+`print` evaluates each argument at its **own** type (no widening context):
+`byte m = 20  print(m * 13)` prints `4`, like assigning to a `byte` would.
+
+## Optimizer
+
+A peephole pass (`compiler/src/peephole.rs`, disable with `-O0`) runs over
+the generated code: redundant reloads after stores, jumps to a label
+that directly follows, dead code after `jp`/`ret`, unused labels, `add a,1` → `inc a`.
+Finally `jp`/`jp z|nz|c|nc` are relaxed to `jr` when the target is
+provably within range (size upper bounds; never across inline `asm`).
+Unreferenced functions are dropped. Inline `asm` blocks are never modified.
+
+## Testing
+
+`cargo test` compiles programs, assembles them with the built-in
+assembler, runs the MOS executable in a built-in Agon emulator
+(`compiler/src/agon_emu.rs`, test-only: the eZ80 in ADL mode, the MOS API
+calls the programs use, the VDP's VDU stream with text, pixels, sprites,
+bitmaps and audio commands, key events and the frame interrupt) and
+compares the printed output, the screen and the VDP commands. It counts a
+cycle per byte fetched or moved (not cycle exact); `ez80_bench` and
+`ez80_bench_selfhost` (ignored) print cycle counts. It does not replace
+testing on hardware.
+
+## Runtime / memory layout
+
+```
+$040000   jp __init; the MOS header at $040040
+          startup code, runtime
+          data: variables, arrays, strings, runtime variables
+          __stack_bottom .. __stack_top (4 KB)      ASSERT __stack_top <= $050000
+          __main: the main program, then the functions (24-bit code)
+          pictures, far arrays with initialisers   (__program_end)
+          far arrays without initialisers           ASSERT end <= $0AF000
+$0AF000   file_run's loader
+```
+
+* Startup: save AF BC DE IX IY and MB on MOS's stack, keep MOS's SP,
+  `MB = $04`, `SP = __stack_top`, find the system variables and the
+  keyboard map, cursor off, ink 15, `cls`; then the main program (module
+  initialisers first).
+* After the main program ends: the frame interrupt and the keyboard
+  callback are removed, the cursor is switched on, and the program returns
+  to MOS (`HL = 0`).
+* `file_run(name)`: copies a loader to `$0AF000`, leaves like the end of
+  the program, then loads the file to `$040000` and jumps to it.
+
+## 32-bit types
+
+* `long` (signed 32) and `fixed16` (16.16) live in DE:HL (DE = high word).
+  Binary operations: left operand pushed, right evaluated, `exx`, left
+  popped: X = DE:HL, Y = DE':HL' (constant right operands are loaded
+  straight into the shadow set). Runtime (`runtime::long()`, emitted when
+  used): add/sub/and/or/xor/neg/cpl, `rt_cmp32` (Z equal, C less, signed),
+  `rt_mul32` (four `MLT`s when both operands are below 65536, else the
+  partial products in a stack frame), `rt_divu32`/`rt_divs32`/`rt_mods32`
+  (restoring division, a 16-bit fast path for divisors below 65536, leading
+  zero bytes of the dividend skipped; remainder in the shadow set),
+  `rt_fmul32`, `rt_fdiv32`, shifts, min/max, decimal output. The work areas
+  are on the stack, so the frame interrupt may use 32-bit code.
+* Fixed point literals are lexed as raw 16.16; `fixed` rounds to 8.8.
+  `FConst` holds raw 16.16. A literal's natural type is `fixed` if it fits
+  8.8, else `fixed16`.
+
+## Source files
+
+* `include "path"` (top level only) is expanded on the token stream before
+  parsing (`include.rs`). Paths are relative to the including file; each
+  canonical path is included once (the main file counts). Tokens carry
+  `Pos::file` (0 = main); diagnostics in other files get `Diag::file`.
+  Asset paths resolve against the declaring file's directory
+  (`Options::file_dirs`). The standard library detection scans the text of
+  all files.
+
+
+
+## Files (standard module)
+
+The file module (pulled in by a name starting with `file_` or `FILE_`) calls
+the MOS API (`rst.lis $08`) through `file_mos` (registers from the module's
+variables, 24-bit pointers into the data segment).
+
+* `file_open(name, mode) -> byte` (`FILE_READ`, `FILE_WRITE`, `FILE_APPEND`;
+  `FILE_ERROR`), `file_close(h)`, `file_read(h, address, count) -> word`,
+  `file_write(h, address, count) -> word`, `file_getc(h) -> word`
+  (`FILE_EOF`), `file_seek(h, pos)`, `file_pos(h) -> long`,
+  `file_size(h) -> long`, `file_exists(name) -> bool`,
+  `file_delete(name) -> bool`, `file_status` (the last MOS error).
+* `file_opendir(path) -> byte` (`ffs_dopen`) and
+  `file_readdir(h, address) -> bool` (`ffs_dread` into a 280-byte buffer:
+  attributes, the name and 0, time, date, size; false at the end).
+* `file_exec(command) -> bool`: `mos_oscli`, a MOS command.
+* `file_run(name) -> bool`: start another program in place of this one.
+
+## The self-hosted compiler and the IDE
+
+`selfhost/` holds the compiler written in LZ80N (lexer, assets, codegen,
+assembler stages and the IDE); `lz80nc --export-selfhost DIR` builds them
+with the runtime and module texts, `help.txt` (the English manual, laid out
+in ASCII) and `version.txt`. The stages chain with `file_run`;
+`selfhost/README.md` describes them and the IDE.

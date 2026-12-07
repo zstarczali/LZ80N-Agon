@@ -1,0 +1,43 @@
+-- palette.lz80n -- palette cycling
+-- The picture is drawn once; the animation only rewrites 32 palette
+-- entries per frame, so it costs almost no CPU time.
+
+const N = 32                       -- colours in the cycle (indices 1..32)
+
+-- a rainbow of 32 colours, 8-bit RRRGGGBB
+byte rainbow[N]
+for i = 0, 7 do
+    rainbow[i]      = rgb(7, i, 0)         -- red -> yellow
+    rainbow[i + 8]  = rgb(7 - i, 7, 0)     -- yellow -> green
+    rainbow[i + 16] = rgb(0, 7 - i, i / 2) -- green -> blue
+    rainbow[i + 24] = rgb(i, 0, 3)         -- blue -> magenta
+end
+
+-- the drawing colour (RRRGGGBB) that shows palette entry i (0..63) of
+-- the 64-colour screen
+function entry(byte i) -> byte
+    return (i & 0x30) << 2 | (i & 0x0C) << 1 | i & 3
+end
+
+-- concentric rectangles using palette indices 1..32
+layer2_visible(true)
+layer2_clear(0)
+for k = 0, 95 do
+    rect(k, k, 256 - k * 2, 192 - k * 2, entry(1 + k % N))
+end
+
+-- a black panel behind the text (index 0 is not part of the cycle)
+fill_rect(24, 4, 208, 56, 0)
+
+ink(BRIGHT_WHITE)
+at(5, 6)
+write("Palette cycling")
+
+byte t = 0
+while true do
+    vsync()
+    for i = 0, N - 1 do
+        palette(PAL_LAYER2, 1 + i, rainbow[(i + t) % N])
+    end
+    t += 1
+end

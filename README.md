@@ -1,0 +1,133 @@
+<p align="center">
+  <img src="assets/LZ80N Neon Rainbow Logo.png" alt="LZ80N logo" width="500">
+</p>
+
+<h1 align="center">LZ80N for the Agon</h1>
+
+<p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
+
+<p align="center">
+  <img alt="version: 1.0.0" src="https://img.shields.io/badge/version-1.0.0-brightgreen">
+  <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
+
+<p align="center">
+  <a href="compiler/"><img alt="compiler: Rust" src="https://img.shields.io/badge/compiler-Rust-b7410e?logo=rust&logoColor=white"></a>
+  <a href="docs/manual-en.md#22-how-a-program-runs"><img alt="target: eZ80 / Agon Light" src="https://img.shields.io/badge/target-eZ80%20%2F%20Agon%20Light-6f42c1"></a>
+  <a href="docs/spec.md#toolchain"><img alt="output: MOS .bin" src="https://img.shields.io/badge/output-MOS%20.bin-6f42c1"></a>
+  <a href="docs/spec.md#toolchain"><img alt="assembler: built-in eZ80" src="https://img.shields.io/badge/assembler-built--in%20eZ80-555"></a>
+  <a href="selfhost/README.md"><img alt="runs on: the Agon too" src="https://img.shields.io/badge/runs%20on-the%20Agon%20too-6f42c1"></a>
+</p>
+
+<p align="center">
+  <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
+  <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
+  <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
+  <a href="examples/"><img alt="examples: 22 programs" src="https://img.shields.io/badge/examples-22%20programs-2ea44f"></a>
+</p>
+
+A statically typed, Lua-inspired language that compiles to native eZ80
+machine code for the **Agon Light** and the **Agon Console8** (MOS 3). No
+VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
+that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
+64 KB.
+
+Status: **1.0.0** — a complete command-line compiler, and the same compiler
+with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
+variables, multi-dimensional arrays with initialisers, strings, `fixed`
+point and 32-bit math, structs and classes with inheritance, graphics
+through the VDP (lines, circles, ellipses, triangles, PNG pictures,
+double buffering), palettes, VDP sprites, sound on 9 VDP audio channels with
+background music, a frame interrupt, `far` arrays in the Agon's 512 KB,
+files on the SD card, inline eZ80 `asm`, a peephole optimizer, a built-in
+eZ80 assembler, and a test suite that runs the compiled programs in a
+built-in Agon emulator (eZ80, MOS and VDP). See the
+[changelog](CHANGELOG.md).
+
+## Layout
+
+```
+compiler/        Rust compiler (lz80nc): lexer → parser → AST → checks + eZ80 codegen → assembler
+docs/spec.md     what 1.0 implements and the decisions behind it
+examples/        sample .lz80n programs
+benchmarks/      typical tasks timed on the Agon
+editors/vscode   VS Code extension: highlighting, errors on save, build + run in an emulator
+selfhost/        the compiler written in LZ80N and the LZ80N IDE, for the Agon itself
+```
+
+## Documentation
+
+* [Programmer's manual (English)](docs/manual-en.md)
+* [Programozói kézikönyv (magyar)](docs/manual-hu.md)
+* [Specification](docs/spec.md)
+* [Changelog](CHANGELOG.md)
+* [VS Code extension](editors/vscode/README.md)
+
+## Build and run
+
+```sh
+cd compiler
+cargo build --release
+cargo test --release
+./target/release/lz80nc ../examples/hello.lz80n      # -> hello.asm + hello.bin
+```
+
+Copy `hello.bin` to the Agon's SD card, then at the MOS prompt:
+
+```
+load hello.bin
+run
+```
+
+or run it in an Agon emulator (for example the Fab Agon Emulator, with the
+folder of the `.bin` as its SD card).
+
+Examples:
+
+| File | Shows |
+|------|-------|
+| `hello.lz80n` | numbers, functions, `for`, colours |
+| `move.lz80n` | keyboard and joystick input, `at` |
+| `classes.lz80n` | structs, classes, methods, arrays of objects, by-reference params |
+| `text.lz80n` | text output: `print`, `write`, `at`, 16 inks |
+| `layer2.lz80n` | graphics: gradient, lines, rectangles, `point()`, text and sprites over it |
+| `math.lz80n` | `fixed` point, `sin`/`cos`/`atan2`/`sqrt`, gravity, double buffering |
+| `palette.lz80n` | palette cycling animation |
+| `tables.lz80n` | array initializers: menu, bar chart and colour tables, `/=` `%=` |
+| `life.lz80n` | Game of Life on 2-D arrays |
+| `shapes.lz80n` | circles, ellipses, clipping, double buffering |
+| `hires.lz80n` | the 320 × 240 and 640 × 240 screens, palette changes |
+| `inherit.lz80n` | struct values, constructors, `class B extends A` |
+| `bignum.lz80n` | `long` and `fixed16`: scores, factorials, a cannonball arc |
+| `images.lz80n` | PNG pictures with transparency |
+| `tiles.lz80n` | a map drawn from the tiles of one picture (`draw_image_part`) |
+| `banks.lz80n` | `far` arrays: a 16 KB cave map outside the data segment |
+| `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi |
+| `modules.lz80n` | a program in several files with `include` |
+| `shooter.lz80n` | a little space shooter with sprites cut from a picture |
+| `strings.lz80n` | string values, `..`, `sub`/`find`/`upper`/`str`, user string functions, a ticker |
+| `sound.lz80n` | 9 channels: background music (`play_loop`), `beep` piano, laser and noise effects |
+| `sprites.lz80n` | VDP sprites, PNG `asset` conversion, a class driving sprites |
+
+## Example
+
+```lua
+function square(byte x) -> word
+    return x * x            -- byte * byte -> word, one eZ80 MLT
+end
+
+for i = 1, 10 do
+    print(i, square(i))
+end
+```
+
+See `docs/LZ80N.md` (design document) for the design and the roadmap.
+
+## Benchmarks
+
+`benchmarks/benchmark.lz80n` times seven typical tasks on the Agon; see
+`benchmarks/README.md`.
+
+## License
+
+LZ80N is released under the [MIT License](LICENSE).

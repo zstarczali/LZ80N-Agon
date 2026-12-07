@@ -1,0 +1,15 @@
+[package]
+name = "lz80nc"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "LZ80N compiler for the Agon Light and Console8"
+authors = ["Zsolt Tarczali"]
+homepage = "https://github.com/zstarczali/LZ80N-Agon"
+repository = "https://github.com/zstarczali/LZ80N-Agon"
+
+[dependencies]
+png = "0.17"
+
+[build-dependencies]
+embed-resource = "3"

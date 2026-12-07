@@ -1,0 +1,284 @@
+{
+  "name": "lz80n",
+  "displayName": "LZ80N",
+  "description": "LZ80N language support for the Agon Light and Console8: syntax highlighting, diagnostics, build and run in an Agon emulator.",
+  "version": "1.0.0",
+  "publisher": "zsolt-tarczali",
+  "author": {
+    "name": "Zsolt Tarczali"
+  },
+  "license": "MIT",
+  "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zstarczali/LZ80N-Agon"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "ez80",
+    "agon light",
+    "agon",
+    "lz80n",
+    "retro",
+    "8-bit"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "workspaceContains:**/*.lz80n"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lz80n",
+        "aliases": [
+          "LZ80N",
+          "lz80n"
+        ],
+        "extensions": [
+          ".lz80n"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file-icon.png",
+          "dark": "./images/file-icon.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lz80n",
+        "scopeName": "source.lz80n",
+        "path": "./syntaxes/lz80n.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lz80n",
+        "path": "./snippets/lz80n.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "lz80n.build",
+        "title": "Build (.bin)",
+        "category": "LZ80N",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "lz80n.run",
+        "title": "Build and Run in Emulator",
+        "category": "LZ80N",
+        "icon": "$(play)"
+      },
+      {
+        "command": "lz80n.buildNoOpt",
+        "title": "Build without Optimisation (-O0)",
+        "category": "LZ80N",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "lz80n.showAsm",
+        "title": "Show Generated Assembly",
+        "category": "LZ80N",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "lz80n.check",
+        "title": "Check File",
+        "category": "LZ80N",
+        "icon": "$(check)"
+      },
+      {
+        "command": "lz80n.revealBin",
+        "title": "Reveal .bin in File Explorer",
+        "category": "LZ80N",
+        "icon": "$(folder-opened)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "lz80n.run",
+          "when": "editorLangId == lz80n",
+          "group": "navigation@1"
+        },
+        {
+          "command": "lz80n.build",
+          "when": "editorLangId == lz80n",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "lz80n.build",
+          "when": "editorLangId == lz80n",
+          "group": "lz80n@1"
+        },
+        {
+          "command": "lz80n.run",
+          "when": "editorLangId == lz80n",
+          "group": "lz80n@2"
+        },
+        {
+          "command": "lz80n.buildNoOpt",
+          "when": "editorLangId == lz80n",
+          "group": "lz80n@3"
+        },
+        {
+          "command": "lz80n.showAsm",
+          "when": "editorLangId == lz80n",
+          "group": "lz80n@4"
+        },
+        {
+          "command": "lz80n.check",
+          "when": "editorLangId == lz80n",
+          "group": "lz80n@5"
+        },
+        {
+          "command": "lz80n.revealBin",
+          "when": "editorLangId == lz80n",
+          "group": "lz80n@6"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "lz80n.build",
+          "when": "resourceExtname == .lz80n",
+          "group": "lz80n@1"
+        },
+        {
+          "command": "lz80n.run",
+          "when": "resourceExtname == .lz80n",
+          "group": "lz80n@2"
+        },
+        {
+          "command": "lz80n.showAsm",
+          "when": "resourceExtname == .lz80n",
+          "group": "lz80n@3"
+        },
+        {
+          "command": "lz80n.revealBin",
+          "when": "resourceExtname == .lz80n",
+          "group": "lz80n@4"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "lz80n.build",
+          "when": "editorLangId == lz80n"
+        },
+        {
+          "command": "lz80n.run",
+          "when": "editorLangId == lz80n"
+        },
+        {
+          "command": "lz80n.buildNoOpt",
+          "when": "editorLangId == lz80n"
+        },
+        {
+          "command": "lz80n.showAsm",
+          "when": "editorLangId == lz80n"
+        },
+        {
+          "command": "lz80n.check",
+          "when": "editorLangId == lz80n"
+        },
+        {
+          "command": "lz80n.revealBin",
+          "when": "editorLangId == lz80n"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "lz80n.run",
+        "key": "f5",
+        "when": "editorLangId == lz80n && !inDebugMode"
+      }
+    ],
+    "configuration": {
+      "title": "LZ80N",
+      "properties": {
+        "lz80n.compilerPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path of `lz80nc`. Empty: look for `compiler/target/release/lz80nc(.exe)` (then `debug`) in the workspace folders, then use `lz80nc` from `PATH`."
+        },
+        "lz80n.compilerArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra compiler arguments for builds, e.g. `-O0` or `--sym`."
+        },
+        "lz80n.emulatorPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path of the Agon emulator used by **Build and Run**, e.g. `fab-agon-emulator`."
+        },
+        "lz80n.emulatorArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "--sdcard",
+            "${dir}"
+          ],
+          "markdownDescription": "Emulator arguments. `${file}` is replaced by the full path of the `.bin` file, `${dir}` by its folder, `${name}` by its file name. The emulator runs in the folder of the `.bin` (then `load NAME.bin` and `run` at the MOS prompt)."
+        },
+        "lz80n.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Compile the file (assembly only, into a temporary folder) whenever it is saved and show the errors in the **Problems** panel."
+        },
+        "lz80n.checkOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also check a file when it is opened."
+        }
+      }
+    },
+    "problemMatchers": [
+      {
+        "name": "lz80nc",
+        "owner": "lz80n",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.*\\.lz80n):(\\d+):(\\d+): (error|warning): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "lz80n",
+        "required": [],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The .lz80n file to compile (default: the active file)."
+          },
+          "args": {
+            "type": "array",
+            "description": "Extra compiler arguments."
+          }
+        }
+      }
+    ]
+  }
+}

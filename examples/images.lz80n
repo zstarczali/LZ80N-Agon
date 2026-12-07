@@ -1,0 +1,32 @@
+-- images.lz80n -- pictures from PNG files on the graphics screen
+--
+--  * asset name = image("file.png") converts a PNG at compile time; the
+--    pixels are stored after the program code, so a full 256x192 picture
+--    costs no room in the data segment
+--  * draw_image(img, x, y) draws it (a VDP bitmap), clipped at the edges;
+--    transparent PNG pixels are not drawn
+--  * a small badge bounces over the landscape, double buffered
+
+asset landscape = image("assets/landscape.png")
+asset badge = image("assets/badge.png")
+
+layer2_visible(true)
+
+sword x = 10
+sword y = 20
+sword dx = 3
+sword dy = 2
+const MAX_X = 256 - image_width(badge)
+const MAX_Y = 192 - image_height(badge)
+
+while true do
+    draw_image(landscape, 0, 0)
+    draw_image(badge, x, y)
+    -- fill_circle(x + 32, y + 60, 3, rgb(7, 7, 3))
+    layer2_flip()
+
+    x += dx
+    y += dy
+    if x <= -16 or x >= MAX_X + 16 then dx = -dx end    -- half off the edge
+    if y <= 0 or y >= MAX_Y then dy = -dy end
+end

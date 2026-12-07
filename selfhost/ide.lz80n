@@ -1,0 +1,5914 @@
+-- selfhost/ide.lz80n - the LZ80N IDE for the Agon
+--
+-- A full-screen editor in the 80x60 text mode: a menu bar (File, Edit,
+-- Search, Build, Help) with the tabs of up to 4 open files, syntax
+-- highlighting, a scroll bar, the mouse (click, drag to select, double
+-- click a word, right click a menu, the wheel), undo / redo, find and
+-- replace, and Build -> Compile / Compile & run, which saves the program,
+-- starts the self-hosted compiler (lexer.bin -> ... -> asm.bin) and comes
+-- back here with the result; an error puts the cursor on its line.
+--
+-- Keys (MOS key events, made into the IDE's key codes by ag_key):
+--   the cursor keys, Page Up / Down, Backspace, Delete, Enter; Esc cancels
+--   (BREAK); F10 the menus; F1 the manual at the word under the cursor;
+--   Tab / Shift+Tab indent / unindent; Home / End start / end of the line,
+--   Ctrl+Home / End top / end of the text.
+--   Ctrl + a key (EXTEND): N new, O open, S save, Q close, W next file,
+--   1-4 a file, Z undo, Y redo, B compile, R compile and run, F find, J
+--   find next, P find previous, E replace, G go to line, D definition, U
+--   functions, 9 bookmark, 0 next bookmark, M mark (the cursor keys then
+--   select), A select all, C copy, X cut, V paste (the line without a
+--   selection), K delete line, - comment, I format the code, L build
+--   output, H the manual.
+--
+-- Files: the program as text (LF lines); ide.ses keeps the session (the
+-- open files, their cursors) across a compile, ide.rec the recent files.
+-- ide.key, when present, is read as keystrokes instead of the keyboard (for
+-- tests), and the IDE ends at its end (with ide.once: ide.key is deleted
+-- once read).
+
+-- a PC key (MOS key event) as the IDE's key code: Ctrl + a key is an
+-- EXTEND command; Home / End and Ctrl + the cursor keys as EXTEND + cursor
+function ag_key(byte asc_, byte mods, byte vk) -> word
+    bool ctrl = mods & 1 ~= 0
+    bool shift = mods & 2 ~= 0
+    word k = 0
+    if vk == 150 or vk == 151 then k = K_UP end
+    if vk == 152 or vk == 153 then k = K_DOWN end
+    if vk == 154 or vk == 155 then k = K_LEFT end
+    if vk == 156 or vk == 157 then k = K_RIGHT end
+    if k ~= 0 then
+        if ctrl then return K_EXT + k end
+        return k
+    end
+    if vk == 133 or vk == 134 then
+        if ctrl then return K_EXT + K_UP end
+        return K_EXT + K_LEFT
+    end
+    if vk == 135 or vk == 136 then
+        if ctrl then return K_EXT + K_DOWN end
+        return K_EXT + K_RIGHT
+    end
+    if vk == 146 or vk == 147 then return K_PGUP end
+    if vk == 148 or vk == 149 then return K_PGDN end
+    if vk == 132 then return K_BS end
+    if vk == 130 or vk == 131 then return K_DELF end
+    if vk == 125 then return K_BREAK end
+    if vk == 143 or vk == 144 then return K_ENTER end
+    if vk == 168 then return K_MENU end                 -- F10
+    if vk == 159 then return K_EXT + 'h' end            -- F1: the manual
+    if vk == 142 then                                   -- TAB: indent
+        if shift then return K_EXT + 'T' end
+        return K_EXT + 't'
+    end
+    if ctrl then
+        if vk >= 22 and vk <= 47 then
+            if shift and vk == 22 + 19 then return K_EXT + 'T' end
+            return K_EXT + 'a' + (vk - 22)
+        end
+        if vk >= 48 and vk <= 73 then
+            if vk == 48 + 19 then return K_EXT + 'T' end
+            return K_EXT + 'a' + (vk - 48)
+        end
+        if vk >= 2 and vk <= 11 then return K_EXT + '0' + (vk - 2) end
+        if vk == 79 or vk == 80 then return K_EXT + '-' end
+        return 0
+    end
+    -- (no virtual key: a serial console)
+    if vk == 0 then
+        if asc_ == 8 then return K_LEFT end
+        if asc_ == 0x15 then return K_RIGHT end
+        if asc_ == 0x0A then return K_DOWN end
+        if asc_ == 0x0B then return K_UP end
+        if asc_ == 0x7F then return K_BS end
+        if asc_ == 27 then return K_BREAK end
+    end
+    if asc_ == 13 then return K_ENTER end
+    if asc_ >= 32 and asc_ < 127 then return asc_ end
+    return 0
+end
+
+byte kq_tail = 0
+byte kq_head = 0
+-- The Agon: MOS calls kb_event with every key event (DE: ASCII, modifiers,
+-- virtual key, down); 32 of them wait in kq (the runtime takes the handler
+-- away again when the program ends or runs another one)
+byte kq[128]
+-- the limits of the Agon (444K for the program and its far arrays)
+const ROWS = 60
+const CW = 8
+const PX_MAX = 639
+const PY_MAX = 479
+const MAXLINES = 640
+const NSLOTS = 640
+const SA_N = 1
+const SA2_N = 33281
+const SCRIPT_N = 4000
+const USIZE = 4096
+const UMAX = 3840
+const CLIP_N = 8192
+const HT1_N = 15280
+const HL_N = 2500
+const MACHINE = "Agon"
+
+-- the compiled program, the first stage of the compiler
+function out_file() -> string
+    return "out.bin"
+end
+
+function lexer_file() -> string
+    return "lexer.bin"
+end
+
+-- no screen memory to read back: sc_c / sc_a keep what is on the screen,
+-- and only the cells that change go to the VDP (VDU codes)
+byte sc_c[4800]
+byte sc_a[4800]
+
+word ag_my = 0
+word ag_mx = 0
+byte ag_whc = 0
+byte ag_wh = 0
+-- the mouse buttons and wheel in the IDE's own form: bit 1
+-- left, bit 0 right (0 = pressed), bits 4..7 the wheel counter (the Agon:
+-- the MOS mouse variables; take: the wheel's last move is used up)
+byte ag_mb = 0
+byte ag_bg[27] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 6, 1, 11, 2, 0, 5, 14, 2, 9, 2, 2, 2, 2, 2, 2, 7, 10}
+-- the colour pairs (C_TEXT..) in the 16-colour palette of mode 0
+byte ag_fg[27] = {9, 4, 8, 3, 10, 9, 15, 7, 1, 0, 1, 0, 1, 1, 13, 3, 1, 6, 1, 12, 3, 8, 4, 1, 9, 1, 0}
+byte ag_last = 255          -- the colour pair the VDP draws with
+-- cells c0..c1-1 of row r from sc_c / sc_a to the screen
+function ag_send(byte r, byte c0, byte c1)
+    vdu(31)
+    vdu(c0)
+    vdu(r)
+    word b = word(r) * 80
+    byte c = c0
+    while c < c1 do
+        byte a = sc_a[b + c]
+        if a ~= ag_last then
+            ag_last = a
+            byte k = a / 2 - C_TEXT
+            if k >= NPAIRS then k = 0 end
+            vdu(17)
+            vdu(ag_fg[k])
+            vdu(17)
+            vdu(ag_bg[k] + 128)
+        end
+        byte ch = sc_c[b + c]
+        if ch < 32 or ch == 127 or ch > 130 then ch = '?' end
+        vdu(ch)
+        c += 1
+    end
+end
+
+byte ag_rgb[48] = {0, 0, 0, 252, 252, 255, 0, 0, 85, 252, 252, 0, 0, 252, 255, 0, 0, 170, 72, 72, 85, 108, 108, 85, 0, 252, 0, 144, 144, 170, 252, 180, 0, 180, 0, 0, 252, 0, 0, 252, 36, 255, 72, 72, 255, 180, 144, 255}
+
+byte ag_mode = 0
+function vdu(byte b)
+    asm
+        ld a,(p_vdu_b)
+        rst.lis $10
+    end
+end
+
+-- rowc / rowa to screen row r
+function put_row(byte r)
+    word b = word(r) * 80
+    byte c = 0
+    while c < 80 do
+        if rowc[c] ~= sc_c[b + c] or rowa[c] ~= sc_a[b + c] then
+            -- a run of changed cells (gaps of up to 3 cells go along:
+            -- cheaper than moving the cursor)
+            byte e = c
+            byte last = c
+            while e < 80 and e <= last + 3 do
+                if rowc[e] ~= sc_c[b + e] or rowa[e] ~= sc_a[b + e] then
+                    sc_c[b + e] = rowc[e]
+                    sc_a[b + e] = rowa[e]
+                    last = e
+                end
+                e += 1
+            end
+            ag_send(r, c, last + 1)
+            c = last + 1
+        else
+            c += 1
+        end
+    end
+end
+
+function screen_init()
+    -- mode 0 (640x480, 16 colours) unless it is that already
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$27)       ; sysvar_scrMode
+        ld (g_ag_mode),a
+        pop ix
+    end
+    if ag_mode ~= 0 then
+        vdu(22)
+        vdu(0)
+    end
+    vdu(23)                     -- no text cursor
+    vdu(1)
+    vdu(0)
+    vdu(23)                     -- no scrolling at the bottom right
+    vdu(16)
+    vdu(1)
+    vdu(0xFE)
+    byte k = 0
+    while k < 16 do
+        vdu(19)
+        vdu(k)
+        vdu(255)
+        vdu(ag_rgb[k * 3])
+        vdu(ag_rgb[k * 3 + 1])
+        vdu(ag_rgb[k * 3 + 2])
+        k += 1
+    end
+    -- characters 128..130: the upper half, the lower half, a full block
+    k = 0
+    while k < 3 do
+        vdu(23)
+        vdu(128 + k)
+        byte j = 0
+        while j < 8 do
+            byte v = 0xFF
+            if k == 0 and j >= 4 then v = 0 end
+            if k == 1 and j < 4 then v = 0 end
+            vdu(v)
+            j += 1
+        end
+        k += 1
+    end
+    vdu(17)
+    vdu(128)
+    vdu(12)
+    word i = 0
+    while i < 4800 do
+        sc_c[i] = ' '
+        sc_a[i] = 255
+        i += 1
+    end
+    ag_last = 255
+    row_clear(C_TEXT)
+    for r = 0, ROWS - 1 do put_row(byte(r)) end
+end
+
+-- the attributes of n cells of screen row r from column c (no other
+-- drawing: moving in a menu only recolours two rows)
+function put_attr(byte r, byte c, byte n, byte a)
+    word b = word(r) * 80
+    byte i = 0
+    while i < n do
+        sc_a[b + c + i] = a
+        i += 1
+    end
+    ag_send(r, c, c + n)
+end
+
+function shift_rows(byte n, bool up)
+    -- the copy of the screen moves
+    byte cnt = TEXT_ROWS - n
+    byte i = 0
+    while i < cnt do
+        byte d = TEXT_TOP + TEXT_ROWS - 1 - i
+        byte s_ = d - n
+        if up then
+            d = TEXT_TOP + i
+            s_ = d + n
+        end
+        word bd = word(d) * 80
+        word bs = word(s_) * 80
+        byte k = 0
+        while k < 79 do
+            sc_c[bd + k] = sc_c[bs + k]
+            sc_a[bd + k] = sc_a[bs + k]
+            k += 1
+        end
+        i += 1
+    end
+    -- the rows that come in: not known (put_row sends them all)
+    i = 0
+    while i < n do
+        byte r = TEXT_TOP + i
+        if up then r = TEXT_TOP + TEXT_ROWS - 1 - i end
+        word br = word(r) * 80
+        byte k = 0
+        while k < 79 do
+            sc_a[br + k] = 255
+            k += 1
+        end
+        i += 1
+    end
+    -- the VDP moves the pixels: a text viewport over the text (columns
+    -- 0..78, the scroll bar stays), VDU 23,7,0,direction,pixels (up to
+    -- 31 rows at a time), then the whole screen again (VDU 26)
+    vdu(28)
+    vdu(0)
+    vdu(TEXT_TOP + TEXT_ROWS - 1)
+    vdu(78)
+    vdu(TEXT_TOP)
+    byte rest = n
+    while rest > 0 do
+        byte m = rest
+        if m > 31 then m = 31 end
+        vdu(23)
+        vdu(7)
+        vdu(0)
+        if up then vdu(3) else vdu(2) end
+        vdu(m * 8)
+        rest -= m
+    end
+    vdu(26)
+end
+
+function kb_on()
+    asm
+        ld.lil hl,kb_event
+        ld c,0
+        ld a,$1D                ; mos_setkbvector
+        call rt_mos
+        jr kb_event_end
+kb_event:
+        push af
+        push bc
+        push hl
+        ld.lil hl,g_kq_tail
+        ld.lil a,(hl)
+        inc a
+        and 31
+        ld b,a
+        ld.lil a,(g_kq_head)
+        cp b
+        jr z,.full              ; (no room: the event is lost)
+        ld.lil a,(hl)
+        ld.lil (hl),b
+        add a,a
+        add a,a
+        ld.lil hl,g_kq
+        ld.lil bc,0
+        ld c,a
+        add.lil hl,bc
+        ld b,4
+.copy:
+        ld.lil a,(de)
+        ld.lil (hl),a
+        inc.lil de
+        inc.lil hl
+        djnz .copy
+.full:
+        pop hl
+        pop bc
+        pop af
+        ret
+kb_event_end:
+    end
+end
+
+function ag_mouse_pos()
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$29)       ; sysvar_mouseX
+        ld (g_ag_mx),a
+        ld.lil a,(ix+$2A)
+        ld (g_ag_mx+1),a
+        ld.lil a,(ix+$2B)       ; sysvar_mouseY
+        ld (g_ag_my),a
+        ld.lil a,(ix+$2C)
+        ld (g_ag_my+1),a
+        pop ix
+    end
+    if ag_mx > PX_MAX then ag_mx = PX_MAX end
+    if ag_my > PY_MAX then ag_my = PY_MAX end
+end
+
+function mouse_raw(bool take) -> byte
+    asm
+        push ix
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+$2D)       ; sysvar_mouseButtons
+        ld (g_ag_mb),a
+        ld.lil a,(ix+$2E)       ; sysvar_mouseWheel
+        ld (g_ag_wh),a
+        pop ix
+    end
+    if take and ag_wh ~= 0 then
+        ag_whc -= ag_wh
+        asm
+            push ix
+            ld.lil ix,(rt_sysvars)
+            xor a
+            ld.lil (ix+$2E),a
+            pop ix
+        end
+    end
+    byte m = (ag_whc & 15) << 4 | 3
+    if ag_mb & 1 ~= 0 then m = m & 0xFD end
+    if ag_mb & 2 ~= 0 then m = m & 0xFE end
+    return m
+end
+
+function mouse_init()
+    vdu(23)                     -- the VDP's mouse pointer on
+    vdu(0)
+    vdu(0x89)
+    vdu(0)
+    -- (until the mouse moves, its variables may hold anything)
+    ag_mouse_pos()
+    px = ag_mx
+    py = ag_my
+    mb_last = mouse_raw(true)
+    wheel_last = mb_last >> 4
+end
+
+function mouse_poll()
+    mouse_move()
+    mouse_buttons(mouse_raw(true))
+end
+
+-- the mouse arrow follows the mouse
+function mouse_move()
+    -- the VDP draws the pointer: its place in pixels (640x480)
+    ag_mouse_pos()
+    if ag_mx ~= px or ag_my ~= py then
+        px = ag_mx
+        py = ag_my
+        mouse_seen = true
+        hover()
+    end
+end
+
+-- the screen as it is (characters and colours) into ide.scr: the compiler's
+-- stages show it behind their window
+function save_screen()
+    return
+end
+
+-- after a compile: the mouse arrow where the stages left it
+function load_pointer()
+    return
+end
+
+-- the next key from the keyboard (0: none)
+function key_read() -> word
+    while kq_head ~= kq_tail do
+        byte o = kq_head * 4
+        kq_head = (kq_head + 1) & 31
+        if kq[o + 3] ~= 0 then
+            word k = ag_key(kq[o], kq[o + 1], kq[o + 2])
+            if k ~= 0 then return k end
+        end
+    end
+    return 0
+end
+
+
+-- ---------------------------------------------------------------- screen
+
+const TEXT_TOP = 1          -- rows 1..ROWS - 2: the text
+const TEXT_ROWS = ROWS - 2
+const STATUS_ROW = ROWS - 1
+const GUTTER = 5            -- line numbers
+const TW = 74               -- text columns (column 79: the scroll bar)
+
+-- colours: colour pairs (paper, ink)
+const C_TEXT = 20
+const C_KEY = 21
+const C_TYPE = 22
+const C_NUM = 23
+const C_STR = 24
+const C_COM = 25
+const C_ASM = 26
+const C_GUT = 27
+const C_MENU = 28
+const C_MENUHI = 29
+const C_STATUS = 30
+const C_CURSOR = 31
+const C_ERR = 32
+const C_BOX = 33
+const C_BUILTIN = 34
+const C_MENUKEY = 35
+const C_SEL = 36
+const C_TRACK = 37
+const C_THUMB = 38
+const C_LOGO = 39           -- 39..42: the logo's stripes (red, yellow, green, cyan)
+const C_SPLASH = 43
+const C_SPLDIM = 44
+const C_MATCH = 45          -- the bracket / block word pair at the cursor
+const C_BMK = 46            -- a bookmark in the line numbers
+const NPAIRS = 27
+byte rowc[80]               -- one screen row: characters
+byte rowa[80]               --   and attributes
+
+function row_clear(byte colour)
+    byte a = colour * 2
+    word i = 0
+    while i < 80 do
+        rowc[i] = ' '
+        rowa[i] = a
+        i += 1
+    end
+end
+
+-- text into the row at column c (clipped)
+function row_text(byte c, string t, byte colour)
+    byte i = 0
+    while i < len(t) and c < 80 do
+        rowc[c] = asc(t, i)
+        rowa[c] = colour * 2
+        c += 1
+        i += 1
+    end
+end
+
+-- ---------------------------------------------------------------- the text
+-- line slots of 256 bytes (length, then up to 255 characters) in 12 far
+-- arrays of 255 slots, shared by the open files; lslot[] maps the line
+-- numbers of each file (2040 of them from lb = its number * 2040) to slots
+
+const NBUF = 4              -- open files
+far byte sa0[65280]
+far byte sa1[65280]
+far byte sa2[SA2_N]
+far byte sa3[SA_N]
+far byte sa4[SA_N]
+far byte sa5[SA_N]
+far byte sa6[SA_N]
+far byte sa7[SA_N]
+far byte sa8[SA_N]
+far byte sa9[SA_N]
+far byte sa10[SA_N]
+far byte sa11[SA_N]
+far word lslot[MAXLINES * 4]
+far byte lasm[MAXLINES * 4]        -- the line is inside an `asm` block
+far word freeslot[NSLOTS]
+word nfree = 0
+word nlines = 0
+word lb = 0                 -- the open file's first entry in lslot / lasm
+
+function sget(word s, word i) -> byte
+    byte a = byte(s / 255)
+    word o = (s % 255) * 256 + i
+    if a == 0 then return sa0[o] end
+    if a == 1 then return sa1[o] end
+    if a == 2 then return sa2[o] end
+    if a == 3 then return sa3[o] end
+    if a == 4 then return sa4[o] end
+    if a == 5 then return sa5[o] end
+    if a == 6 then return sa6[o] end
+    if a == 7 then return sa7[o] end
+    if a == 8 then return sa8[o] end
+    if a == 9 then return sa9[o] end
+    if a == 10 then return sa10[o] end
+    return sa11[o]
+end
+
+function sset(word s, word i, byte v)
+    sa_set(byte(s / 255), (s % 255) * 256 + i, v)
+end
+
+-- byte o of slot array a (the slot's place worked out once by the caller)
+function sa_set(byte a, word o, byte v)
+    if a == 0 then
+        sa0[o] = v
+    elseif a == 1 then
+        sa1[o] = v
+    elseif a == 2 then
+        sa2[o] = v
+    elseif a == 3 then
+        sa3[o] = v
+    elseif a == 4 then
+        sa4[o] = v
+    elseif a == 5 then
+        sa5[o] = v
+    elseif a == 6 then
+        sa6[o] = v
+    elseif a == 7 then
+        sa7[o] = v
+    elseif a == 8 then
+        sa8[o] = v
+    elseif a == 9 then
+        sa9[o] = v
+    elseif a == 10 then
+        sa10[o] = v
+    else
+        sa11[o] = v
+    end
+end
+
+-- line l = lbuf (blen bytes)
+function put_ln(word l)
+    word s = lslot[lb + l]
+    byte a = byte(s / 255)
+    word o = (s % 255) * 256
+    sa_set(a, o, blen)
+    byte i = 0
+    while i < blen do
+        o += 1
+        sa_set(a, o, lbuf[i])
+        i += 1
+    end
+end
+
+-- all the slots free (at the start)
+function text_reset()
+    nfree = 0
+    word s = NSLOTS
+    while s > 0 do
+        s -= 1
+        freeslot[nfree] = s
+        nfree += 1
+    end
+    nlines = 0
+end
+
+-- the open file's lines back to the free slots
+function text_free()
+    word l = 0
+    while l < nlines do
+        freeslot[nfree] = lslot[lb + l]
+        nfree += 1
+        l += 1
+    end
+    nlines = 0
+end
+
+-- n new empty lines at position at: false when the text is full
+function insert_lns(word at, word n) -> bool
+    if nfree < n or nlines + n > MAXLINES then return false end
+    word i = nlines
+    while i > at do
+        i -= 1
+        lslot[lb + i + n] = lslot[lb + i]
+        lasm[lb + i + n] = lasm[lb + i]
+    end
+    i = 0
+    while i < n do
+        nfree -= 1
+        word s = freeslot[nfree]
+        sset(s, 0, 0)
+        lslot[lb + at + i] = s
+        lasm[lb + at + i] = 0
+        i += 1
+    end
+    nlines += n
+    bm_moved(at, n, true)
+    return true
+end
+
+function insert_ln(word at) -> bool
+    return insert_lns(at, 1)
+end
+
+-- n lines from position at
+function delete_lns(word at, word n)
+    word i = 0
+    while i < n do
+        freeslot[nfree] = lslot[lb + at + i]
+        nfree += 1
+        i += 1
+    end
+    i = at
+    while i + n < nlines do
+        lslot[lb + i] = lslot[lb + i + n]
+        lasm[lb + i] = lasm[lb + i + n]
+        i += 1
+    end
+    nlines -= n
+    bm_moved(at, n, false)
+end
+
+function delete_ln(word at)
+    delete_lns(at, 1)
+end
+
+function line_len(word l) -> byte
+    return sget(lslot[lb + l], 0)
+end
+
+-- ---------------------------------------------------------------- bookmarks
+-- up to 8 lines of each file (EXT 9 sets / clears, EXT 0 goes to the next)
+
+const NBM = 8
+word bmk[32]                -- file b: bmk[b * 8 ..]; 0xFFFF: none
+byte cb = 0                 -- the open file (0 .. NBUF - 1)
+
+function bm_clear()
+    byte i = 0
+    while i < NBM do
+        bmk[cb * NBM + i] = 0xFFFF
+        i += 1
+    end
+end
+
+-- is line l marked?
+function bm_has(word l) -> bool
+    byte i = 0
+    while i < NBM do
+        if bmk[cb * NBM + i] == l then return true end
+        i += 1
+    end
+    return false
+end
+
+-- n lines inserted (ins) or deleted at line at: the marks below move
+function bm_moved(word at, word n, bool ins)
+    byte i = 0
+    while i < NBM do
+        byte k = cb * NBM + i
+        word m = bmk[k]
+        if m ~= 0xFFFF and m >= at then
+            if ins then
+                bmk[k] = m + n
+            elseif m < at + n then
+                bmk[k] = 0xFFFF
+            else
+                bmk[k] = m - n
+            end
+        end
+        i += 1
+    end
+end
+
+-- line l into buf (its length: blen)
+byte lbuf[256]
+byte blen = 0
+function get_ln(word l)
+    if l == cur_line then
+        blen = cur_len
+        word i = 0
+        while i < cur_len do
+            lbuf[i] = cur[i]
+            i += 1
+        end
+        return
+    end
+    word s = lslot[lb + l]
+    byte a = byte(s / 255)
+    word o = (s % 255) * 256
+    byte n = 0
+    byte i = 0
+    -- (one loop per array: the slot's place is worked out once)
+    if a == 0 then
+        n = sa0[o]
+        while i < n do
+            lbuf[i] = sa0[o + 1 + i]
+            i += 1
+        end
+    elseif a == 1 then
+        n = sa1[o]
+        while i < n do
+            lbuf[i] = sa1[o + 1 + i]
+            i += 1
+        end
+    elseif a == 2 then
+        n = sa2[o]
+        while i < n do
+            lbuf[i] = sa2[o + 1 + i]
+            i += 1
+        end
+    elseif a == 3 then
+        n = sa3[o]
+        while i < n do
+            lbuf[i] = sa3[o + 1 + i]
+            i += 1
+        end
+    elseif a == 4 then
+        n = sa4[o]
+        while i < n do
+            lbuf[i] = sa4[o + 1 + i]
+            i += 1
+        end
+    elseif a == 5 then
+        n = sa5[o]
+        while i < n do
+            lbuf[i] = sa5[o + 1 + i]
+            i += 1
+        end
+    elseif a == 6 then
+        n = sa6[o]
+        while i < n do
+            lbuf[i] = sa6[o + 1 + i]
+            i += 1
+        end
+    elseif a == 7 then
+        n = sa7[o]
+        while i < n do
+            lbuf[i] = sa7[o + 1 + i]
+            i += 1
+        end
+    elseif a == 8 then
+        n = sa8[o]
+        while i < n do
+            lbuf[i] = sa8[o + 1 + i]
+            i += 1
+        end
+    elseif a == 9 then
+        n = sa9[o]
+        while i < n do
+            lbuf[i] = sa9[o + 1 + i]
+            i += 1
+        end
+    elseif a == 10 then
+        n = sa10[o]
+        while i < n do
+            lbuf[i] = sa10[o + 1 + i]
+            i += 1
+        end
+    else
+        n = sa11[o]
+        while i < n do
+            lbuf[i] = sa11[o + 1 + i]
+            i += 1
+        end
+    end
+    blen = n
+end
+
+-- the line being edited, in cur[]
+byte cur[256]
+byte cur_len = 0
+word cur_line = 0xFFFF
+
+function store_cur()
+    if cur_line == 0xFFFF or cur_line >= nlines then return end
+    word s = lslot[lb + cur_line]
+    byte a = byte(s / 255)
+    word o = (s % 255) * 256
+    sa_set(a, o, cur_len)
+    byte i = 0
+    while i < cur_len do
+        o += 1
+        sa_set(a, o, cur[i])
+        i += 1
+    end
+end
+
+function load_cur(word l)
+    if l == cur_line then return end
+    store_cur()
+    cur_line = 0xFFFF
+    get_ln(l)
+    cur_len = blen
+    word i = 0
+    while i < blen do
+        cur[i] = lbuf[i]
+        i += 1
+    end
+    cur_line = l
+end
+
+-- ---------------------------------------------------------------- editor state
+
+string fname = ""
+string main_name = ""       -- the program compiled (fname may be an include)
+bool modified = false
+word cy = 0                 -- cursor line
+byte cx = 0                 -- cursor column
+word top = 0                -- first line on the screen
+byte left_ = 0              -- first column on the screen
+string message = ""
+byte msg_colour = C_STATUS
+bool redraw_all = true
+bool redraw_line = false
+bool blink = true
+word blink_t = 0
+
+-- the selection: from the anchor (sel_l, sel_c) to the cursor
+bool sel_on = false
+bool marking = false        -- EXT M: the cursor keys extend the selection
+word sel_l = 0
+byte sel_c = 0
+word s_l1 = 0               -- the selection in order (s_c2 not included)
+byte s_c1 = 0
+word s_l2 = 0
+byte s_c2 = 0
+
+function sel_order()
+    if sel_l < cy or (sel_l == cy and sel_c < cx) then
+        s_l1 = sel_l
+        s_c1 = sel_c
+        s_l2 = cy
+        s_c2 = cx
+    else
+        s_l1 = cy
+        s_c1 = cx
+        s_l2 = sel_l
+        s_c2 = sel_c
+    end
+end
+
+-- is column c of line l selected (after sel_order)?
+function in_sel(word l, word c) -> bool
+    if l < s_l1 or l > s_l2 then return false end
+    if l == s_l1 and c < s_c1 then return false end
+    if l == s_l2 and c >= s_c2 then return false end
+    return true
+end
+
+function sel_clear()
+    if sel_on then
+        sel_on = false
+        redraw_all = true
+    end
+end
+
+function set_msg(string m, byte c)
+    message = m
+    msg_colour = c
+end
+
+-- ---------------------------------------------------------------- highlighting
+
+byte cbuf[256]              -- the colour of each character of lbuf
+
+function is_alpha(byte c) -> bool
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'
+end
+
+function is_digit(byte c) -> bool
+    return c >= '0' and c <= '9'
+end
+
+-- is lbuf[a..b) the word w?
+function word_is(byte a, byte b, string w) -> bool
+    if b - a ~= len(w) then return false end
+    byte i = 0
+    while i < len(w) do
+        if lbuf[a + i] ~= asc(w, i) then return false end
+        i += 1
+    end
+    return true
+end
+
+-- the keywords and the types, one after the other (kw_init finds where
+-- each one starts): a constant, not string variables of 65 bytes each
+const KWS = "andornotifthenelseifelseendwhiledoforfunctionreturnbreakconstvartruefalseasmstructclassassetinterruptfarnoinitincludeextendsselfsuperboolbytesbytewordswordlongfixedfixed16string"
+const NKEYWORDS = 29
+const NTYPES = 9
+byte kw_lens[38] = {3, 2, 3, 2, 4, 6, 4, 3, 5, 2, 3, 8, 6, 5, 5, 3, 4, 5, 3, 6, 5, 5, 9, 3, 6, 7, 7, 4, 5, 4, 4, 5, 4, 5, 4, 5, 7, 6}
+
+-- the first letter, the length and the place in KWS of each keyword and type
+byte kw_c[38]
+byte kw_l[38]
+byte kw_o[38]
+function kw_init()
+    byte k = 0
+    byte o = 0
+    while k < NKEYWORDS + NTYPES do
+        kw_o[k] = o
+        kw_l[k] = kw_lens[k]
+        kw_c[k] = asc(KWS, o)
+        o += kw_lens[k]
+        k += 1
+    end
+end
+
+-- is lbuf[a..b) keyword (or type) k?
+function word_kw(byte a, byte b, byte k) -> bool
+    if kw_c[k] ~= lbuf[a] or kw_l[k] ~= b - a then return false end
+    byte o = kw_o[k]
+    byte i = 1
+    while i < b - a do
+        if lbuf[a + i] ~= asc(KWS, o + i) then return false end
+        i += 1
+    end
+    return true
+end
+
+function word_kind(byte a, byte b) -> byte
+    byte c = lbuf[a]
+    byte n = b - a
+    if c >= 'a' and c <= 'w' and n >= 2 and n <= 9 then
+        byte k = 0
+        while k < NKEYWORDS do
+            if word_kw(a, b, k) then return C_KEY end
+            k += 1
+        end
+        while k < NKEYWORDS + NTYPES do
+            if word_kw(a, b, k) then return C_TYPE end
+            k += 1
+        end
+    end
+    -- a call: a built-in or a function
+    byte j = b
+    while j < blen and lbuf[j] == ' ' do j += 1 end
+    if j < blen and lbuf[j] == '(' then return C_BUILTIN end
+    return C_TEXT
+end
+
+-- colours of lbuf (line in_asm: inside an `asm` block); the state after the
+-- line in asm_after
+bool asm_after = false
+function colour_ln(bool in_asm)
+    asm_after = in_asm
+    byte i = 0
+    if in_asm then
+        -- the block ends at a line that is `end` (before any `;`)
+        byte a = 0
+        while a < blen and lbuf[a] == ' ' do a += 1 end
+        byte b = a
+        while b < blen and lbuf[b] ~= ';' do b += 1 end
+        while b > a and lbuf[b - 1] == ' ' do b -= 1 end
+        bool is_end = word_is(a, b, "end")
+        while i < blen do
+            if is_end then cbuf[i] = C_KEY else cbuf[i] = C_ASM end
+            if lbuf[i] == ';' and not is_end then
+                while i < blen do
+                    cbuf[i] = C_COM
+                    i += 1
+                end
+            end
+            i += 1
+        end
+        if is_end then asm_after = false end
+        return
+    end
+    while i < blen do
+        byte c = lbuf[i]
+        if c == '-' and i + 1 < blen and lbuf[i + 1] == '-' then
+            while i < blen do
+                cbuf[i] = C_COM
+                i += 1
+            end
+        elseif c == '"' or c == 39 then
+            byte q = c
+            cbuf[i] = C_STR
+            i += 1
+            while i < blen and lbuf[i] ~= q do
+                if lbuf[i] == '\\' and i + 1 < blen then
+                    cbuf[i] = C_STR
+                    i += 1
+                end
+                cbuf[i] = C_STR
+                i += 1
+            end
+            if i < blen then
+                cbuf[i] = C_STR
+                i += 1
+            end
+        elseif is_digit(c) or c == '$' or (c == '%' and i + 1 < blen and (lbuf[i + 1] == '0' or lbuf[i + 1] == '1')) then
+            cbuf[i] = C_NUM
+            i += 1
+            while i < blen and (is_alpha(lbuf[i]) or is_digit(lbuf[i]) or lbuf[i] == '.') do
+                -- `..` after a number is the concatenation
+                if lbuf[i] == '.' and i + 1 < blen and lbuf[i + 1] == '.' then break end
+                cbuf[i] = C_NUM
+                i += 1
+            end
+        elseif is_alpha(c) then
+            byte a = i
+            while i < blen and (is_alpha(lbuf[i]) or is_digit(lbuf[i])) do i += 1 end
+            byte kd = word_kind(a, i)
+            byte j = a
+            while j < i do
+                cbuf[j] = kd
+                j += 1
+            end
+            if word_is(a, i, "asm") then
+                -- `asm` then the end of the line: a block follows
+                byte r = i
+                while r < blen and lbuf[r] == ' ' do r += 1 end
+                if r == blen then asm_after = true end
+            end
+        else
+            cbuf[i] = C_TEXT
+            i += 1
+        end
+    end
+end
+
+-- the `asm` states of all the lines (cur_line stored)
+function asm_all()
+    bool st = false
+    word l = 0
+    while l < nlines do
+        if st then lasm[lb + l] = 1 else lasm[lb + l] = 0 end
+        get_ln(l)
+        colour_ln(st)
+        st = asm_after
+        l += 1
+    end
+end
+
+-- the `asm` states of the lines from line l on (the lines up to upto
+-- changed; then until they stop changing)
+function update_asm(word l, word upto)
+    bool st = false
+    if l > 0 and l <= nlines then
+        get_ln(l - 1)
+        colour_ln(lasm[lb + l - 1] ~= 0)
+        st = asm_after
+    end
+    while l < nlines do
+        byte want = 0
+        if st then want = 1 end
+        if lasm[lb + l] == want and l > upto then return end
+        lasm[lb + l] = want
+        get_ln(l)
+        colour_ln(st)
+        st = asm_after
+        l += 1
+    end
+end
+
+-- ---------------------------------------------------------------- the pair at the cursor
+-- A bracket or a block word (function, if, do ... end) at the cursor: it and
+-- its pair are shown in C_MATCH (looked for up to 300 lines away)
+
+bool mt_on = false
+word mt_l1 = 0
+byte mt_c1 = 0
+byte mt_n1 = 0
+word mt_l2 = 0
+byte mt_c2 = 0
+byte mt_n2 = 0
+word mt_cy = 0xFFFF         -- the cursor, the changes and the file it is for
+byte mt_cx = 0
+word mt_edit = 0
+byte mt_cb = 255
+
+byte tk_n = 0               -- the brackets and block words of a line
+byte tk_pos[64]
+byte tk_len[64]
+byte tk_kind[64]            -- 1 ( [ {   2 ) ] }   3 a block starts   4 end
+
+function mt_paint(byte c, byte n)
+    byte i = 0
+    while i < n and c + i < blen do
+        cbuf[c + i] = C_MATCH
+        i += 1
+    end
+end
+
+function tk_add(word p, word n, byte k)
+    if tk_n >= 64 then return end
+    tk_pos[tk_n] = byte(p)
+    tk_len[tk_n] = byte(n)
+    tk_kind[tk_n] = k
+    tk_n += 1
+end
+
+-- the brackets and block words of line l (not in strings and comments)
+function tokens(word l)
+    get_ln(l)
+    tk_n = 0
+    word i = 0
+    while i < blen and lbuf[i] == ' ' do i += 1 end
+    if lasm[lb + l] ~= 0 then
+        if fmt_asm_end(byte(i)) then tk_add(i, 3, 4) end
+        return
+    end
+    while i < blen do
+        byte c = lbuf[i]
+        if c == '-' and i + 1 < blen and lbuf[i + 1] == '-' then return end
+        if c == 34 or c == 39 then
+            i += 1
+            while i < blen and lbuf[i] ~= c do
+                if lbuf[i] == 92 then i += 1 end
+                i += 1
+            end
+            i += 1
+        elseif is_alpha(c) then
+            word b = i
+            while b < blen and (is_alpha(lbuf[b]) or is_digit(lbuf[b])) do b += 1 end
+            if word_is(byte(i), byte(b), "end") then
+                tk_add(i, 3, 4)
+            elseif fmt_opener(byte(i), byte(b)) then
+                tk_add(i, b - i, 3)
+            end
+            i = b
+        elseif is_digit(c) then
+            while i < blen and (is_alpha(lbuf[i]) or is_digit(lbuf[i])) do i += 1 end
+        else
+            if c == '(' or c == '[' or c == '{' then
+                tk_add(i, 1, 1)
+            elseif c == ')' or c == ']' or c == '}' then
+                tk_add(i, 1, 2)
+            end
+            i += 1
+        end
+    end
+end
+
+-- the rows of the pair drawn again
+function mt_dirty()
+    if mt_l1 >= top and mt_l1 < top + TEXT_ROWS then
+        byte r = byte(mt_l1 - top) + TEXT_TOP
+        mark_rows(r, r)
+    end
+    if mt_l2 >= top and mt_l2 < top + TEXT_ROWS then
+        byte r = byte(mt_l2 - top) + TEXT_TOP
+        mark_rows(r, r)
+    end
+end
+
+-- a bracket at the cursor (or before it), or a word that may be a block word
+function mt_maybe() -> bool
+    load_cur(cy)
+    if cx < cur_len and is_bracket(cur[cx]) then return true end
+    if cx > 0 and is_bracket(cur[cx - 1]) then return true end
+    byte a = cx
+    while a > 0 and is_alpha(cur[a - 1]) do a -= 1 end
+    byte b = cx
+    while b < cur_len and is_alpha(cur[b]) do b += 1 end
+    if b - a < 2 or b - a > 9 then return false end
+    byte c = cur[a]
+    return c == 'e' or c == 'f' or c == 'i' or c == 'd' or c == 's' or c == 'c' or c == 'a'
+end
+
+function is_bracket(byte c) -> bool
+    return c == '(' or c == ')' or c == '[' or c == ']' or c == '{' or c == '}'
+end
+
+-- after the cursor moved or the text changed: the pair found again
+function mt_update()
+    if cy == mt_cy and cx == mt_cx and edit_n == mt_edit and cb == mt_cb then return end
+    mt_cy = cy
+    mt_cx = cx
+    mt_edit = edit_n
+    mt_cb = cb
+    if mt_on then mt_dirty() end
+    mt_on = false
+    if not mt_maybe() then return end
+    store_cur()
+    tokens(cy)
+    -- the token under the cursor, else the one just before it
+    byte t = 255
+    byte i = 0
+    while i < tk_n do
+        if cx >= tk_pos[i] and cx < tk_pos[i] + tk_len[i] then t = i end
+        i += 1
+    end
+    i = 0
+    while t == 255 and i < tk_n do
+        if cx == tk_pos[i] + tk_len[i] then t = i end
+        i += 1
+    end
+    if t == 255 then return end
+    byte k = tk_kind[t]
+    mt_l1 = cy
+    mt_c1 = tk_pos[t]
+    mt_n1 = tk_len[t]
+    bool fwd = k == 1 or k == 3
+    byte want = k - 1
+    if fwd then want = k + 1 end
+    word depth = 0
+    word l = cy
+    sword j = sword(t)
+    word lines = 0
+    while true do
+        if fwd then j += 1 else j -= 1 end
+        while (fwd and j >= sword(tk_n)) or (not fwd and j < 0) do
+            if fwd then
+                if l + 1 >= nlines then return end
+                l += 1
+            else
+                if l == 0 then return end
+                l -= 1
+            end
+            lines += 1
+            if lines > 300 then return end
+            tokens(l)
+            if fwd then j = 0 else j = sword(tk_n) - 1 end
+        end
+        byte tk = tk_kind[j]
+        if tk == k then
+            depth += 1
+        elseif tk == want then
+            if depth == 0 then
+                mt_l2 = l
+                mt_c2 = tk_pos[j]
+                mt_n2 = tk_len[j]
+                mt_on = true
+                mt_dirty()
+                return
+            end
+            depth -= 1
+        end
+    end
+end
+
+-- ---------------------------------------------------------------- drawing
+
+-- decimal of v right-aligned in rowc[c .. c + w)
+function row_num(byte c, byte w, word v, byte colour)
+    byte i = w
+    while i > 0 do
+        i -= 1
+        if v == 0 and i < w - 1 then
+            rowc[c + i] = ' '
+        else
+            rowc[c + i] = '0' + byte(v % 10)
+        end
+        rowa[c + i] = colour * 2
+        v = v / 10
+    end
+end
+
+-- the scroll bar's thumb: rows th_a .. th_a + th_n of the text area
+byte th_a = 0
+byte th_n = 30
+function thumb()
+    if nlines <= TEXT_ROWS then
+        th_a = 0
+        th_n = TEXT_ROWS
+        return
+    end
+    word n = 900 / nlines
+    if n < 1 then n = 1 end
+    th_n = byte(n)
+    word most = nlines - TEXT_ROWS
+    word t = top
+    if t > most then t = most end
+    th_a = byte(t * (TEXT_ROWS - th_n) / most)
+end
+
+-- a text row into rowc / rowa (overlays draw over it before put_row, so
+-- the screen never shows the text under them)
+function build_text_row(byte r)
+    word l = top + (r - TEXT_TOP)
+    row_clear(C_TEXT)
+    if sel_on then sel_order() end
+    if l < nlines then
+        row_num(0, 4, l + 1, C_GUT)
+        rowa[4] = C_GUT * 2
+        if bm_has(l) then
+            rowc[4] = '>'
+            rowa[4] = C_BMK * 2
+        end
+        get_ln(l)
+        colour_ln(lasm[lb + l] ~= 0)
+        -- the pair at the cursor
+        if mt_on then
+            if l == mt_l1 then mt_paint(mt_c1, mt_n1) end
+            if l == mt_l2 then mt_paint(mt_c2, mt_n2) end
+        end
+        word c = left_
+        byte x = GUTTER
+        while x < 79 and c <= blen do
+            if c < blen then
+                rowc[x] = lbuf[c]
+                rowa[x] = cbuf[c] * 2
+            end
+            -- (the cell after the text: the line break)
+            if sel_on and in_sel(l, c) then rowa[x] = C_SEL * 2 end
+            x += 1
+            c += 1
+        end
+        if l == cy and blink and not menu_open and prompt_kind == 0 then
+            word sx = word(cx) - left_ + GUTTER
+            if sx >= GUTTER and sx < 79 then rowa[sx] = C_CURSOR * 2 end
+        end
+    else
+        rowc[0] = '~'
+        rowa[0] = C_GUT * 2
+    end
+    thumb()
+    byte i = r - TEXT_TOP
+    if i >= th_a and i < th_a + th_n then rowa[79] = C_THUMB * 2 else rowa[79] = C_TRACK * 2 end
+end
+
+function draw_text_row(byte r)
+    build_text_row(r)
+    put_row(r)
+end
+
+string menu_names[] = {"File", "Edit", "Search", "Build", "Help"}
+byte menu_x[5] = {1, 7, 13, 21, 28}
+const NMENUS = 5
+const TAB_X = 35            -- the tabs of the open files: columns 35..79
+byte tab_x[4]               -- where each file's tab starts (255: none)
+byte tab_w[4]
+
+function draw_menu_bar()
+    row_clear(C_MENU)
+    byte m = 0
+    while m < NMENUS do
+        byte colour = C_MENU
+        if menu_open and not popup and m == menu_cur then colour = C_MENUHI end
+        rowc[menu_x[m] - 1] = ' '
+        rowa[menu_x[m] - 1] = colour * 2
+        row_text(menu_x[m], menu_names[m], colour)
+        rowc[menu_x[m] + len(menu_names[m])] = ' '
+        rowa[menu_x[m] + len(menu_names[m])] = colour * 2
+        rowa[menu_x[m]] = C_MENUKEY * 2
+        if colour == C_MENUHI then rowa[menu_x[m]] = C_MENUHI * 2 end
+        m += 1
+    end
+    -- the tabs: the open one highlighted, the main program in brackets, *:
+    -- changed; cut when they do not fit
+    byte n = buf_count()
+    byte w = (80 - TAB_X) / n
+    byte total = 0
+    byte b = 0
+    while b < NBUF do
+        tab_x[b] = 255
+        if b_used[b] then total += len(tab_text(b, w)) + 1 end
+        b += 1
+    end
+    byte c = 80 - total
+    if n == 1 and c > TAB_X + 11 then row_text(TAB_X, "LZ80N IDE", C_MENUKEY) end
+    b = 0
+    while b < NBUF do
+        if b_used[b] then
+            string t = tab_text(b, w)
+            byte colour = C_MENU
+            if b == cb and n > 1 then colour = C_MENUHI end
+            tab_x[b] = c
+            tab_w[b] = len(t)
+            row_text(c, t, colour)
+            c += len(t) + 1
+        end
+        b += 1
+    end
+    put_row(0)
+end
+
+-- the tab of file b, at most w - 1 characters
+function tab_text(byte b, byte w) -> string
+    string t = bname(b)
+    if t == "" then t = "(new)" end
+    if bmod(b) then t = t .. "*" end
+    if main_name ~= "" and bname(b) == main_name and buf_count() > 1 then t = "[" .. t .. "]" end
+    if len(t) + 1 > w then t = sub(t, 0, w - 2) .. "~" end
+    return t
+end
+
+function draw_status()
+    row_clear(C_STATUS)
+    if prompt_kind ~= 0 then
+        row_text(1, prompt_label, C_STATUS)
+        byte c = len(prompt_label) + 2
+        row_text(c, prompt_text, C_STATUS)
+        rowa[c + len(prompt_text)] = C_CURSOR * 2
+    else
+        if hv_open then
+            if message ~= "" then
+                row_text(1, message, msg_colour)
+            else
+                row_text(1, "Manual: arrows, left/right chapter, ENTER, F find, N next, BREAK close", C_STATUS)
+            end
+            put_row(STATUS_ROW)
+            return
+        end
+        row_text(1, "Ln ", C_STATUS)
+        row_num(4, 5, cy + 1, C_STATUS)
+        row_text(10, "Col ", C_STATUS)
+        row_num(14, 3, word(cx) + 1, C_STATUS)
+        if caps_lock then row_text(19, "CAPS", C_STATUS) end
+        if extend then row_text(24, "EXT", C_STATUS) end
+        if marking then row_text(28, "MARK", C_STATUS) end
+        if rp_on then
+            row_text(34, "Replace? Y yes  N no (next)  A all  BREAK stop", C_MENUKEY)
+        elseif message ~= "" then
+            byte mc = msg_colour
+            row_text(34, message, mc)
+        end
+    end
+    put_row(STATUS_ROW)
+end
+
+-- the open menu: a box below its name, or the pop-up menu of the right
+-- button at the mouse arrow; the items are command numbers (run_item)
+function item_text(byte it) -> string
+    if it == 0 then return "New           EXT N" end
+    if it == 1 then return "Open...       EXT O" end
+    if it == 2 then return "Save          EXT S" end
+    if it == 3 then return "Save as..." end
+    if it == 4 then return "Cut           EXT X" end
+    if it == 5 then return "Copy          EXT C" end
+    if it == 6 then return "Paste         EXT V" end
+    if it == 7 then return "Select all    EXT A" end
+    if it == 8 then return "Mark          EXT M" end
+    if it == 9 then return "Delete line   EXT K" end
+    if it == 10 then return "Find...       EXT F" end
+    if it == 11 then return "Find next     EXT J" end
+    if it == 12 then return "Go to line... EXT G" end
+    if it == 13 then return "Compile       EXT B" end
+    if it == 14 then return "Compile & run EXT R" end
+    if it == 15 then return "Keys" end
+    if it == 16 then return "About" end
+    if it == 18 then return "Build output  EXT L" end
+    if it == 19 then return "Language manual" end
+    if it == 20 then return "Format code   EXT I" end
+    if it == 21 then return "Undo          EXT Z" end
+    if it == 22 then return "Redo          EXT Y" end
+    if it == 23 then return "Recent files..." end
+    if it == 24 then return "Close         EXT Q" end
+    if it == 25 then return "Next file     EXT W" end
+    if it == 26 then return "Save all" end
+    if it == 27 then return "Find previous EXT P" end
+    if it == 28 then return "Replace...    EXT E" end
+    if it == 29 then
+        if find_case then return "Match case: on" end
+        return "Match case: off"
+    end
+    if it == 30 then return "Indent        EXT T" end
+    if it == 31 then return "Unindent  EXT CAPS+T" end
+    if it == 32 then return "Comment       EXT -" end
+    if it == 33 then return "Definition    EXT D" end
+    if it == 34 then return "Functions...  EXT U" end
+    if it == 35 then return "Bookmark      EXT 9" end
+    if it == 36 then return "Next bookmark EXT 0" end
+    return ""
+end
+-- the items of the menus in order (File, Edit, Search, Build, Help)
+byte menu_order[36] = {0, 1, 23, 2, 3, 26, 24, 25, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 13, 14, 18, 15, 19, 16}
+byte menu_first[6] = {0, 8, 20, 30, 33, 36}
+byte popup_items[8] = {21, 4, 5, 6, 7, 10, 33, 13}
+const NPOPUP = 8
+const BOXW = 22
+bool menu_open = false
+bool popup = false
+byte menu_cur = 0
+byte menu_item = 0
+byte box_x = 0
+byte box_y = 1
+
+function box_n() -> byte
+    if popup then return NPOPUP end
+    return menu_first[menu_cur + 1] - menu_first[menu_cur]
+end
+
+function box_item(byte i) -> byte
+    if popup then return popup_items[i] end
+    return menu_order[menu_first[menu_cur] + i]
+end
+
+-- the screen rows to draw again (text rows a..b) and the parts to draw
+byte dirty_a = 255
+byte dirty_b = 0
+bool box_dirty = false
+bool bar_dirty = false
+
+function mark_rows(byte a, byte b)
+    if a < dirty_a then dirty_a = a end
+    if b > dirty_b then dirty_b = b end
+end
+
+-- the menu's item it highlighted
+function set_item(byte it)
+    if not menu_open or it == menu_item then return end
+    put_attr(box_y + menu_item, box_x, BOXW, C_BOX * 2)
+    menu_item = it
+    put_attr(box_y + menu_item, box_x, BOXW, C_MENUHI * 2)
+end
+
+-- close the menu: the rows under it are drawn again
+function close_menu()
+    if not menu_open then return end
+    mark_rows(box_y, box_y + box_n())
+    menu_open = false
+    bar_dirty = true
+end
+
+function open_menu(byte m)
+    close_menu()
+    menu_open = true
+    popup = false
+    menu_cur = m
+    menu_item = 0
+    box_x = menu_x[m] - 1
+    box_y = TEXT_TOP
+    box_dirty = true
+    bar_dirty = true
+end
+
+function open_popup(word c, word r)
+    close_menu()
+    menu_open = true
+    popup = true
+    menu_item = 0
+    if c > 80 - BOXW then c = 80 - BOXW end
+    if r + NPOPUP + 1 > TEXT_TOP + TEXT_ROWS then r = TEXT_TOP + TEXT_ROWS - NPOPUP - 1 end
+    if r < TEXT_TOP then r = TEXT_TOP end
+    box_x = byte(c)
+    box_y = byte(r)
+    box_dirty = true
+end
+
+function draw_menu_box()
+    byte n = box_n()
+    byte i = 0
+    while i <= n do
+        byte r = box_y + i
+        build_text_row(r)
+        byte colour = C_BOX
+        if i < n and i == menu_item then colour = C_MENUHI end
+        byte k = 0
+        while k < BOXW do
+            rowc[box_x + k] = ' '
+            rowa[box_x + k] = colour * 2
+            k += 1
+        end
+        -- (the last row: the bottom edge)
+        if i < n then row_text(box_x + 1, item_text(box_item(i)), colour) end
+        put_row(r)
+        i += 1
+    end
+end
+
+-- the help box
+bool help_open = false
+-- (its lines from a function: string literals, not 65-byte strings)
+const NHELP = 25
+function help_line(byte i) -> string
+    if i == 0 then return "LZ80N IDE - keys" end
+    if i == 2 then return "CAPS+5 6 7 8     cursor left down up right" end
+    if i == 3 then return "CAPS+3 / CAPS+4  page up / page down" end
+    if i == 4 then return "CAPS+0 / CAPS+9  delete back / forward" end
+    if i == 5 then return "CAPS+1 (EDIT)    menus    CAPS+SPACE  cancel (BREAK)" end
+    if i == 6 then return "SYM+Q W E A S D F G  [ ] ^ ~ | \\ { }   CAPS+2  caps lock" end
+    if i == 8 then return "EXTEND (CAPS+SYM), then:" end
+    if i == 9 then return "  N new  O open  S save  Q close  W next file  1-4 a file" end
+    if i == 10 then return "  Z undo  Y redo  X cut  C copy  V paste  K delete line" end
+    if i == 11 then return "  M mark (the cursor keys select)  A select all" end
+    if i == 12 then return "  T indent  CAPS+T unindent  - comment  I format" end
+    if i == 13 then return "  F find  J next  P previous  E replace  G go to line" end
+    if i == 14 then return "  D definition  U functions  9 bookmark  0 next one" end
+    if i == 15 then return "  B compile  R compile & run  L build output" end
+    if i == 16 then return "  H the manual at the word under the cursor" end
+    if i == 17 then return "  cursor left / right: start / end of the line" end
+    if i == 18 then return "  cursor up / down: start / end of the text" end
+    if i == 20 then return "Mouse: click to move the cursor, drag to select, double" end
+    if i == 21 then return "click a word, a line number for the line, a tab for its" end
+    if i == 22 then return "file; the right button: a menu; the wheel scrolls." end
+    if i == 24 then return "Any key closes this." end
+    return ""
+end
+
+-- the build output: the last lines of build.log in a box at the bottom
+const OUT_MAX = 16
+far byte outb[1280]         -- the lines, 80 bytes each
+byte out_len[16]
+byte nout = 0
+bool out_open = false
+
+function show_output()
+    nout = 0
+    byte n = 0
+    byte h = file_open("build.log", FILE_READ)
+    if h ~= FILE_ERROR then
+        word c = file_getc(h)
+        while c ~= FILE_EOF do
+            if c == 10 then
+                out_len[nout] = n
+                nout += 1
+                n = 0
+                if nout == OUT_MAX then
+                    -- keep the last ones
+                    word i = 80
+                    while i < OUT_MAX * 80 do
+                        outb[i - 80] = outb[i]
+                        i += 1
+                    end
+                    byte k = 1
+                    while k < OUT_MAX do
+                        out_len[k - 1] = out_len[k]
+                        k += 1
+                    end
+                    nout -= 1
+                end
+            elseif n < 74 then
+                outb[word(nout) * 80 + n] = byte(c)
+                n += 1
+            end
+            c = file_getc(h)
+        end
+        file_close(h)
+    end
+    if nout == 0 then
+        string t = "(no build yet)"
+        byte k = 0
+        while k < len(t) do
+            outb[k] = asc(t, k)
+            k += 1
+        end
+        out_len[0] = len(t)
+        nout = 1
+    end
+    out_open = true
+    redraw_all = true
+end
+
+-- line i of the build output has w?
+function out_has(byte i, string w) -> bool
+    byte n = out_len[i]
+    byte a = 0
+    while a + len(w) <= n do
+        byte j = 0
+        while j < len(w) and outb[word(i) * 80 + a + j] == asc(w, j) do j += 1 end
+        if j == len(w) then return true end
+        a += 1
+    end
+    return false
+end
+
+function draw_output()
+    byte r = TEXT_TOP + TEXT_ROWS - nout - 2
+    byte i = 0
+    while i < nout + 2 do
+        build_text_row(r + i)
+        byte k = 1
+        while k < 79 do
+            rowc[k] = ' '
+            rowa[k] = C_BOX * 2
+            k += 1
+        end
+        if i == 0 then row_text(3, "Build output (any key closes it)", C_BOX) end
+        if i > 0 and i <= nout then
+            byte colour = C_BOX
+            byte j = i - 1
+            if out_has(j, "error") or out_has(j, "cannot") then colour = C_ERR end
+            k = 0
+            while k < out_len[j] do
+                rowc[3 + k] = outb[word(j) * 80 + k]
+                rowa[3 + k] = colour * 2
+                k += 1
+            end
+        end
+        put_row(r + i)
+        i += 1
+    end
+end
+
+function draw_help()
+    byte n = NHELP
+    byte i = 0
+    while i < n + 2 do
+        byte r = TEXT_TOP + 1 + i
+        build_text_row(r)
+        byte k = 0
+        while k < 60 do
+            rowc[10 + k] = ' '
+            rowa[10 + k] = C_BOX * 2
+            k += 1
+        end
+        if i > 0 and i <= n then
+            row_text(12, help_line(i - 1), C_BOX)
+        end
+        put_row(r)
+        i += 1
+    end
+end
+
+-- is screen row r under a menu, the help or the build output? (those draw
+-- it, with the text under them, so a row is written once: no flicker)
+function covered(byte r) -> bool
+    if menu_open and r >= box_y and r <= box_y + box_n() then return true end
+    if help_open and r >= TEXT_TOP + 1 and r < TEXT_TOP + 1 + NHELP + 2 then return true end
+    if out_open and r >= TEXT_TOP + TEXT_ROWS - nout - 2 then return true end
+    if br_open and r >= BR_Y and r <= BR_Y + BR_ROWS + 2 then return true end
+    if hv_open and r >= TEXT_TOP and r < TEXT_TOP + TEXT_ROWS then return true end
+    if ask_act ~= 0 and r >= AK_Y and r < AK_Y + 5 then return true end
+    return false
+end
+
+function redraw()
+    if redraw_all then
+        draw_menu_bar()
+        byte r = TEXT_TOP
+        while r < TEXT_TOP + TEXT_ROWS do
+            if not covered(r) then draw_text_row(r) end
+            r += 1
+        end
+        if menu_open then draw_menu_box() end
+        if help_open then draw_help() end
+        if hv_open then draw_hv() end
+        if out_open then draw_output() end
+        if br_open then draw_browser() end
+        if ask_act ~= 0 then draw_ask() end
+        draw_status()
+        redraw_all = false
+        redraw_line = false
+        dirty_a = 255
+        dirty_b = 0
+        box_dirty = false
+        bar_dirty = false
+        return
+    end
+    if dirty_a <= dirty_b then
+        byte r = dirty_a
+        while r <= dirty_b do
+            if not covered(r) then draw_text_row(r) end
+            r += 1
+        end
+        dirty_a = 255
+        dirty_b = 0
+    end
+    if box_dirty then
+        if menu_open then draw_menu_box() end
+        box_dirty = false
+    end
+    if bar_dirty then
+        draw_menu_bar()
+        bar_dirty = false
+    end
+    if redraw_line then
+        if cy >= top and cy < top + TEXT_ROWS then
+            byte cr = byte(cy - top) + TEXT_TOP
+            if not covered(cr) then draw_text_row(cr) end
+        end
+        draw_menu_bar()
+        draw_status()
+        redraw_line = false
+    end
+end
+
+-- the scroll bar column
+function draw_thumb()
+    thumb()
+    byte i = 0
+    while i < TEXT_ROWS do
+        if i >= th_a and i < th_a + th_n then
+            put_attr(TEXT_TOP + i, 79, 1, C_THUMB * 2)
+        else
+            put_attr(TEXT_TOP + i, 79, 1, C_TRACK * 2)
+        end
+        i += 1
+    end
+end
+
+-- the first line on the screen: for a few lines the screen rows move and
+-- only the new ones are drawn
+function set_top(word t)
+    if t == top then return end
+    word d = 0
+    bool up = t > top
+    if up then d = t - top else d = top - t end
+    top = t
+    if redraw_all or menu_open or help_open or out_open or br_open or hv_open or ask_act ~= 0 or d >= TEXT_ROWS - 2 then
+        redraw_all = true
+        return
+    end
+    shift_rows(byte(d), up)
+    byte i = 0
+    while i < byte(d) do
+        if up then draw_text_row(TEXT_TOP + TEXT_ROWS - 1 - i) else draw_text_row(TEXT_TOP + i) end
+        i += 1
+    end
+    draw_thumb()
+end
+
+function scroll_to_cursor()
+    if cy < top then set_top(cy) end
+    if cy >= top + TEXT_ROWS then set_top(cy - TEXT_ROWS + 1) end
+    if cx < left_ then
+        left_ = cx
+        redraw_all = true
+    end
+    if word(cx) >= word(left_) + TW then
+        left_ = cx - TW + 1
+        redraw_all = true
+    end
+end
+
+-- ---------------------------------------------------------------- keyboard
+
+const K_UP = 1
+const K_DOWN = 2
+const K_LEFT = 3
+const K_RIGHT = 4
+const K_PGUP = 5
+const K_PGDN = 6
+const K_MENU = 7
+const K_BS = 8
+const K_DELF = 9
+const K_BREAK = 10
+const K_ENTER = 13
+const K_EXT = 0x200          -- + letter / cursor code: an EXTEND command
+byte held = 255             -- the key that repeats
+bool caps_lock = false
+bool extend = false
+word script_pos = 0
+word script_len = 0
+far byte script[SCRIPT_N]
+bool scripted = false
+
+-- the next key, 0 if none (EXTEND commands: K_EXT + letter or cursor code)
+function get_key() -> word
+    if scripted then
+        if script_pos >= script_len then return 0xFFFF end
+        byte b = script[script_pos]
+        script_pos += 1
+        if b >= 0x80 then return K_EXT + (b & 0x7F) end
+        return b
+    end
+    return key_read()
+end
+
+-- ---------------------------------------------------------------- mouse
+
+word px = 160
+word py = 128
+bool mouse_seen = false
+byte mb_last = 0
+byte wheel_last = 0
+
+-- the text position under the mouse arrow: false if not in the text
+word hit_line = 0
+byte hit_col = 0
+function mouse_text() -> bool
+    word r = py / 8
+    if r < TEXT_TOP or r >= TEXT_TOP + TEXT_ROWS then return false end
+    word c = px / CW
+    hit_line = top + (r - TEXT_TOP)
+    if c < GUTTER then c = GUTTER end
+    hit_col = byte(c - GUTTER + left_)
+    return true
+end
+
+bool drag = false           -- selecting with the left button
+bool sdrag = false          -- moving the scroll bar's thumb
+byte sdrag_off = 0
+word drag_l = 0xFFFF        -- where the drag was last
+word drag_c = 0
+word frame_n = 0
+word click_t = 0            -- the last click (a double click)
+word click_l = 0xFFFF
+byte click_c = 0
+
+-- the wheel and the buttons
+function mouse_buttons(byte mb)
+    -- the wheel: 4-bit counter
+    byte wh = mb >> 4
+    sbyte dw = sbyte(wh - wheel_last)
+    wheel_last = wh
+    if mouse_seen and dw ~= 0 then
+        if dw > 7 then dw -= 16 end
+        if dw < -8 then dw += 16 end
+        if br_open then
+            browser_wheel(dw)
+        elseif hv_open then
+            word nt = hv_top
+            if dw < 0 then
+                if nt > 3 then nt -= 3 else nt = 0 end
+            elseif nt + 3 < hl_n then
+                nt += 3
+            end
+            word old = hv_cur
+            hv_cur = nt
+            hv_set_top(nt)
+            if old >= hv_top and old < hv_top + TEXT_ROWS then hv_row(byte(old - hv_top) + TEXT_TOP) end
+            hv_row(TEXT_TOP)
+        else
+            scroll_by(sword(dw) * 3)
+        end
+    end
+    -- the buttons (0 = pressed): bit 1 left, bit 0 right
+    bool down = mb & 2 == 0
+    bool was = mb_last & 2 == 0
+    bool rdown = mb & 1 == 0
+    bool rwas = mb_last & 1 == 0
+    mb_last = mb
+    if not mouse_seen then return end
+    if down and not was then
+        click()
+    elseif down then
+        mouse_held()
+    elseif was then
+        drag = false
+        sdrag = false
+    end
+    if rdown and not rwas then right_click() end
+end
+
+-- the mouse arrow over a menu: its item, or another menu of the bar
+function hover()
+    if not menu_open then return end
+    word r = py / 8
+    word c = px / CW
+    if r >= box_y and r < box_y + box_n() and c >= box_x and c < box_x + BOXW then
+        set_item(byte(r - box_y))
+        return
+    end
+    if r == 0 and not popup then
+        byte m = bar_menu(c)
+        if m ~= 255 and m ~= menu_cur then open_menu(m) end
+    end
+end
+
+-- the menu of the bar at column c (255: none)
+function bar_menu(word c) -> byte
+    byte m = 0
+    while m < NMENUS do
+        if c + 1 >= menu_x[m] and c < menu_x[m] + len(menu_names[m]) + 1 then return m end
+        m += 1
+    end
+    return 255
+end
+
+-- the left button held: selecting, or the scroll bar
+function mouse_held()
+    if sdrag then
+        thumb()
+        word span = TEXT_ROWS - th_n
+        if span == 0 then return end
+        sword r = sword(py / 8) - TEXT_TOP - sdrag_off
+        if r < 0 then r = 0 end
+        word most = nlines - TEXT_ROWS
+        word t = word(r) * most / span
+        if t > most then t = most end
+        if t ~= top then
+            set_top(t)
+            if cy < top then move_to(top, cx) end
+            if cy >= top + TEXT_ROWS then move_to(top + TEXT_ROWS - 1, cx) end
+        end
+        return
+    end
+    if not drag then return end
+    word r = py / 8
+    -- above or below the text: scroll
+    if r < TEXT_TOP then
+        if top > 0 then set_top(top - 1) end
+        r = TEXT_TOP
+        drag_l = 0xFFFF
+    elseif r >= TEXT_TOP + TEXT_ROWS then
+        if top + TEXT_ROWS < nlines then set_top(top + 1) end
+        r = TEXT_TOP + TEXT_ROWS - 1
+        drag_l = 0xFFFF
+    end
+    word c = px / CW
+    if c < GUTTER then c = GUTTER end
+    if c > 78 then c = 78 end
+    word l = top + (r - TEXT_TOP)
+    if l >= nlines then l = nlines - 1 end
+    word col = c - GUTTER + left_
+    if l == drag_l and col == drag_c then return end
+    drag_l = l
+    drag_c = col
+    word was = cy
+    move_to(l, byte(col))
+    sel_on = sel_l ~= cy or sel_c ~= cx
+    -- the selection changed on the lines between the old and the new end
+    word a = was
+    word b = cy
+    if b < a then
+        a = cy
+        b = was
+    end
+    if a < top then a = top end
+    if b >= top + TEXT_ROWS then b = top + TEXT_ROWS - 1 end
+    if a <= b then mark_rows(byte(a - top) + TEXT_TOP, byte(b - top) + TEXT_TOP) end
+end
+
+-- the word around the cursor
+function select_word()
+    load_cur(cy)
+    byte a = cx
+    while a > 0 and (is_alpha(cur[a - 1]) or is_digit(cur[a - 1])) do a -= 1 end
+    byte b = cx
+    while b < cur_len and (is_alpha(cur[b]) or is_digit(cur[b])) do b += 1 end
+    sel_l = cy
+    sel_c = a
+    cx = b
+    sel_on = a < b
+    redraw_all = true
+end
+
+function right_click()
+    if help_open then
+        help_open = false
+        redraw_all = true
+        return
+    end
+    if prompt_kind ~= 0 or ask_act ~= 0 then return end
+    drag = false
+    if not sel_on and mouse_text() then
+        word l = hit_line
+        if l >= nlines then l = nlines - 1 end
+        move_to(l, hit_col)
+    end
+    open_popup(px / CW, py / 8 + 1)
+end
+
+function scroll_by(sword d)
+    sword t = sword(top) + d
+    sword most = sword(nlines) - TEXT_ROWS
+    if most < 0 then most = 0 end
+    if t > most then t = most end
+    if t < 0 then t = 0 end
+    set_top(word(t))
+    if cy < top then move_to(top, cx) end
+    if cy >= top + TEXT_ROWS then move_to(top + TEXT_ROWS - 1, cx) end
+end
+
+function click()
+    word r = py / 8
+    word c = px / CW
+    u_kind = 0
+    if ask_act ~= 0 then
+        ask_click(r, c)
+        return
+    end
+    if br_open then
+        browser_click(r, c)
+        return
+    end
+    if out_open then
+        out_open = false
+        redraw_all = true
+        return
+    end
+    if help_open then
+        help_open = false
+        redraw_all = true
+        return
+    end
+    if prompt_kind ~= 0 then
+        -- outside the status line: cancel
+        if r ~= STATUS_ROW then
+            prompt_kind = 0
+            set_msg("", C_STATUS)
+            redraw_all = true
+        end
+        return
+    end
+    byte was_menu = 255
+    if menu_open then
+        if r >= box_y and r < box_y + box_n() and c >= box_x and c < box_x + BOXW then
+            byte it = box_item(byte(r - box_y))
+            close_menu()
+            u_newstep = true
+            run_item(it)
+            u_step_end()
+            return
+        end
+        if not popup then was_menu = menu_cur end
+        close_menu()
+        if r ~= 0 then return end
+    end
+    if r == 0 then
+        -- the menu bar (a second click on the open menu closes it), a tab
+        byte m = bar_menu(c)
+        if m ~= 255 and m ~= was_menu then open_menu(m) end
+        byte b = 0
+        while b < NBUF do
+            if tab_x[b] ~= 255 and c >= tab_x[b] and c < tab_x[b] + tab_w[b] then buf_switch(b) end
+            b += 1
+        end
+        return
+    end
+    if r < TEXT_TOP or r >= TEXT_TOP + TEXT_ROWS then return end
+    marking = false
+    if c == 79 then
+        -- the scroll bar: page up / down, or drag the thumb
+        thumb()
+        byte i = byte(r - TEXT_TOP)
+        if i < th_a then
+            scroll_by(-TEXT_ROWS)
+        elseif i >= th_a + th_n then
+            scroll_by(TEXT_ROWS)
+        else
+            sdrag = true
+            sdrag_off = i - th_a
+        end
+        return
+    end
+    word l = top + (r - TEXT_TOP)
+    if l >= nlines then l = nlines - 1 end
+    if c < GUTTER then
+        -- a line number: the whole line
+        sel_clear()
+        move_to(l, 0)
+        sel_l = l
+        sel_c = 0
+        if l + 1 < nlines then move_to(l + 1, 0) else move_to(l, 255) end
+        sel_on = true
+        redraw_all = true
+        return
+    end
+    byte col = byte(c - GUTTER + left_)
+    sel_clear()
+    if frame_n - click_t < 20 and l == click_l and col == click_c then
+        click_l = 0xFFFF
+        move_to(l, col)
+        select_word()
+        return
+    end
+    click_t = frame_n
+    click_l = l
+    click_c = col
+    move_to(l, col)
+    sel_l = cy
+    sel_c = cx
+    drag = true
+    drag_l = l
+    drag_c = col
+end
+
+-- ---------------------------------------------------------------- editing
+
+function move_to(word l, byte c)
+    if l ~= cy then
+        word old = cy
+        load_cur(l)
+        cy = l
+        if old >= top and old < top + TEXT_ROWS then
+            byte orow = byte(old - top) + TEXT_TOP
+            if not covered(orow) then draw_text_row(orow) end
+        end
+    else
+        load_cur(l)
+    end
+    cx = c
+    if cx > cur_len then cx = cur_len end
+    redraw_line = true
+    blink = true
+    blink_t = 0
+    scroll_to_cursor()
+end
+
+word edit_n = 0             -- counts the changes (for the bracket match)
+
+-- the text changed
+function changed()
+    edit_n += 1
+    u_sync()
+    redraw_line = true
+end
+
+-- ---------------------------------------------------------------- undo
+-- Each open file has a 32K ring of its changes: EXT Z undoes them, EXT Y
+-- does them again. A record: the type (bit 7: part of the step before, bit
+-- 6: typed), the line (2 bytes), the column, the count (2 bytes), the text
+-- (types 1 and 2), the size of the record (2 bytes, to go back). Types:
+-- 1 text inserted, 2 text deleted, 3 spaces inserted, 4 spaces deleted. A
+-- step (what one key did) is one record or more; when the ring is full the
+-- oldest steps go.
+
+far byte ul0[USIZE]
+far byte ul1[USIZE]
+far byte ul2[USIZE]
+far byte ul3[USIZE]
+word u_head = 0             -- the oldest record
+word u_pos = 0              -- after the last record done: the next one goes here
+word u_used = 0             -- bytes from u_head to u_pos
+word u_redo = 0             -- bytes of the undone records after u_pos
+long u_abs = 0              -- where u_pos is, counted from the loading of the file
+long u_saved = 0            -- u_abs when the file was saved (-1: never again)
+long u_step = 0             -- u_abs at the start of this step
+bool u_rec = true           -- record the changes (not while undoing them)
+bool u_newstep = true       -- the next record starts a step
+bool u_lost = false         -- this step does not fit in the ring
+byte u_kind = 0             -- this key: 1 typing, 2 DELETE, 3 delete forward
+byte u_prev = 0             -- the key before
+word u_w = 0                -- where u_put writes
+word u_size = 0
+
+function ub_get(word p) -> byte
+    p = p & (USIZE - 1)
+    if cb == 0 then return ul0[p] end
+    if cb == 1 then return ul1[p] end
+    if cb == 2 then return ul2[p] end
+    return ul3[p]
+end
+
+function ub_set(word p, byte v)
+    p = p & (USIZE - 1)
+    if cb == 0 then
+        ul0[p] = v
+    elseif cb == 1 then
+        ul1[p] = v
+    elseif cb == 2 then
+        ul2[p] = v
+    else
+        ul3[p] = v
+    end
+end
+
+function ub_word(word p) -> word
+    return word(ub_get(p)) | word(ub_get(p + 1)) << 8
+end
+
+-- the modified mark: the text is not the one saved
+function u_sync()
+    bool m = u_abs ~= u_saved
+    if m ~= modified then
+        modified = m
+        bar_dirty = true
+    end
+end
+
+-- a new file: no history
+function u_clear()
+    u_head = 0
+    u_pos = 0
+    u_used = 0
+    u_redo = 0
+    u_abs = 0
+    u_saved = 0
+    u_step = 0
+end
+
+-- the size of the record at p
+function u_rsize(word p) -> word
+    if ub_get(p) & 7 <= 2 then return 8 + ub_word(p + 4) end
+    return 8
+end
+
+-- the oldest step goes
+function u_drop()
+    bool first = true
+    while u_used > 0 and (first or ub_get(u_head) & 0x80 ~= 0) do
+        -- (a record of this step: the step cannot be undone)
+        if u_abs - u_used >= u_step then u_lost = true end
+        word n = u_rsize(u_head)
+        u_head = (u_head + n) & (USIZE - 1)
+        u_used -= n
+        first = false
+    end
+end
+
+-- a new record of type t (+ $40: typed), count n; u_put writes its text
+-- (types 1 and 2), then u_end. False: not recorded.
+function u_start(byte t, word l, byte c, word n) -> bool
+    if not u_rec then return false end
+    word size = 8
+    if t & 7 <= 2 then
+        if n > UMAX then
+            u_lost = true
+            return false
+        end
+        size += n
+    end
+    -- the undone records go (and the saved state with them)
+    u_redo = 0
+    if u_saved > u_abs then u_saved = -1 end
+    byte f = t
+    if u_newstep then u_step = u_abs else f |= 0x80 end
+    u_newstep = false
+    while USIZE - u_used < size do u_drop() end
+    u_w = u_pos
+    u_size = size
+    u_put(f)
+    u_put(byte(l & 255))
+    u_put(byte(l >> 8))
+    u_put(c)
+    u_put(byte(n & 255))
+    u_put(byte(n >> 8))
+    return true
+end
+
+function u_put(byte b)
+    ub_set(u_w, b)
+    u_w = (u_w + 1) & (USIZE - 1)
+end
+
+function u_end()
+    u_put(byte(u_size & 255))
+    u_put(byte(u_size >> 8))
+    u_pos = u_w
+    u_used += u_size
+    u_abs += u_size
+end
+
+-- after a key: a step too big for the ring empties the history
+function u_step_end()
+    if not u_lost then return end
+    u_lost = false
+    u_head = u_pos
+    u_used = 0
+    u_redo = 0
+    u_saved = -1
+    u_sync()
+    set_msg("this change was too big to undo", C_ERR)
+    redraw_line = true
+end
+
+-- typing on: the character joins the last record when that is typing just
+-- before the cursor (up to 64 characters, a space starts a new word)
+function u_more(byte c) -> bool
+    if not u_rec or u_prev ~= 1 or u_redo ~= 0 or u_used == 0 or u_used >= USIZE - 1 then return false end
+    word size = ub_word(u_pos - 2)
+    word p = (u_pos - size) & (USIZE - 1)
+    if ub_get(p) & 0x47 ~= 0x41 then return false end
+    word n = ub_word(p + 4)
+    if n >= 64 or ub_word(p + 1) ~= cy or word(ub_get(p + 3)) + n ~= cx then return false end
+    if c == ' ' and ub_get(p + 5 + n) ~= ' ' then return false end
+    ub_set(p + 6 + n, c)
+    n += 1
+    ub_set(p + 4, byte(n & 255))
+    ub_set(p + 5, byte(n >> 8))
+    size += 1
+    ub_set(p + 6 + n, byte(size & 255))
+    ub_set(p + 7 + n, byte(size >> 8))
+    u_pos = (u_pos + 1) & (USIZE - 1)
+    u_used += 1
+    u_abs += 1
+    return true
+end
+
+-- the text inserted at (l, c): n bytes of the source
+function u_ins(word l, byte c, word n)
+    if not u_start(1, l, c, n) then return end
+    word i = 0
+    while i < n do
+        u_put(src_get(i))
+        i += 1
+    end
+    u_end()
+end
+
+-- the text from (l1, c1) to (l2, c2), before it is deleted
+function u_del(word l1, byte c1, word l2, byte c2)
+    if not u_rec then return end
+    word n = 0
+    word l = l1
+    while l <= l2 do
+        word a = 0
+        if l == l1 then a = c1 end
+        word b = line_len(l)
+        if l == l2 then b = c2 end
+        if b > a then n += b - a end
+        if l < l2 then n += 1 end
+        if n > UMAX then
+            u_lost = true
+            return
+        end
+        l += 1
+    end
+    if not u_start(2, l1, c1, n) then return end
+    l = l1
+    while l <= l2 do
+        get_ln(l)
+        word a = 0
+        if l == l1 then a = c1 end
+        word b = blen
+        if l == l2 then b = c2 end
+        while a < b do
+            u_put(lbuf[a])
+            a += 1
+        end
+        if l < l2 then u_put(10) end
+        l += 1
+    end
+    u_end()
+end
+
+-- ---------------------------------------------------------------- changes
+-- Every change of the text is ed_insert or ed_delete (recorded for undo).
+
+const SRC_TBUF = 0          -- where ed_insert takes the text from
+const SRC_CLIP = 1
+const SRC_RING = 2
+byte src_kind = 0
+word src_off = 0
+byte tbuf[256]
+byte sbuf[256]              -- the rest of a line
+word ed_l = 0               -- the end of the text inserted
+byte ed_c = 0
+
+function src_get(word i) -> byte
+    if src_kind == SRC_TBUF then return tbuf[i] end
+    if src_kind == SRC_CLIP then return clip[src_off + i] end
+    return ub_get(src_off + i)
+end
+
+-- n bytes of the source (LF: a line break) into line l at column c; the end
+-- of the inserted text in ed_l / ed_c. False (nothing changed) when a line
+-- would be longer than 255 characters or the text is full.
+function ed_insert(word l, byte c, word n) -> bool
+    load_cur(l)
+    if c > cur_len then c = cur_len end
+    word nl_ = 0
+    word seg = c
+    word i = 0
+    while i < n do
+        if src_get(i) == 10 then
+            if seg > 255 then break end
+            nl_ += 1
+            seg = 0
+        else
+            seg += 1
+        end
+        i += 1
+    end
+    if i < n or seg + (cur_len - c) > 255 then
+        set_msg("a line would be longer than 255 characters", C_ERR)
+        return false
+    end
+    if nl_ > 0 and (nfree < nl_ or nlines + nl_ > MAXLINES) then
+        set_msg("the text is full", C_ERR)
+        return false
+    end
+    u_ins(l, c, n)
+    store_cur()
+    if nl_ > 0 then insert_lns(l + 1, nl_) end
+    -- the rest of the line goes after the inserted text
+    byte sn = cur_len - c
+    byte k = 0
+    while k < sn do
+        sbuf[k] = cur[c + k]
+        k += 1
+    end
+    cur_len = c
+    i = 0
+    while i < n do
+        byte b = src_get(i)
+        if b == 10 then
+            store_cur()
+            cur_line += 1
+            cur_len = 0
+        else
+            cur[cur_len] = b
+            cur_len += 1
+        end
+        i += 1
+    end
+    ed_l = cur_line
+    ed_c = cur_len
+    k = 0
+    while k < sn do
+        cur[cur_len] = sbuf[k]
+        cur_len += 1
+        k += 1
+    end
+    store_cur()
+    update_asm(l, ed_l)
+    return true
+end
+
+-- the text from (l1, c1) to (l2, c2) deleted; false when the joined line
+-- would be too long
+function ed_delete(word l1, byte c1, word l2, byte c2) -> bool
+    store_cur()
+    get_ln(l2)
+    if c2 > blen then c2 = blen end
+    byte sn = blen - c2
+    byte k = 0
+    while k < sn do
+        sbuf[k] = lbuf[c2 + k]
+        k += 1
+    end
+    byte n1 = line_len(l1)
+    if c1 > n1 then c1 = n1 end
+    if l1 == l2 and c1 >= c2 then return true end
+    if word(c1) + sn > 255 then
+        set_msg("the joined line would be too long", C_ERR)
+        return false
+    end
+    u_del(l1, c1, l2, c2)
+    load_cur(l1)
+    cur_len = c1
+    k = 0
+    while k < sn do
+        cur[cur_len] = sbuf[k]
+        cur_len += 1
+        k += 1
+    end
+    store_cur()
+    if l2 > l1 then delete_lns(l1 + 1, l2 - l1) end
+    update_asm(l1, l1)
+    return true
+end
+
+-- n spaces in, or out, at (l, c): recorded without the text
+function ins_spaces(word l, byte c, byte n) -> bool
+    if word(line_len(l)) + n > 255 then return false end
+    byte k = 0
+    while k < n do
+        tbuf[k] = ' '
+        k += 1
+    end
+    src_kind = SRC_TBUF
+    bool r = u_rec
+    if u_start(3, l, c, n) then u_end() end
+    u_rec = false
+    bool ok = ed_insert(l, c, n)
+    u_rec = r
+    return ok
+end
+
+function del_spaces(word l, byte c, byte n) -> bool
+    bool r = u_rec
+    if u_start(4, l, c, n) then u_end() end
+    u_rec = false
+    bool ok = ed_delete(l, c, l, c + n)
+    u_rec = r
+    return ok
+end
+
+-- a record done again (fwd) or undone; the cursor's place in ed_l / ed_c
+function u_apply(word p, bool fwd)
+    byte t = ub_get(p) & 7
+    word l = ub_word(p + 1)
+    byte c = ub_get(p + 3)
+    word n = ub_word(p + 4)
+    bool ins = t == 1 or t == 3
+    if not fwd then ins = not ins end
+    if t >= 3 then
+        byte k = 0
+        while k < byte(n) do
+            tbuf[k] = ' '
+            k += 1
+        end
+        src_kind = SRC_TBUF
+    else
+        src_kind = SRC_RING
+        src_off = p + 6
+    end
+    if ins then
+        ed_insert(l, c, n)
+        return
+    end
+    -- the end of the text: after its line breaks
+    word el = l
+    word ec = c
+    if t >= 3 then
+        ec += n
+    else
+        word i = 0
+        while i < n do
+            if ub_get(p + 6 + i) == 10 then
+                el += 1
+                ec = 0
+            else
+                ec += 1
+            end
+            i += 1
+        end
+    end
+    ed_delete(l, c, el, byte(ec))
+    ed_l = l
+    ed_c = c
+end
+
+-- after an undo / redo: the cursor, the screen
+function u_done()
+    u_rec = true
+    marking = false
+    sel_on = false
+    if ed_l >= nlines then ed_l = nlines - 1 end
+    move_to(ed_l, ed_c)
+    changed()
+    redraw_all = true
+end
+
+function undo_cmd()
+    if u_used == 0 then
+        set_msg("nothing to undo", C_STATUS)
+        redraw_line = true
+        return
+    end
+    store_cur()
+    u_rec = false
+    ed_l = cy
+    ed_c = cx
+    while true do
+        word size = ub_word(u_pos - 2)
+        word p = (u_pos - size) & (USIZE - 1)
+        u_apply(p, false)
+        u_pos = p
+        u_used -= size
+        u_redo += size
+        u_abs -= size
+        if ub_get(p) & 0x80 == 0 or u_used == 0 then break end
+    end
+    u_done()
+end
+
+function redo_cmd()
+    if u_redo == 0 then
+        set_msg("nothing to redo", C_STATUS)
+        redraw_line = true
+        return
+    end
+    store_cur()
+    u_rec = false
+    ed_l = cy
+    ed_c = cx
+    while true do
+        word p = u_pos
+        word size = u_rsize(p)
+        u_apply(p, true)
+        u_pos = (p + size) & (USIZE - 1)
+        u_used += size
+        u_redo -= size
+        u_abs += size
+        if u_redo == 0 then break end
+        if ub_get(u_pos) & 0x80 == 0 then break end
+    end
+    u_done()
+end
+
+-- ---------------------------------------------------------------- typing
+
+function insert_char(byte c)
+    load_cur(cy)
+    if cur_len >= 255 then
+        set_msg("the line is full (255 characters)", C_ERR)
+        return
+    end
+    -- `end` / `else` went back, but it is a longer word (not `elseif`):
+    -- its indentation back
+    if dd_n > 0 and u_prev == 1 and dd_l == cy and dd_c == cx and (is_alpha(c) or is_digit(c)) then
+        if not (c == 'i' and cx >= 2 and cur[cx - 1] == 'e' and cur[cx - 2] == 's') then
+            if ins_spaces(cy, 0, dd_n) then
+                load_cur(cy)
+                cx += dd_n
+            end
+        end
+    end
+    dd_n = 0
+    u_kind = 1
+    if not u_more(c) then
+        if u_start(0x41, cy, cx, 1) then
+            u_put(c)
+            u_end()
+        end
+    end
+    byte i = cur_len
+    while i > cx do
+        cur[i] = cur[i - 1]
+        i -= 1
+    end
+    cur[cx] = c
+    cur_len += 1
+    cx += 1
+    -- `end`, `else` or a closing bracket alone on the line: back to its block
+    if (c == 'd' or c == 'e' or c == ')' or c == ']' or c == '}') and cx == cur_len and lasm[lb + cy] == 0 then
+        auto_dedent()
+    end
+    changed()
+    scroll_to_cursor()
+end
+
+-- the indentation of the line that opens the block line l closes (-1: not found)
+function opener_indent(word l) -> sword
+    sword need = 1
+    word k = l
+    word tries = 0
+    while k > 0 and tries < 1000 do
+        k -= 1
+        tries += 1
+        get_ln(k)
+        byte a = 0
+        while a < blen and lbuf[a] == ' ' do a += 1 end
+        if lasm[lb + k] ~= 0 then
+            if fmt_asm_end(a) then need += 1 end
+        else
+            fmt_scan(a)
+            need += sword(fmt_close) - sword(fmt_open)
+            if need <= 0 then return sword(a) end
+        end
+    end
+    return -1
+end
+
+function auto_dedent()
+    byte a = 0
+    while a < cur_len and cur[a] == ' ' do a += 1 end
+    if a == 0 then return end
+    byte i = 0
+    while i < cur_len do
+        lbuf[i] = cur[i]
+        i += 1
+    end
+    blen = cur_len
+    byte n = cur_len - a
+    bool ok = n == 1 and (lbuf[a] == ')' or lbuf[a] == ']' or lbuf[a] == '}')
+    if n == 3 and word_is(a, a + 3, "end") then ok = true end
+    if n == 4 and word_is(a, a + 4, "else") then ok = true end
+    if not ok then return end
+    store_cur()
+    sword t = opener_indent(cy)
+    if t < 0 or byte(t) >= a then return end
+    byte d = a - byte(t)
+    if del_spaces(cy, 0, d) then
+        load_cur(cy)
+        cx -= d
+        dd_l = cy
+        dd_c = cx
+        dd_n = d
+        redraw_line = true
+    end
+end
+
+word dd_l = 0               -- the last auto_dedent: its line, the cursor after
+byte dd_c = 0               -- it and the spaces it took
+byte dd_n = 0
+
+-- ENTER: the rest of the line to a new one, with the indentation (one level
+-- more after the first line of a block)
+function new_ln()
+    load_cur(cy)
+    byte ind = 0
+    while ind < cur_len and ind < cx and cur[ind] == ' ' do ind += 1 end
+    if lasm[lb + cy] == 0 then
+        byte i = 0
+        while i < cx do
+            lbuf[i] = cur[i]
+            i += 1
+        end
+        blen = cx
+        fmt_scan(ind)
+        sword d = sword(fmt_open) - sword(fmt_close)
+        if fmt_lead then d += 1 end
+        if d > 0 and ind <= 247 then ind += 4 end
+        if d < 0 and ind >= 4 then ind -= 4 end
+    end
+    tbuf[0] = 10
+    byte k = 0
+    while k < ind do
+        tbuf[1 + k] = ' '
+        k += 1
+    end
+    src_kind = SRC_TBUF
+    if not ed_insert(cy, cx, word(ind) + 1) then return end
+    move_to(ed_l, ed_c)
+    changed()
+    redraw_all = true
+end
+
+function backspace()
+    load_cur(cy)
+    -- a run of DELETEs is one step
+    if u_prev == 2 then u_newstep = false end
+    u_kind = 2
+    if cx > 0 then
+        if ed_delete(cy, cx - 1, cy, cx) then cx -= 1 end
+        changed()
+        scroll_to_cursor()
+        return
+    end
+    if cy == 0 then return end
+    -- join with the line above
+    word above = cy - 1
+    byte alen = line_len(above)
+    if not ed_delete(above, alen, cy, 0) then return end
+    cy = above
+    cx = alen
+    changed()
+    redraw_all = true
+    scroll_to_cursor()
+end
+
+function delete_forward()
+    load_cur(cy)
+    if u_prev == 3 then u_newstep = false end
+    u_kind = 3
+    if cx < cur_len then
+        ed_delete(cy, cx, cy, cx + 1)
+        changed()
+        return
+    end
+    if cy + 1 >= nlines then return end
+    -- join the next line
+    if ed_delete(cy, cur_len, cy + 1, 0) then
+        changed()
+        redraw_all = true
+    end
+end
+
+
+-- the clipboard: text with LF line breaks; clip_line: whole lines (pasted
+-- above the cursor's line)
+far byte clip[CLIP_N]
+word clip_len = 0
+bool clip_line = false
+
+function clip_put(byte b) -> bool
+    if clip_len >= CLIP_N then return false end
+    clip[clip_len] = b
+    clip_len += 1
+    return true
+end
+
+-- the selection to the clipboard
+function copy_sel() -> bool
+    sel_order()
+    store_cur()
+    clip_len = 0
+    clip_line = false
+    word l = s_l1
+    while l <= s_l2 do
+        get_ln(l)
+        word a = 0
+        if l == s_l1 then a = s_c1 end
+        word b = blen
+        if l == s_l2 then b = s_c2 end
+        bool ok = true
+        while a < b and ok do
+            ok = clip_put(lbuf[a])
+            a += 1
+        end
+        if ok and l < s_l2 then ok = clip_put(10) end
+        if not ok then
+            clip_len = 0
+            set_msg("the selection is too big for the clipboard", C_ERR)
+            return false
+        end
+        l += 1
+    end
+    return true
+end
+
+function copy_cmd()
+    marking = false
+    if sel_on then
+        if copy_sel() then set_msg("copied", C_STATUS) end
+        redraw_all = true
+        return
+    end
+    load_cur(cy)
+    clip_len = 0
+    byte i = 0
+    while i < cur_len do
+        clip[i] = cur[i]
+        i += 1
+    end
+    clip_len = cur_len
+    clip[clip_len] = 10
+    clip_len += 1
+    clip_line = true
+    set_msg("line copied", C_STATUS)
+    redraw_line = true
+end
+
+-- delete the selection; the cursor to its start
+function delete_sel()
+    marking = false
+    if not sel_on then return end
+    sel_order()
+    if not ed_delete(s_l1, s_c1, s_l2, s_c2) then return end
+    cy = s_l1
+    cx = s_c1
+    sel_on = false
+    changed()
+    redraw_all = true
+    scroll_to_cursor()
+end
+
+function delete_this_ln()
+    sel_clear()
+    marking = false
+    load_cur(cy)
+    bool ok = false
+    if cy + 1 < nlines then
+        ok = ed_delete(cy, 0, cy + 1, 0)
+    elseif cy > 0 then
+        ok = ed_delete(cy - 1, line_len(cy - 1), cy, cur_len)
+        if ok then cy -= 1 end
+    else
+        ok = ed_delete(0, 0, 0, cur_len)
+    end
+    if not ok then return end
+    load_cur(cy)
+    if cx > cur_len then cx = cur_len end
+    changed()
+    redraw_all = true
+end
+
+function cut_cmd()
+    if sel_on then
+        if copy_sel() then
+            delete_sel()
+            set_msg("cut", C_STATUS)
+        end
+        return
+    end
+    copy_cmd()
+    delete_this_ln()
+    set_msg("line cut", C_STATUS)
+end
+
+-- the clipboard at the cursor (instead of the selection)
+function paste_cmd()
+    if clip_len == 0 then return end
+    if sel_on then delete_sel() end
+    if sel_on then return end           -- (could not delete it)
+    marking = false
+    if clip_line then cx = 0 end
+    load_cur(cy)
+    src_kind = SRC_CLIP
+    src_off = 0
+    if not ed_insert(cy, cx, clip_len) then
+        redraw_line = true
+        return
+    end
+    move_to(ed_l, ed_c)
+    changed()
+    redraw_all = true
+end
+
+function select_all()
+    marking = false
+    sel_l = 0
+    sel_c = 0
+    move_to(nlines - 1, 255)
+    sel_on = true
+    redraw_all = true
+end
+
+function mark_cmd()
+    marking = not marking
+    if marking then
+        sel_on = false
+        sel_l = cy
+        sel_c = cx
+        set_msg("mark: the cursor keys select", C_STATUS)
+    end
+    redraw_all = true
+end
+
+-- ---------------------------------------------------------------- lines
+-- Indent, unindent and comment the lines of the selection (or the line)
+
+word ln_a = 0
+word ln_b = 0
+
+function sel_lines()
+    store_cur()
+    if sel_on then
+        sel_order()
+        ln_a = s_l1
+        ln_b = s_l2
+        if s_l2 > s_l1 and s_c2 == 0 then ln_b -= 1 end
+    else
+        ln_a = cy
+        ln_b = cy
+    end
+end
+
+-- the lines changed: they stay selected, or the cursor moves by d
+function lines_done(sword d)
+    if sel_on then
+        sel_l = ln_a
+        sel_c = 0
+        if ln_b + 1 < nlines then move_to(ln_b + 1, 0) else move_to(ln_b, 255) end
+        sel_on = true
+    else
+        sword x = sword(cx) + d
+        if x < 0 then x = 0 end
+        load_cur(cy)
+        move_to(cy, byte(x))
+    end
+    changed()
+    redraw_all = true
+end
+
+-- EXT T: 4 spaces more (more), EXT CAPS+T: up to 4 spaces less
+function indent_cmd(bool more)
+    marking = false
+    sel_lines()
+    sword d = 0
+    word l = ln_a
+    while l <= ln_b do
+        get_ln(l)
+        if more then
+            if blen > 0 and ins_spaces(l, 0, 4) and l == cy then d = 4 end
+        else
+            byte k = 0
+            while k < 4 and k < blen and lbuf[k] == ' ' do k += 1 end
+            if k > 0 and del_spaces(l, 0, k) and l == cy then d = -sword(k) end
+        end
+        l += 1
+    end
+    lines_done(d)
+end
+
+-- EXT -: `-- ` before the lines, or away when they all have it
+function comment_cmd()
+    marking = false
+    sel_lines()
+    bool all = true
+    bool any = false
+    byte col = 255
+    word l = ln_a
+    while l <= ln_b do
+        get_ln(l)
+        byte a = 0
+        while a < blen and lbuf[a] == ' ' do a += 1 end
+        if a < blen then
+            any = true
+            if a < col then col = a end
+            if not (a + 1 < blen and lbuf[a] == '-' and lbuf[a + 1] == '-') then all = false end
+        end
+        l += 1
+    end
+    if not any then return end
+    sword d = 0
+    l = ln_a
+    while l <= ln_b do
+        get_ln(l)
+        byte a = 0
+        while a < blen and lbuf[a] == ' ' do a += 1 end
+        if a < blen then
+            if all then
+                byte n = 2
+                if a + 2 < blen and lbuf[a + 2] == ' ' then n = 3 end
+                if ed_delete(l, a, l, a + n) and l == cy and cx > a then d = -sword(n) end
+            elseif blen <= 252 then
+                tbuf[0] = '-'
+                tbuf[1] = '-'
+                tbuf[2] = ' '
+                src_kind = SRC_TBUF
+                if ed_insert(l, col, 3) and l == cy and cx >= col then d = 3 end
+            end
+        end
+        l += 1
+    end
+    lines_done(d)
+end
+
+-- ---------------------------------------------------------------- format
+
+-- Edit -> Format code: every line indented by its blocks (4 spaces a level:
+-- function, if, do, struct, class, interrupt, asm ... end; else / elseif one
+-- level back; open brackets), the spaces at the line ends removed. The lines
+-- inside an `asm` block stay as they are.
+byte fmt_open = 0
+byte fmt_close = 0
+bool fmt_lead = false       -- the line starts with end, else, elseif or a closing bracket
+
+function fmt_opener(byte a, byte b) -> bool
+    byte c = lbuf[a]
+    if c == 'f' then return word_is(a, b, "function") end
+    if c == 'i' then return word_is(a, b, "if") or word_is(a, b, "interrupt") end
+    if c == 'd' then return word_is(a, b, "do") end
+    if c == 's' then return word_is(a, b, "struct") end
+    if c == 'c' then return word_is(a, b, "class") end
+    if c == 'a' and word_is(a, b, "asm") then
+        -- `asm` then the end of the line: a block
+        while b < blen and lbuf[b] == ' ' do b += 1 end
+        return b == blen
+    end
+    return false
+end
+
+-- the blocks and brackets lbuf[a..blen) opens and closes (not in strings
+-- and comments)
+function fmt_scan(byte a)
+    fmt_open = 0
+    fmt_close = 0
+    fmt_lead = false
+    bool first = true
+    byte i = a
+    while i < blen do
+        byte c = lbuf[i]
+        if c == '-' and i + 1 < blen and lbuf[i + 1] == '-' then return end
+        if c == 34 or c == 39 then
+            i += 1
+            while i < blen and lbuf[i] ~= c do
+                if lbuf[i] == 92 then i += 1 end
+                i += 1
+            end
+            i += 1
+            first = false
+        elseif is_alpha(c) then
+            byte b = i
+            while b < blen and (is_alpha(lbuf[b]) or is_digit(lbuf[b])) do b += 1 end
+            if word_is(i, b, "end") then
+                fmt_close += 1
+                if first then fmt_lead = true end
+            elseif word_is(i, b, "else") or word_is(i, b, "elseif") then
+                if first then fmt_lead = true end
+            elseif fmt_opener(i, b) then
+                fmt_open += 1
+            end
+            first = false
+            i = b
+        elseif is_digit(c) then
+            while i < blen and (is_alpha(lbuf[i]) or is_digit(lbuf[i])) do i += 1 end
+            first = false
+        else
+            if c == '(' or c == '[' or c == '{' then
+                fmt_open += 1
+            elseif c == ')' or c == ']' or c == '}' then
+                fmt_close += 1
+                if first then fmt_lead = true end
+            end
+            if c ~= ' ' then first = false end
+            i += 1
+        end
+    end
+end
+
+-- does the `asm` block end at this line (its first word: end)?
+function fmt_asm_end(byte a) -> bool
+    if a + 3 > blen then return false end
+    if not word_is(a, a + 3, "end") then return false end
+    if a + 3 == blen then return true end
+    byte c = lbuf[a + 3]
+    return c == ' ' or c == ';'
+end
+
+-- line l (in lbuf) with ind spaces before its text lbuf[a..e) (the
+-- spaces after it go): true when it changed
+function fmt_put(word l, byte ind, byte a, byte e) -> bool
+    if e == a then ind = 0 end
+    if word(ind) + e - a > 255 then ind = byte(255 - (e - a)) end
+    if a == ind and e == blen then return false end
+    -- (recorded for undo as spaces deleted and inserted; written at once)
+    if e < blen then
+        if u_start(4, l, e, blen - e) then u_end() end
+    end
+    if a > ind then
+        if u_start(4, l, 0, a - ind) then u_end() end
+    elseif a < ind then
+        if u_start(3, l, 0, ind - a) then u_end() end
+    end
+    byte n = e - a
+    byte i = 0
+    while i < n do
+        cbuf[i] = lbuf[a + i]
+        i += 1
+    end
+    i = 0
+    while i < ind do
+        lbuf[i] = ' '
+        i += 1
+    end
+    i = 0
+    while i < n do
+        lbuf[ind + i] = cbuf[i]
+        i += 1
+    end
+    blen = ind + n
+    put_ln(l)
+    return true
+end
+
+function format_code()
+    store_cur()
+    cur_line = 0xFFFF
+    asm_all()
+    word level = 0
+    word nchanged = 0
+    word l = 0
+    while l < nlines do
+        get_ln(l)
+        byte a = 0
+        while a < blen and lbuf[a] == ' ' do a += 1 end
+        byte e = blen
+        while e > a and lbuf[e - 1] == ' ' do e -= 1 end
+        if lasm[lb + l] ~= 0 then
+            -- inside an `asm` block: only its `end` moves
+            if fmt_asm_end(a) then
+                if level > 0 then level -= 1 end
+                if fmt_put(l, byte(level * 4), a, e) then nchanged += 1 end
+            end
+        else
+            fmt_scan(a)
+            word ind = level
+            if fmt_lead and ind > 0 then ind -= 1 end
+            if ind > 60 then ind = 60 end
+            if fmt_put(l, byte(ind * 4), a, e) then nchanged += 1 end
+            level += fmt_open
+            if level >= fmt_close then level -= fmt_close else level = 0 end
+        end
+        l += 1
+    end
+    load_cur(cy)
+    if cx > cur_len then cx = cur_len end
+    if nchanged == 0 then
+        set_msg("format: nothing to change", C_STATUS)
+    else
+        changed()
+        set_msg("format: " .. str(nchanged) .. " lines changed", C_STATUS)
+    end
+    if level ~= 0 then set_msg("format: a block or bracket is not closed", C_ERR) end
+    scroll_to_cursor()
+    redraw_all = true
+end
+
+-- ---------------------------------------------------------------- files
+
+byte fbuf[256]
+word fpos = 0
+byte fh = 255
+
+function fput(byte b)
+    fbuf[fpos] = b
+    fpos += 1
+    if fpos == 256 then
+        file_write(fh, addr(fbuf), 256)
+        fpos = 0
+    end
+end
+
+function save_file(string name) -> bool
+    store_cur()
+    fh = file_open(name, FILE_WRITE)
+    if fh == FILE_ERROR then
+        set_msg("cannot write " .. name, C_ERR)
+        return false
+    end
+    fpos = 0
+    word l = 0
+    while l < nlines do
+        get_ln(l)
+        byte i = 0
+        while i < blen do
+            fput(lbuf[i])
+            i += 1
+        end
+        fput(10)
+        l += 1
+    end
+    if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
+    file_close(fh)
+    return true
+end
+
+function load_file(string name) -> bool
+    fh = file_open(name, FILE_READ)
+    if fh == FILE_ERROR then
+        set_msg("cannot read " .. name, C_ERR)
+        return false
+    end
+    cur_line = 0xFFFF
+    text_free()
+    bm_clear()
+    insert_ln(0)
+    word l = 0
+    bool long_ = false
+    bool full = false
+    -- each line into lbuf, then into its slot
+    blen = 0
+    word c = file_getc(fh)
+    while c ~= FILE_EOF do
+        if c == 10 then
+            put_ln(l)
+            blen = 0
+            if not insert_ln(l + 1) then
+                full = true
+                break
+            end
+            l += 1
+        elseif c ~= 13 then
+            if c == 9 then
+                -- a tab: spaces to the next multiple of 4
+                byte k = 4 - blen % 4
+                while k > 0 and blen < 255 do
+                    lbuf[blen] = ' '
+                    blen += 1
+                    k -= 1
+                end
+            elseif blen < 255 then
+                lbuf[blen] = byte(c)
+                blen += 1
+            else
+                long_ = true
+            end
+        end
+        c = file_getc(fh)
+    end
+    if not full then put_ln(l) end
+    file_close(fh)
+    -- the final newline makes an empty last line: drop it
+    if nlines > 1 and line_len(nlines - 1) == 0 then delete_ln(nlines - 1) end
+    asm_all()
+    cy = 0
+    cx = 0
+    top = 0
+    left_ = 0
+    load_cur(0)
+    u_clear()
+    modified = false
+    sel_on = false
+    marking = false
+    b_bak[cb] = false
+    if full then
+        set_msg("too many lines: the rest was not loaded", C_ERR)
+    elseif long_ then
+        set_msg("lines longer than 255 characters were cut", C_ERR)
+    else
+        set_msg("", C_STATUS)
+    end
+    redraw_all = true
+    return true
+end
+
+-- the open file emptied: a new file
+function new_text()
+    cur_line = 0xFFFF
+    text_free()
+    bm_clear()
+    insert_ln(0)
+    cy = 0
+    cx = 0
+    top = 0
+    left_ = 0
+    load_cur(0)
+    u_clear()
+    modified = false
+    sel_on = false
+    marking = false
+    b_bak[cb] = false
+    fname = ""
+    redraw_all = true
+end
+
+-- ---------------------------------------------------------------- open files
+-- Up to 4 files are open (tabs in the menu bar). The open one's state is in
+-- the variables above; the others' in these arrays.
+
+bool b_used[4]
+string b_name[4]
+word b_cy[4]
+byte b_cx[4]
+word b_top[4]
+byte b_left[4]
+word b_nlines[4]
+word b_uhead[4]
+word b_upos[4]
+word b_uused[4]
+word b_uredo[4]
+long b_uabs[4]
+long b_usaved[4]
+bool b_bak[4]               -- the file's .bak was written (once a run)
+
+function buf_store()
+    store_cur()
+    b_name[cb] = fname
+    b_cy[cb] = cy
+    b_cx[cb] = cx
+    b_top[cb] = top
+    b_left[cb] = left_
+    b_nlines[cb] = nlines
+    b_uhead[cb] = u_head
+    b_upos[cb] = u_pos
+    b_uused[cb] = u_used
+    b_uredo[cb] = u_redo
+    b_uabs[cb] = u_abs
+    b_usaved[cb] = u_saved
+end
+
+-- file b becomes the open one (the one before stored)
+function buf_load(byte b)
+    cb = b
+    lb = word(b) * MAXLINES
+    fname = b_name[b]
+    cy = b_cy[b]
+    cx = b_cx[b]
+    top = b_top[b]
+    left_ = b_left[b]
+    nlines = b_nlines[b]
+    u_head = b_uhead[b]
+    u_pos = b_upos[b]
+    u_used = b_uused[b]
+    u_redo = b_uredo[b]
+    u_abs = b_uabs[b]
+    u_saved = b_usaved[b]
+    modified = u_abs ~= u_saved
+    cur_line = 0xFFFF
+    if cy >= nlines then cy = nlines - 1 end
+    load_cur(cy)
+    sel_on = false
+    marking = false
+    u_prev = 0
+    redraw_all = true
+end
+
+function buf_switch(byte b)
+    if b >= NBUF or b == cb or not b_used[b] then return end
+    buf_store()
+    buf_load(b)
+end
+
+-- the next open file after this one (EXT W)
+function buf_next()
+    byte b = cb
+    byte i = 0
+    while i < NBUF do
+        b += 1
+        if b == NBUF then b = 0 end
+        if b_used[b] then
+            buf_switch(b)
+            return
+        end
+        i += 1
+    end
+end
+
+-- the name and the changes of file b
+function bname(byte b) -> string
+    if b == cb then return fname end
+    return b_name[b]
+end
+
+function bmod(byte b) -> bool
+    if b == cb then return modified end
+    return b_uabs[b] ~= b_usaved[b]
+end
+
+function buf_count() -> byte
+    byte n = 0
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] then n += 1 end
+        b += 1
+    end
+    return n
+end
+
+-- the file with that name (255: not open)
+function buf_find(string name) -> byte
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] and bname(b) == name then return b end
+        b += 1
+    end
+    return 255
+end
+
+-- a new empty file in slot b, the open one
+function buf_new(byte b)
+    buf_store()
+    b_used[b] = true
+    cb = b
+    lb = word(b) * MAXLINES
+    nlines = 0
+    new_text()
+    u_prev = 0
+end
+
+-- the open file is new and empty (opening a file can use its tab)
+function buf_blank() -> bool
+    if fname ~= "" or modified or nlines > 1 then return false end
+    load_cur(cy)
+    return cur_len == 0
+end
+
+-- close the open file: another one opens (or a new one when it was the last)
+function buf_close()
+    store_cur()
+    cur_line = 0xFFFF
+    text_free()
+    b_used[cb] = false
+    if main_name == fname then main_name = "" end
+    byte b = cb
+    byte i = 0
+    while i < NBUF do
+        b += 1
+        if b == NBUF then b = 0 end
+        if b_used[b] then
+            buf_load(b)
+            return
+        end
+        i += 1
+    end
+    b_used[cb] = true
+    new_text()
+end
+
+function buf_free_slot() -> byte
+    byte b = 0
+    while b < NBUF do
+        if not b_used[b] then return b end
+        b += 1
+    end
+    return 255
+end
+
+-- file name into the open file
+function load_into(string name) -> bool
+    if not load_file(name) then return false end
+    fname = name
+    add_recent(name)
+    set_msg("loaded " .. name, C_STATUS)
+    return true
+end
+
+-- open a file: its tab when it is open already, else a new tab (or this one
+-- when it is new and empty); with 4 open, it replaces the open one (which
+-- may ask about its changes first: false then)
+function open_file(string name) -> bool
+    byte b = buf_find(name)
+    if b ~= 255 then
+        buf_switch(b)
+        return true
+    end
+    if buf_blank() then return load_into(name) end
+    if not file_exists(name) then
+        set_msg("cannot read " .. name, C_ERR)
+        return false
+    end
+    b = buf_free_slot()
+    if b == 255 then
+        if modified then
+            ask(ACT_OPEN, name)
+            return false
+        end
+        return load_into(name)
+    end
+    buf_new(b)
+    return load_into(name)
+end
+
+function new_cmd()
+    if buf_blank() then
+        set_msg("this is a new file", C_STATUS)
+        redraw_line = true
+        return
+    end
+    byte b = buf_free_slot()
+    if b ~= 255 then
+        buf_new(b)
+        return
+    end
+    if modified then
+        ask(ACT_NEW, "")
+        return
+    end
+    new_text()
+end
+
+function close_cmd()
+    if modified then
+        ask(ACT_CLOSE, "")
+        return
+    end
+    buf_close()
+end
+
+-- file b saved under its name (the first time in a run, the old file is
+-- kept as name.bak)
+function save_buffer(byte b) -> bool
+    string name = bname(b)
+    if not b_bak[b] and len(name) <= 60 and file_exists(name) then
+        copy_file(name, name .. ".bak")
+    end
+    b_bak[b] = true
+    bool ok = false
+    if b == cb then
+        ok = save_file(name)
+    else
+        ok = save_buf_as(b, name)
+    end
+    if not ok then return false end
+    if b == cb then
+        u_saved = u_abs
+        u_sync()
+    else
+        b_usaved[b] = b_uabs[b]
+    end
+    bar_dirty = true
+    return true
+end
+
+-- file b (not the open one) written into name
+function save_buf_as(byte b, string name) -> bool
+    store_cur()
+    word klb = lb
+    word kn = nlines
+    word kcl = cur_line
+    cur_line = 0xFFFF
+    lb = word(b) * MAXLINES
+    nlines = b_nlines[b]
+    bool ok = save_file(name)
+    lb = klb
+    nlines = kn
+    cur_line = kcl
+    return ok
+end
+
+-- the files with a name and changes saved; false when one could not be
+function save_all() -> bool
+    buf_store()
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] and bname(b) ~= "" and bmod(b) then
+            if not save_buffer(b) then return false end
+        end
+        b += 1
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------- the save question
+-- "Save the changes?" before a file with changes is closed or replaced:
+-- Y saves (Save as for a new file), N drops them, BREAK cancels.
+
+const ACT_NEW = 1
+const ACT_OPEN = 2
+const ACT_CLOSE = 3
+const AK_Y = 12             -- the box: rows 12..16, columns 18..61
+const AK_X = 18
+const AK_W = 44
+byte ask_act = 0            -- the question is open, for this action
+string ask_name = ""        -- (the file to open)
+byte after_save = 0         -- the action after Save as (the question's Yes)
+
+function ask(byte act, string name)
+    ask_act = act
+    ask_name = name
+    redraw_all = true
+end
+
+function do_act(byte act)
+    if act == ACT_NEW then
+        new_text()
+    elseif act == ACT_OPEN then
+        load_into(ask_name)
+    elseif act == ACT_CLOSE then
+        buf_close()
+    end
+    redraw_all = true
+end
+
+-- 1 yes, 2 no, 0 cancel
+function ask_answer(byte a)
+    byte act = ask_act
+    ask_act = 0
+    redraw_all = true
+    if a == 0 then
+        set_msg("", C_STATUS)
+        return
+    end
+    if a == 1 then
+        if fname == "" then
+            after_save = act
+            prompt(2, "Save as:", "")
+            return
+        end
+        if not save_buffer(cb) then return end
+    end
+    do_act(act)
+end
+
+function ask_key(word k)
+    if k == 'y' or k == 'Y' or k == K_ENTER then
+        ask_answer(1)
+    elseif k == 'n' or k == 'N' then
+        ask_answer(2)
+    elseif k == K_BREAK or k == K_MENU then
+        ask_answer(0)
+    end
+end
+
+function ask_click(word r, word c)
+    if r ~= AK_Y + 3 then
+        if r < AK_Y or r > AK_Y + 4 or c < AK_X or c >= AK_X + AK_W then ask_answer(0) end
+        return
+    end
+    if c >= AK_X + 3 and c < AK_X + 10 then
+        ask_answer(1)
+    elseif c >= AK_X + 13 and c < AK_X + 19 then
+        ask_answer(2)
+    elseif c >= AK_X + 22 and c < AK_X + 36 then
+        ask_answer(0)
+    end
+end
+
+function draw_ask()
+    byte i = 0
+    while i < 5 do
+        byte r = AK_Y + i
+        build_text_row(r)
+        byte k = 0
+        while k < AK_W do
+            rowc[AK_X + k] = ' '
+            rowa[AK_X + k] = C_BOX * 2
+            k += 1
+        end
+        if i == 1 then
+            string t = fname
+            if t == "" then t = "(new)" end
+            row_text(AK_X + 2, "Save the changes to " .. t .. "?", C_BOX)
+        elseif i == 3 then
+            row_text(AK_X + 3, "[Y] Yes   [N] No   [BREAK] Cancel", C_BOX)
+            rowa[AK_X + 4] = C_MENUKEY * 2
+            rowa[AK_X + 14] = C_MENUKEY * 2
+            put_attr_row(AK_X + 23, 5)
+        end
+        put_row(r)
+        i += 1
+    end
+end
+
+-- n cells of rowa from column c in the key colour
+function put_attr_row(byte c, byte n)
+    byte i = 0
+    while i < n do
+        rowa[c + i] = C_MENUKEY * 2
+        i += 1
+    end
+end
+
+-- ---------------------------------------------------------------- recent files
+-- the last 8 files opened, in ide.rec (File -> Recent files)
+
+const NREC = 8
+far byte rec_names[512]
+byte rec_len[8]
+byte rec_n = 0
+
+function rec_name(byte i) -> string
+    string t = ""
+    byte k = 0
+    while k < rec_len[i] do
+        t = t .. chr(rec_names[word(i) * 64 + k])
+        k += 1
+    end
+    return t
+end
+
+function rec_load()
+    rec_n = 0
+    if not file_exists("ide.rec") then return end
+    sh = file_open("ide.rec", FILE_READ)
+    if sh == FILE_ERROR then return end
+    while rec_n < NREC and read_ln() do
+        if sline ~= "" then
+            rec_set(rec_n, sline)
+            rec_n += 1
+        end
+    end
+    file_close(sh)
+end
+
+function rec_set(byte i, string t)
+    byte k = 0
+    while k < len(t) do
+        rec_names[word(i) * 64 + k] = asc(t, k)
+        k += 1
+    end
+    rec_len[i] = len(t)
+end
+
+-- name to the top of the list (ide.rec written again)
+function add_recent(string name)
+    if name == "" or name == "in.lz80n" then return end
+    -- where it is now (or the last one): the ones above move down
+    byte i = 0
+    while i < rec_n and rec_name(i) ~= name do i += 1 end
+    if i == rec_n then
+        if rec_n < NREC then rec_n += 1 end
+        i = rec_n - 1
+    end
+    while i > 0 do
+        byte k = 0
+        while k < rec_len[i - 1] do
+            rec_names[word(i) * 64 + k] = rec_names[word(i - 1) * 64 + k]
+            k += 1
+        end
+        rec_len[i] = rec_len[i - 1]
+        i -= 1
+    end
+    rec_set(0, name)
+    byte h = file_open("ide.rec", FILE_WRITE)
+    if h == FILE_ERROR then return end
+    fh = h
+    fpos = 0
+    i = 0
+    while i < rec_n do
+        byte k = 0
+        while k < rec_len[i] do
+            fput(rec_names[word(i) * 64 + k])
+            k += 1
+        end
+        fput(10)
+        i += 1
+    end
+    if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
+    file_close(fh)
+end
+
+-- ---------------------------------------------------------------- prompts
+
+-- 0 none, 1 open, 2 save as, 3 find, 4 go to line, 5 find in the manual,
+-- 6 replace (the text), 7 replace with
+byte prompt_kind = 0
+string prompt_label = ""
+string prompt_text = ""
+string find_text = ""
+string repl_text = ""
+
+function prompt(byte kind, string label, string init)
+    prompt_kind = kind
+    prompt_label = label
+    prompt_text = init
+    redraw_all = true
+end
+
+function prompt_key(word k)
+    if k == K_BREAK then
+        prompt_kind = 0
+        after_save = 0
+        set_msg("", C_STATUS)
+        redraw_all = true
+        return
+    end
+    if k == K_BS then
+        if len(prompt_text) > 0 then prompt_text = sub(prompt_text, 0, len(prompt_text) - 1) end
+        redraw_line = true
+        return
+    end
+    if k == K_ENTER then
+        byte kind = prompt_kind
+        prompt_kind = 0
+        redraw_all = true
+        prompt_done(kind, prompt_text)
+        return
+    end
+    if k >= 32 and k < 127 and len(prompt_text) < 60 then
+        prompt_text = prompt_text .. chr(byte(k))
+        redraw_line = true
+    end
+end
+
+function prompt_done(byte kind, string t)
+    if kind == 1 then
+        if t == "" then return end
+        open_file(t)
+    elseif kind == 2 then
+        byte act = after_save
+        after_save = 0
+        if t == "" then return end
+        string old = fname
+        fname = t
+        if t ~= old then b_bak[cb] = false end
+        if save_buffer(cb) then
+            if main_name == old and old ~= "" then main_name = t end
+            add_recent(t)
+            set_msg("saved " .. t, C_STATUS)
+            if act ~= 0 then do_act(act) end
+        else
+            fname = old
+        end
+        redraw_all = true
+    elseif kind == 3 then
+        find_text = t
+        find_next()
+    elseif kind == 5 then
+        hv_find = t
+        hv_find_next()
+    elseif kind == 4 then
+        sword n = val(t)
+        if n < 1 then n = 1 end
+        if word(n) > nlines then n = sword(nlines) end
+        move_to(word(n) - 1, 0)
+        redraw_all = true
+    elseif kind == 6 then
+        if t == "" then return end
+        find_text = t
+        prompt(7, "Replace with:", repl_text)
+    elseif kind == 7 then
+        repl_text = t
+        rp_on = find_next()
+    end
+end
+
+-- ---------------------------------------------------------------- find and replace
+
+bool find_case = false      -- Search -> Match case
+bool rp_on = false          -- replacing: Y, N, A or BREAK
+
+-- find_text at lbuf[i]?
+function match_at(word i) -> bool
+    byte n = len(find_text)
+    if i + n > blen then return false end
+    byte j = 0
+    while j < n do
+        byte a = lbuf[i + j]
+        byte b = asc(find_text, j)
+        if not find_case then
+            if a >= 'A' and a <= 'Z' then a += 32 end
+            if b >= 'A' and b <= 'Z' then b += 32 end
+        end
+        if a ~= b then return false end
+        j += 1
+    end
+    return true
+end
+
+-- the match at (l, i): selected, the cursor at its end
+function found(word l, word i)
+    marking = false
+    move_to(l, byte(i + len(find_text)))
+    sel_l = l
+    sel_c = byte(i)
+    sel_on = true
+    set_msg("found", C_STATUS)
+    redraw_all = true
+end
+
+-- the next match from the cursor (around the end of the text)
+function find_next() -> bool
+    if find_text == "" then return false end
+    store_cur()
+    word l = cy
+    word start = cx
+    word tries = 0
+    while tries <= nlines do
+        get_ln(l)
+        word i = start
+        while i + len(find_text) <= blen do
+            if match_at(i) then
+                found(l, i)
+                return true
+            end
+            i += 1
+        end
+        l += 1
+        if l >= nlines then l = 0 end
+        start = 0
+        tries += 1
+    end
+    set_msg("not found: " .. find_text, C_ERR)
+    redraw_line = true
+    return false
+end
+
+-- the match before the selection (or the cursor)
+function find_prev()
+    if find_text == "" then return end
+    store_cur()
+    word l = cy
+    sword start = sword(cx) - 1
+    if sel_on then
+        sel_order()
+        l = s_l1
+        start = sword(s_c1) - 1
+    end
+    word tries = 0
+    while tries <= nlines do
+        get_ln(l)
+        sword i = start
+        sword most = sword(blen) - sword(len(find_text))
+        if i > most then i = most end
+        while i >= 0 do
+            if match_at(word(i)) then
+                found(l, word(i))
+                return
+            end
+            i -= 1
+        end
+        if l == 0 then l = nlines - 1 else l -= 1 end
+        start = 255
+        tries += 1
+    end
+    set_msg("not found: " .. find_text, C_ERR)
+    redraw_line = true
+end
+
+-- the replacement text at (l, c): false when the line would be too long
+function put_repl(word l, word c) -> bool
+    byte k = 0
+    while k < len(repl_text) do
+        tbuf[k] = asc(repl_text, k)
+        k += 1
+    end
+    src_kind = SRC_TBUF
+    return ed_insert(l, byte(c), len(repl_text))
+end
+
+-- the selected match replaced
+function rp_one()
+    if not sel_on then return end
+    sel_order()
+    get_ln(s_l1)
+    if word(blen) - len(find_text) + len(repl_text) > 255 then
+        set_msg("the line would be too long", C_ERR)
+        return
+    end
+    delete_sel()
+    if put_repl(cy, cx) then move_to(ed_l, ed_c) end
+    changed()
+end
+
+-- A: every match in the text
+function rp_all()
+    sel_clear()
+    store_cur()
+    word count = 0
+    word l = 0
+    while l < nlines do
+        get_ln(l)
+        word i = 0
+        while i + len(find_text) <= blen do
+            if match_at(i) and word(blen) - len(find_text) + len(repl_text) <= 255 then
+                ed_delete(l, byte(i), l, byte(i + len(find_text)))
+                put_repl(l, i)
+                i += len(repl_text)
+                count += 1
+                get_ln(l)
+            else
+                i += 1
+            end
+        end
+        l += 1
+    end
+    load_cur(cy)
+    if cx > cur_len then cx = cur_len end
+    if count > 0 then changed() end
+    set_msg("replaced: " .. str(count), C_STATUS)
+    redraw_all = true
+end
+
+function rp_key(word k)
+    if k == 'y' or k == 'Y' then
+        rp_one()
+        rp_on = find_next()
+    elseif k == 'n' or k == 'N' then
+        rp_on = find_next()
+    elseif k == 'a' or k == 'A' then
+        rp_all()
+        rp_on = false
+    else
+        rp_on = false
+        set_msg("", C_STATUS)
+        redraw_line = true
+    end
+end
+
+-- ---------------------------------------------------------------- commands
+
+function cmd_save()
+    if fname == "" then
+        prompt(2, "Save as:", "")
+        return
+    end
+    if save_buffer(cb) then
+        set_msg("saved " .. fname, C_STATUS)
+        redraw_all = true
+    end
+end
+
+function save_all_cmd()
+    if save_all() then set_msg("all saved", C_STATUS) end
+    redraw_all = true
+end
+
+-- save (every file with a name), then the compiler: lexer.bin ... asm.bin,
+-- which come back here
+function cmd_compile(bool run)
+    if fname == "" then
+        set_msg("save the program first (EXT S)", C_ERR)
+        redraw_line = true
+        return
+    end
+    if not save_all() then return end
+    -- the program: the main file when this file is one of its includes,
+    -- else this file
+    if main_name == "" or main_name == fname or not file_exists(main_name) or not inc_walk(main_name, fname, 1) then
+        main_name = fname
+    end
+    if main_name == fname then
+        if fname ~= "in.lz80n" then
+            if not save_file("in.lz80n") then return end
+        end
+    elseif not copy_file(main_name, "in.lz80n") then
+        return
+    end
+    for k = 0, 3 do
+        string e = "codegen.err"
+        if k == 1 then e = "asm.err" end
+        if k == 2 then e = "assets.err" end
+        if k == 3 then e = out_file() end
+        if file_exists(e) then file_delete(e) end
+    end
+    touch("chain.on")
+    -- ide.on: the program's name (the lexer starts the build log with it)
+    byte ih = file_open("ide.on", FILE_WRITE)
+    if ih ~= FILE_ERROR then
+        string nm = main_name .. chr(10)
+        file_write(ih, addr(nm) + 1, len(nm))
+        file_close(ih)
+    end
+    if run then touch("run.on") elseif file_exists("run.on") then file_delete("run.on") end
+    save_session(true)
+    set_msg("compiling...", C_STATUS)
+    redraw_all = true
+    redraw()
+    save_screen()
+    string lx = lexer_file()
+    if not file_run(lx) then
+        set_msg("cannot start " .. lx, C_ERR)
+        save_session(false)
+        redraw_all = true
+    end
+    quit_now = true
+end
+
+function copy_file(string from, string to) -> bool
+    byte h = file_open(from, FILE_READ)
+    if h == FILE_ERROR then
+        set_msg("cannot read " .. from, C_ERR)
+        return false
+    end
+    fh = file_open(to, FILE_WRITE)
+    if fh == FILE_ERROR then
+        file_close(h)
+        set_msg("cannot write " .. to, C_ERR)
+        return false
+    end
+    fpos = 0
+    word c = file_getc(h)
+    while c ~= FILE_EOF do
+        fput(byte(c))
+        c = file_getc(h)
+    end
+    if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
+    file_close(fh)
+    file_close(h)
+    return true
+end
+
+function touch(string name)
+    if file_exists(name) then return end
+    byte h = file_open(name, FILE_WRITE)
+    if h ~= FILE_ERROR then file_close(h) end
+end
+
+-- ---------------------------------------------------------------- includes and definitions
+
+far byte inc_q[1024]        -- the files to read: 16 names of 64 bytes
+byte inc_ql[16]
+byte inc_n = 0
+string inc_hit = ""         -- where the definition was found
+word inc_line = 0
+
+function inc_get(byte i) -> string
+    string t = ""
+    byte k = 0
+    while k < inc_ql[i] do
+        t = t .. chr(inc_q[word(i) * 64 + k])
+        k += 1
+    end
+    return t
+end
+
+-- t into the list (when it is not there and there is room)
+function inc_push(string t)
+    if inc_n >= 16 then return end
+    byte i = 0
+    while i < inc_n do
+        if inc_get(i) == t then return end
+        i += 1
+    end
+    byte k = 0
+    while k < len(t) do
+        inc_q[word(inc_n) * 64 + k] = asc(t, k)
+        k += 1
+    end
+    inc_ql[inc_n] = len(t)
+    inc_n += 1
+end
+
+-- the folder of a file name ("" or "dir/")
+function folder(string f) -> string
+    byte n = len(f)
+    while n > 0 and asc(f, n - 1) ~= '/' do n -= 1 end
+    return sub(f, 0, n)
+end
+
+-- sline is `include "x"`: the file x (in the folder dir), else ""
+function inc_path(string dir) -> string
+    byte a = 0
+    while a < len(sline) and asc(sline, a) == ' ' do a += 1 end
+    if sub(sline, a, 9) ~= "include \"" then return "" end
+    a += 9
+    byte b = a
+    while b < len(sline) and asc(sline, b) ~= '"' do b += 1 end
+    if b == a or b == len(sline) then return "" end
+    return dir .. sub(sline, a, b - a)
+end
+
+-- the files start includes (and the files they include, up to 16 files), from
+-- the SD card: mode 1, is t one of them? Mode 2: the definition of t in one of
+-- them (inc_hit, inc_line)
+function inc_walk(string start, string t, byte mode) -> bool
+    inc_n = 0
+    inc_push(start)
+    byte i = 0
+    while i < inc_n do
+        string f = inc_get(i)
+        string dir = folder(f)
+        sh = file_open(f, FILE_READ)
+        if sh ~= FILE_ERROR then
+            word ln = 0
+            while read_ln() do
+                if mode == 2 and i > 0 then
+                    byte k = 0
+                    while k < len(sline) do
+                        lbuf[k] = asc(sline, k)
+                        k += 1
+                    end
+                    blen = len(sline)
+                    if def_line() and def_is(t) then
+                        file_close(sh)
+                        inc_hit = f
+                        inc_line = ln
+                        return true
+                    end
+                end
+                string p = inc_path(dir)
+                if p ~= "" then
+                    if mode == 1 and p == t then
+                        file_close(sh)
+                        return true
+                    end
+                    inc_push(p)
+                end
+                ln += 1
+            end
+            file_close(sh)
+        end
+        i += 1
+    end
+    return false
+end
+
+-- lbuf declares something: `function`, `struct`, `class`, `interrupt`,
+-- `const` or `asset`, then its name (lbuf[def_a..def_b))
+-- (def_kind: 1 function, 2 struct, 3 class, 4 interrupt, 5 const, 6 asset)
+byte def_a = 0
+byte def_b = 0
+byte def_kind = 0
+function def_line() -> bool
+    byte a = 0
+    while a < blen and lbuf[a] == ' ' do a += 1 end
+    byte b = a
+    while b < blen and is_alpha(lbuf[b]) do b += 1 end
+    byte n = b - a
+    if n < 5 or n > 9 then return false end
+    def_kind = 0
+    if word_is(a, b, "function") then
+        def_kind = 1
+    elseif word_is(a, b, "struct") then
+        def_kind = 2
+    elseif word_is(a, b, "class") then
+        def_kind = 3
+    elseif word_is(a, b, "interrupt") then
+        def_kind = 4
+    elseif word_is(a, b, "const") then
+        def_kind = 5
+    elseif word_is(a, b, "asset") then
+        def_kind = 6
+    end
+    if def_kind == 0 then return false end
+    while b < blen and lbuf[b] == ' ' do b += 1 end
+    byte e = b
+    while e < blen and (is_alpha(lbuf[e]) or is_digit(lbuf[e])) do e += 1 end
+    if e == b then return false end
+    def_a = b
+    def_b = e
+    return true
+end
+
+function def_is(string w) -> bool
+    return def_b - def_a == len(w) and word_is(def_a, def_b, w)
+end
+
+-- the definition of w in open file b: its line (0xFFFF: none)
+function def_in(byte b, string w) -> word
+    store_cur()
+    word klb = lb
+    word kn = nlines
+    word kcl = cur_line
+    if b ~= cb then
+        cur_line = 0xFFFF
+        lb = word(b) * MAXLINES
+        nlines = b_nlines[b]
+    end
+    word r = 0xFFFF
+    word l = 0
+    while l < nlines and r == 0xFFFF do
+        get_ln(l)
+        if def_line() and def_is(w) then r = l end
+        l += 1
+    end
+    lb = klb
+    nlines = kn
+    cur_line = kcl
+    return r
+end
+
+-- the word around the cursor ("" if none)
+function cursor_word() -> string
+    load_cur(cy)
+    byte a = cx
+    while a > 0 and (is_alpha(cur[a - 1]) or is_digit(cur[a - 1])) do a -= 1 end
+    byte b = cx
+    while b < cur_len and (is_alpha(cur[b]) or is_digit(cur[b])) do b += 1 end
+    string w = ""
+    while a < b do
+        w = w .. chr(cur[a])
+        a += 1
+    end
+    return w
+end
+
+-- the cursor to line l of the open file, at the name it defines
+function go_def(word l)
+    get_ln(l)
+    def_line()
+    sel_clear()
+    move_to(l, def_a)
+    set_msg("", C_STATUS)
+    redraw_all = true
+end
+
+-- EXT D: the definition of the word under the cursor: in this file, the
+-- other open files, then the files this file (or the main file) includes
+function definition_cmd()
+    string w = cursor_word()
+    if w == "" then return end
+    buf_store()
+    word l = def_in(cb, w)
+    if l ~= 0xFFFF then
+        go_def(l)
+        return
+    end
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] and b ~= cb then
+            l = def_in(b, w)
+            if l ~= 0xFFFF then
+                buf_switch(b)
+                go_def(l)
+                return
+            end
+        end
+        b += 1
+    end
+    bool hit = fname ~= "" and inc_walk(fname, w, 2)
+    if not hit and main_name ~= "" and main_name ~= fname then hit = inc_walk(main_name, w, 2) end
+    if not hit then
+        set_msg("no definition of " .. w, C_ERR)
+        redraw_line = true
+        return
+    end
+    if open_file(inc_hit) then
+        if inc_line < nlines then go_def(inc_line) end
+    end
+end
+
+-- ---------------------------------------------------------------- menu commands
+
+function run_item(byte it)
+    if it == 0 then
+        new_cmd()
+    elseif it == 1 then
+        open_browser(0)
+    elseif it == 2 then
+        cmd_save()
+    elseif it == 3 then
+        prompt(2, "Save as:", fname)
+    elseif it == 4 then
+        cut_cmd()
+    elseif it == 5 then
+        copy_cmd()
+    elseif it == 6 then
+        paste_cmd()
+    elseif it == 7 then
+        select_all()
+    elseif it == 8 then
+        mark_cmd()
+    elseif it == 9 then
+        delete_this_ln()
+    elseif it == 10 then
+        prompt(3, "Find:", find_text)
+    elseif it == 11 then
+        find_next()
+    elseif it == 12 then
+        prompt(4, "Go to line:", "")
+    elseif it == 13 then
+        cmd_compile(false)
+    elseif it == 14 then
+        cmd_compile(true)
+    elseif it == 15 then
+        help_open = true
+        redraw_all = true
+    elseif it == 16 then
+        splash(false)
+    elseif it == 18 then
+        show_output()
+    elseif it == 19 then
+        hv_show("lib/help.txt", hv_cur)
+    elseif it == 20 then
+        format_code()
+    elseif it == 21 then
+        undo_cmd()
+    elseif it == 22 then
+        redo_cmd()
+    elseif it == 23 then
+        open_browser(1)
+    elseif it == 24 then
+        close_cmd()
+    elseif it == 25 then
+        buf_next()
+    elseif it == 26 then
+        save_all_cmd()
+    elseif it == 27 then
+        find_prev()
+    elseif it == 28 then
+        prompt(6, "Replace:", find_text)
+    elseif it == 29 then
+        find_case = not find_case
+        if find_case then set_msg("find: match case", C_STATUS) else set_msg("find: any case", C_STATUS) end
+        redraw_line = true
+    elseif it == 30 then
+        indent_cmd(true)
+    elseif it == 31 then
+        indent_cmd(false)
+    elseif it == 32 then
+        comment_cmd()
+    elseif it == 33 then
+        definition_cmd()
+    elseif it == 34 then
+        open_browser(2)
+    elseif it == 35 then
+        bm_toggle()
+    elseif it == 36 then
+        bm_next()
+    end
+end
+
+-- EXT 9: the line marked / unmarked
+function bm_toggle()
+    byte i = 0
+    while i < NBM do
+        if bmk[cb * NBM + i] == cy then
+            bmk[cb * NBM + i] = 0xFFFF
+            set_msg("bookmark cleared", C_STATUS)
+            redraw_line = true
+            return
+        end
+        i += 1
+    end
+    i = 0
+    while i < NBM and bmk[cb * NBM + i] ~= 0xFFFF do i += 1 end
+    if i == NBM then
+        set_msg("8 bookmarks already (EXT 9 clears one)", C_ERR)
+    else
+        bmk[cb * NBM + i] = cy
+        set_msg("bookmark set", C_STATUS)
+    end
+    redraw_line = true
+end
+
+-- EXT 0: the next marked line (after the last, the first)
+function bm_next()
+    word best = 0xFFFF
+    word first = 0xFFFF
+    byte i = 0
+    while i < NBM do
+        word m = bmk[cb * NBM + i]
+        if m ~= 0xFFFF and m < nlines then
+            if m > cy and (best == 0xFFFF or m < best) then best = m end
+            if first == 0xFFFF or m < first then first = m end
+        end
+        i += 1
+    end
+    if best == 0xFFFF then best = first end
+    if best == 0xFFFF then
+        set_msg("no bookmarks (EXT 9 sets one)", C_STATUS)
+        redraw_line = true
+        return
+    end
+    sel_clear()
+    move_to(best, 0)
+end
+
+function menu_key(word k)
+    byte n = box_n()
+    if k == K_BREAK or k == K_MENU then
+        close_menu()
+    elseif k == K_LEFT and not popup then
+        if menu_cur == 0 then open_menu(NMENUS - 1) else open_menu(menu_cur - 1) end
+    elseif k == K_RIGHT and not popup then
+        if menu_cur + 1 == NMENUS then open_menu(0) else open_menu(menu_cur + 1) end
+    elseif k == K_UP then
+        if menu_item == 0 then set_item(n - 1) else set_item(menu_item - 1) end
+    elseif k == K_DOWN then
+        if menu_item + 1 == n then set_item(0) else set_item(menu_item + 1) end
+    elseif k == K_ENTER then
+        byte it = box_item(menu_item)
+        close_menu()
+        run_item(it)
+    end
+end
+
+-- the EXTEND letters: the menu commands they give
+string ext_keys_ = "nosbrfgcxvamkzyqwejptd-u90"
+byte ext_items[26] = {0, 1, 2, 13, 14, 10, 12, 5, 4, 6, 7, 8, 9, 21, 22, 24, 25, 28, 11, 27, 30, 33, 32, 34, 35, 36}
+
+function ext_command(word c)
+    byte i = 0
+    while i < len(ext_keys_) do
+        if c == asc(ext_keys_, i) then
+            run_item(ext_items[i])
+            return
+        end
+        i += 1
+    end
+    if c == 'T' then
+        indent_cmd(false)
+    elseif c >= '1' and c <= '4' then
+        buf_switch(byte(c - '1'))
+    elseif c == 'l' then
+        show_output()
+    elseif c == 'h' then
+        context_help()
+    elseif c == 'i' then
+        format_code()
+    elseif c == K_LEFT then
+        move_to(cy, 0)
+    elseif c == K_RIGHT then
+        load_cur(cy)
+        move_to(cy, cur_len)
+    elseif c == K_UP then
+        move_to(0, 0)
+    elseif c == K_DOWN then
+        move_to(nlines - 1, 0)
+    end
+end
+
+function handle_key(word k)
+    if ask_act ~= 0 then
+        ask_key(k)
+        return
+    end
+    if hv_open and prompt_kind == 0 then
+        hv_key(k)
+        return
+    end
+    if br_open then
+        browser_key(k)
+        return
+    end
+    if out_open then
+        out_open = false
+        redraw_all = true
+        return
+    end
+    if help_open then
+        help_open = false
+        redraw_all = true
+        return
+    end
+    if prompt_kind ~= 0 then
+        prompt_key(k)
+        return
+    end
+    if menu_open then
+        menu_key(k)
+        return
+    end
+    if rp_on then
+        rp_key(k)
+        return
+    end
+    if message ~= "" and k < K_EXT then
+        set_msg("", C_STATUS)
+        redraw_line = true
+    end
+    -- the cursor keys: they drop the selection, or extend it (mark)
+    bool mv = (k >= K_UP and k <= K_PGDN) or (k >= K_EXT + K_UP and k <= K_EXT + K_RIGHT)
+    if mv and not marking then sel_clear() end
+    if k >= K_EXT then
+        ext_command(k - K_EXT)
+    elseif k == K_MENU then
+        open_menu(0)
+    elseif k == K_LEFT then
+        if cx > 0 then
+            move_to(cy, cx - 1)
+        elseif cy > 0 then
+            move_to(cy - 1, 255)
+        end
+    elseif k == K_RIGHT then
+        load_cur(cy)
+        if cx < cur_len then
+            move_to(cy, cx + 1)
+        elseif cy + 1 < nlines then
+            move_to(cy + 1, 0)
+        end
+    elseif k == K_UP then
+        if cy > 0 then move_to(cy - 1, cx) end
+    elseif k == K_DOWN then
+        if cy + 1 < nlines then move_to(cy + 1, cx) end
+    elseif k == K_PGUP then
+        if cy > TEXT_ROWS then move_to(cy - TEXT_ROWS, cx) else move_to(0, cx) end
+    elseif k == K_PGDN then
+        if cy + TEXT_ROWS < nlines then move_to(cy + TEXT_ROWS, cx) else move_to(nlines - 1, cx) end
+    elseif k == K_BS or k == K_DELF then
+        if sel_on then
+            delete_sel()
+        else
+            marking = false
+            if k == K_BS then backspace() else delete_forward() end
+        end
+    elseif k == K_ENTER then
+        if sel_on then delete_sel() end
+        marking = false
+        if not sel_on then new_ln() end
+    elseif k == K_BREAK then
+        marking = false
+        sel_clear()
+        set_msg("", C_STATUS)
+        redraw_all = true
+    elseif k >= 32 and k < 127 then
+        if sel_on then delete_sel() end
+        marking = false
+        if not sel_on then
+            insert_char(byte(k))
+            -- typing `asm` / `end` changes the blocks below
+            update_asm(cy, cy)
+        end
+    end
+    if mv and marking then
+        sel_on = sel_l ~= cy or sel_c ~= cx
+        redraw_all = true
+    end
+end
+
+-- ---------------------------------------------------------------- session
+
+string sline = ""
+byte sh = 255
+
+-- one line of the open session file (false at the end)
+function read_ln() -> bool
+    sline = ""
+    word c = file_getc(sh)
+    if c == FILE_EOF then return false end
+    while c ~= FILE_EOF and c ~= 10 do
+        if c ~= 13 and len(sline) < 64 then sline = sline .. chr(byte(c)) end
+        c = file_getc(sh)
+    end
+    return true
+end
+
+-- ide.ses: the open file, its cursor, compiling, the main file (6 lines),
+-- then "N C" and 5 lines for each of the N open files (C: the open one):
+-- name, line, column, top, 0 (a file) / 1 (new) / 2 (new, its text in
+-- ide.t0 .. ide.t3)
+function save_session(bool compiling)
+    buf_store()
+    byte h = file_open("ide.ses", FILE_WRITE)
+    if h == FILE_ERROR then return end
+    fh = h
+    fpos = 0
+    for_text(fname)
+    for_text(str(cy))
+    for_text(str(cx))
+    for_text(str(top))
+    if compiling then for_text("1") else for_text("0") end
+    for_text(main_name)
+    byte n = 0
+    byte c = 0
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] then
+            if b == cb then c = n end
+            n += 1
+        end
+        b += 1
+    end
+    for_text(str(n) .. " " .. str(c))
+    b = 0
+    while b < NBUF do
+        if b_used[b] then
+            byte kind = 0
+            if b_name[b] == "" then
+                kind = 1
+                if bmod(b) then kind = 2 end
+            end
+            for_text(b_name[b])
+            for_text(str(b_cy[b]))
+            for_text(str(b_cx[b]))
+            for_text(str(b_top[b]))
+            for_text(str(kind))
+        end
+        b += 1
+    end
+    if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
+    file_close(fh)
+    -- the new files with text (ide.t + their place in the list)
+    b = 0
+    n = 0
+    while b < NBUF do
+        if b_used[b] then
+            if b_name[b] == "" and bmod(b) then
+                if b == cb then save_file("ide.t" .. str(n)) else save_buf_as(b, "ide.t" .. str(n)) end
+            end
+            n += 1
+        end
+        b += 1
+    end
+end
+
+function for_text(string t)
+    byte i = 0
+    while i < len(t) do
+        fput(asc(t, i))
+        i += 1
+    end
+    fput(10)
+end
+
+-- the first number in t from position p, and where it ends
+word num_end = 0
+function num_at(string t, byte p) -> word
+    word v = 0
+    while p < len(t) and (asc(t, p) < '0' or asc(t, p) > '9') do p += 1 end
+    while p < len(t) and asc(t, p) >= '0' and asc(t, p) <= '9' do
+        v = v * 10 + (asc(t, p) - '0')
+        p += 1
+    end
+    num_end = p
+    return v
+end
+
+
+-- the result of a compile: an error file of a stage
+function check_result()
+    string e = ""
+    if file_exists("assets.err") then
+        e = "assets.err"
+    elseif file_exists("codegen.err") then
+        e = "codegen.err"
+    elseif file_exists("asm.err") then
+        e = "asm.err"
+    end
+    if e == "" then
+        if file_exists(out_file()) then
+            set_msg("compiled: " .. out_file(), C_STATUS)
+        else
+            set_msg("the compiler did not finish", C_ERR)
+        end
+        return
+    end
+    sh = file_open(e, FILE_READ)
+    if sh == FILE_ERROR then return end
+    read_ln()
+    file_close(sh)
+    if e == "codegen.err" then
+        -- `error LINE:COL message`, or `error FILE:LINE:COL message` in an
+        -- included file: that file is opened (the main file stays)
+        string ef = ""
+        byte p = 6
+        if len(sline) > 6 and (asc(sline, 6) < '0' or asc(sline, 6) > '9') then
+            while p < len(sline) and asc(sline, p) ~= ':' do
+                ef = ef .. chr(asc(sline, p))
+                p += 1
+            end
+        end
+        if ef == "" or ef == "in.lz80n" then ef = main_name end
+        if ef ~= "" and ef ~= fname and file_exists(ef) then open_file(ef) end
+        word l = num_at(sline, p)
+        word c = num_at(sline, byte(num_end))
+        if l >= 1 and l <= nlines then
+            move_to(l - 1, 0)
+            if c >= 1 then move_to(l - 1, byte(c - 1)) end
+        end
+        set_msg(sline, C_ERR)
+    elseif e == "asm.err" then
+        set_msg("assembler: " .. sline, C_ERR)
+    else
+        set_msg(sline, C_ERR)
+    end
+end
+
+-- the session: a file into slot b (made the open one) with its cursor
+function ses_file(byte b, string name, word l, word c, word t, byte kind)
+    if b ~= cb then buf_new(b) end
+    if kind == 2 then
+        string tn = "ide.t" .. str(b)
+        if file_exists(tn) and load_file(tn) then
+            file_delete(tn)
+            fname = ""
+            u_saved = -1
+            modified = true
+        end
+        return
+    end
+    if kind == 1 or name == "" or not file_exists(name) then return end
+    if not load_file(name) then return end
+    fname = name
+    if l >= nlines then l = nlines - 1 end
+    top = t
+    if top >= nlines then top = 0 end
+    move_to(l, byte(c))
+end
+
+function load_session()
+    if not file_exists("ide.ses") then return end
+    sh = file_open("ide.ses", FILE_READ)
+    if sh == FILE_ERROR then return end
+    string name = ""
+    word l = 0
+    word c = 0
+    word t = 0
+    bool compiled = false
+    if read_ln() then name = sline end
+    if read_ln() then l = num_at(sline, 0) end
+    if read_ln() then c = num_at(sline, 0) end
+    if read_ln() then t = num_at(sline, 0) end
+    if read_ln() then compiled = sline == "1" end
+    if read_ln() then main_name = sline end
+    byte n = 0
+    byte cur_ = 0
+    if read_ln() then
+        n = byte(num_at(sline, 0))
+        cur_ = byte(num_at(sline, byte(num_end)))
+    end
+    if n == 0 or n > NBUF then
+        -- one file (the first 6 lines)
+        file_close(sh)
+        ses_file(0, name, l, c, t, 0)
+    else
+        -- (all read first: file_getc has one buffer for the files)
+        byte b = 0
+        while b < n do
+            b_name[b] = ""
+            b_cy[b] = 0
+            b_cx[b] = 0
+            b_top[b] = 0
+            b_left[b] = 0
+            if read_ln() then b_name[b] = sline end
+            if read_ln() then b_cy[b] = num_at(sline, 0) end
+            if read_ln() then b_cx[b] = byte(num_at(sline, 0)) end
+            if read_ln() then b_top[b] = num_at(sline, 0) end
+            if read_ln() then b_left[b] = byte(num_at(sline, 0)) end
+            b += 1
+        end
+        file_close(sh)
+        b = 0
+        while b < n do
+            -- (b_left holds the kind until the file is there)
+            ses_file(b, b_name[b], b_cy[b], word(b_cx[b]), b_top[b], b_left[b])
+            buf_store()
+            b += 1
+        end
+        if cur_ >= n then cur_ = 0 end
+        buf_switch(cur_)
+    end
+    if compiled then
+        check_result()
+        save_session(false)
+        show_output()
+    end
+    redraw_all = true
+end
+
+-- ---------------------------------------------------------------- the file browser
+-- File -> Open: the folders and the program files of a folder; ENTER (or a
+-- double click) opens one, a letter jumps to the names starting with it.
+-- The same box lists the recent files (File -> Recent files) and the
+-- functions of the file (Search -> Functions, EXT U).
+
+const BR_X = 14             -- the box: columns 14..65, rows 2..29
+const BR_W = 52
+const BR_Y = 2
+const BR_ROWS = 25          -- entries shown
+const BR_MAX = 255
+far byte br_names[16320]    -- 64 bytes for each entry's name
+far byte br_len[255]
+far byte br_attr[255]       -- $10: a folder; 1: "type a name"
+far word br_size[255]       -- the size (65535: 64K or more); the line (functions)
+far byte br_order[255]      -- the entries sorted: folders first, then names
+far byte br_key[255]        -- the letter a key jumps to
+byte br_mode = 0            -- 0 files, 1 recent files, 2 functions
+byte br_n = 0
+byte br_first = 0           -- the first entry shown
+byte br_cur = 0             -- the selected entry
+bool br_open = false
+string br_dir = ""          -- the folder shown ("" = the current one, else "x/")
+byte dbuf[280]              -- file_readdir's buffer
+
+function br_name(byte i) -> string
+    string t = ""
+    word o = word(i) * 64
+    byte k = 0
+    while k < br_len[i] do
+        t = t .. chr(br_names[o + k])
+        k += 1
+    end
+    return t
+end
+
+-- name a before name b? (folders first; letters compared without case)
+function br_before(byte a, byte b) -> bool
+    bool da = br_attr[a] & 0x10 ~= 0
+    bool db = br_attr[b] & 0x10 ~= 0
+    if br_attr[a] == 1 then return true end
+    if br_attr[b] == 1 then return false end
+    if da ~= db then return da end
+    word oa = word(a) * 64
+    word ob = word(b) * 64
+    byte k = 0
+    while k < br_len[a] and k < br_len[b] do
+        byte ca = br_names[oa + k]
+        byte cb = br_names[ob + k]
+        if ca >= 'A' and ca <= 'Z' then ca += 32 end
+        if cb >= 'A' and cb <= 'Z' then cb += 32 end
+        if ca ~= cb then return ca < cb end
+        k += 1
+    end
+    return br_len[a] < br_len[b]
+end
+
+-- the files worth opening: source, assembly and text files
+function br_wanted(byte i) -> bool
+    if br_attr[i] & 0x10 ~= 0 then return true end
+    string t = lower(br_name(i))
+    byte n = len(t)
+    if n > 6 and sub(t, n - 6, 6) == ".lz80n" then return true end
+    if n > 4 and (sub(t, n - 4, 4) == ".asm" or sub(t, n - 4, 4) == ".txt" or sub(t, n - 4, 4) == ".log" or sub(t, n - 4, 4) == ".bas") then return true end
+    if n > 3 and sub(t, n - 3, 3) == ".md" then return true end
+    return false
+end
+
+-- read br_dir
+function br_read()
+    br_n = 0
+    -- the first entry: type a name
+    br_attr[0] = 1
+    br_len[0] = 0
+    br_size[0] = 0
+    br_order[0] = 0
+    br_n = 1
+    string path = br_dir
+    if path == "" then path = "." end
+    byte h = file_opendir(path)
+    if h == FILE_ERROR then
+        set_msg("cannot read the folder " .. path, C_ERR)
+        return
+    end
+    while br_n < BR_MAX and file_readdir(h, addr(dbuf)) do
+        byte i = br_n
+        br_attr[i] = dbuf[0]
+        word o = word(i) * 64
+        byte k = 0
+        while dbuf[1 + k] ~= 0 and k < 64 do
+            br_names[o + k] = dbuf[1 + k]
+            k += 1
+        end
+        br_len[i] = k
+        br_key[i] = dbuf[1] | 32
+        -- skip `.`, hidden and system entries
+        bool keep = k > 0 and not (k == 1 and dbuf[1] == '.') and dbuf[0] & 6 == 0
+        -- (the size after the name, its 0 and the time and the date)
+        byte p = 1
+        while dbuf[p] ~= 0 do p += 1 end
+        p += 5
+        if dbuf[p + 2] ~= 0 or dbuf[p + 3] ~= 0 then
+            br_size[i] = 65535
+        else
+            br_size[i] = word(dbuf[p]) | word(dbuf[p + 1]) << 8
+        end
+        if keep and br_wanted(i) then
+            -- into the sorted order
+            byte j = br_n
+            while j > 0 and br_before(i, br_order[j - 1]) do
+                br_order[j] = br_order[j - 1]
+                j -= 1
+            end
+            br_order[j] = i
+            br_n += 1
+        end
+    end
+    file_close(h)
+    br_first = 0
+    br_cur = 0
+    if br_n > 1 then br_cur = 1 end
+end
+
+function open_browser(byte mode)
+    br_mode = mode
+    if mode == 0 then
+        br_read()
+    elseif mode == 1 then
+        br_recent()
+    else
+        br_functions()
+    end
+    if mode ~= 0 and br_n == 0 then
+        if mode == 1 then set_msg("no recent files", C_STATUS) else set_msg("no functions in this file", C_STATUS) end
+        redraw_line = true
+        return
+    end
+    br_open = true
+    redraw_all = true
+end
+
+-- entry br_n: the text lbuf[a..b) (cut at 52 characters)
+function br_add(byte a, byte b, word size, byte key)
+    byte i = br_n
+    word o = word(i) * 64
+    byte k = 0
+    while a + k < b and k < 50 do
+        br_names[o + k] = lbuf[a + k]
+        k += 1
+    end
+    br_len[i] = k
+    br_attr[i] = 0
+    br_size[i] = size
+    br_key[i] = key | 32
+    br_order[i] = i
+    br_n += 1
+end
+
+function br_recent()
+    br_n = 0
+    br_first = 0
+    br_cur = 0
+    byte i = 0
+    while i < rec_n do
+        byte k = 0
+        while k < rec_len[i] do
+            lbuf[k] = rec_names[word(i) * 64 + k]
+            k += 1
+        end
+        byte f = 0
+        byte j = 0
+        while j < k do
+            if lbuf[j] == '/' then f = j + 1 end
+            j += 1
+        end
+        br_add(0, rec_len[i], 0, lbuf[f])
+        i += 1
+    end
+end
+
+-- the definitions of the file: function, struct, class, interrupt (by line)
+function br_functions()
+    store_cur()
+    br_n = 0
+    br_first = 0
+    br_cur = 0
+    word l = 0
+    while l < nlines and br_n < BR_MAX do
+        get_ln(l)
+        if def_line() and def_kind <= 4 then
+            byte a = 0
+            while lbuf[a] == ' ' do a += 1 end
+            br_add(a, blen, l + 1, lbuf[def_a])
+        end
+        l += 1
+    end
+    -- the selected one: the last one above the cursor
+    byte i = 0
+    while i < br_n and br_size[i] <= cy + 1 do
+        br_cur = i
+        i += 1
+    end
+    if br_cur >= BR_ROWS then br_first = br_cur - BR_ROWS / 2 end
+end
+
+function close_browser()
+    br_open = false
+    mark_rows(BR_Y, BR_Y + BR_ROWS + 2)
+end
+
+-- the row of entry k (of the sorted order) in rowc / rowa
+function br_entry_row(byte k)
+    byte colour = C_BOX
+    if k == br_cur then colour = C_MENUHI end
+    byte x = 0
+    while x < BR_W do
+        rowc[BR_X + x] = ' '
+        rowa[BR_X + x] = colour * 2
+        x += 1
+    end
+    if k >= br_n then return end
+    byte i = br_order[k]
+    if br_attr[i] == 1 then
+        row_text(BR_X + 2, "<type a name>", colour)
+        return
+    end
+    string t = br_name(i)
+    if br_mode ~= 0 then
+        if br_mode == 2 and len(t) > 42 then t = sub(t, 0, 41) .. "~" end
+        row_text(BR_X + 2, t, colour)
+        if br_mode == 2 then row_num(BR_X + BR_W - 7, 5, br_size[i], colour) end
+        return
+    end
+    if br_attr[i] & 0x10 ~= 0 then t = t .. "/" end
+    if len(t) > 36 then t = sub(t, 0, 35) .. "~" end
+    row_text(BR_X + 2, t, colour)
+    if br_attr[i] & 0x10 == 0 then
+        if br_size[i] == 65535 then
+            row_text(BR_X + BR_W - 6, ">64K", colour)
+        else
+            row_num(BR_X + BR_W - 8, 6, br_size[i], colour)
+        end
+    end
+end
+
+function draw_browser()
+    byte r = BR_Y
+    while r <= BR_Y + BR_ROWS + 2 do
+        build_text_row(r)
+        if r == BR_Y or r == BR_Y + BR_ROWS + 2 then
+            byte x = 0
+            while x < BR_W do
+                rowc[BR_X + x] = ' '
+                rowa[BR_X + x] = C_BOX * 2
+                x += 1
+            end
+            if r == BR_Y then
+                if br_mode == 1 then
+                    row_text(BR_X + 1, "Recent files", C_BOX)
+                elseif br_mode == 2 then
+                    row_text(BR_X + 1, "Functions", C_BOX)
+                    row_text(BR_X + BR_W - 7, "line", C_BOX)
+                else
+                    string d = br_dir
+                    if d == "" then d = "./" end
+                    row_text(BR_X + 1, "Open: " .. d, C_BOX)
+                end
+            elseif br_mode == 2 then
+                row_text(BR_X + 1, "ENTER go to it  BREAK cancel  a letter: jump", C_BOX)
+            else
+                row_text(BR_X + 1, "ENTER open  BREAK cancel  a letter: jump", C_BOX)
+            end
+        else
+            br_entry_row(br_first + byte(r - BR_Y - 1))
+        end
+        put_row(r)
+        r += 1
+    end
+end
+
+-- the selection to entry k (scrolls the list when needed)
+function br_select(byte k)
+    if k >= br_n then k = br_n - 1 end
+    if k < br_first or k >= br_first + BR_ROWS then
+        br_cur = k
+        if k < br_first then br_first = k else br_first = k - BR_ROWS + 1 end
+        draw_browser()
+        return
+    end
+    byte old = br_cur
+    br_cur = k
+    put_attr(BR_Y + 1 + (old - br_first), BR_X, BR_W, C_BOX * 2)
+    put_attr(BR_Y + 1 + (k - br_first), BR_X, BR_W, C_MENUHI * 2)
+end
+
+-- open the selected entry: a folder is shown, a file is loaded
+function br_enter()
+    byte i = br_order[br_cur]
+    if br_mode == 1 then
+        close_browser()
+        open_file(br_name(i))
+        redraw_all = true
+        return
+    end
+    if br_mode == 2 then
+        close_browser()
+        go_def(br_size[i] - 1)
+        return
+    end
+    if br_attr[i] == 1 then
+        close_browser()
+        prompt(1, "Open:", br_dir)
+        return
+    end
+    string t = br_name(i)
+    if br_attr[i] & 0x10 ~= 0 then
+        if t == ".." then
+            -- up: drop the last folder of br_dir
+            byte n = len(br_dir)
+            if n > 0 then n -= 1 end
+            while n > 0 and asc(br_dir, n - 1) ~= '/' do n -= 1 end
+            br_dir = sub(br_dir, 0, n)
+        else
+            br_dir = br_dir .. t .. "/"
+        end
+        br_read()
+        draw_browser()
+        return
+    end
+    close_browser()
+    open_file(br_dir .. t)
+    redraw_all = true
+end
+
+function browser_key(word k)
+    if k == K_BREAK or k == K_MENU then
+        close_browser()
+    elseif k == K_UP then
+        if br_cur > 0 then br_select(br_cur - 1) end
+    elseif k == K_DOWN then
+        if br_cur + 1 < br_n then br_select(br_cur + 1) end
+    elseif k == K_PGUP then
+        if br_cur > BR_ROWS then br_select(br_cur - BR_ROWS) else br_select(0) end
+    elseif k == K_PGDN then
+        if word(br_cur) + BR_ROWS < br_n then br_select(br_cur + BR_ROWS) else br_select(br_n - 1) end
+    elseif k == K_ENTER then
+        br_enter()
+    elseif k >= 'a' and k <= 'z' or k >= 'A' and k <= 'Z' then
+        -- the next entry starting with that letter
+        byte c = byte(k) | 32
+        byte j = br_cur + 1
+        byte tries = 0
+        while tries < br_n do
+            if j >= br_n then j = 0 end
+            byte i = br_order[j]
+            if br_attr[i] ~= 1 and br_len[i] > 0 and br_key[i] == c then
+                br_select(j)
+                return
+            end
+            j += 1
+            tries += 1
+        end
+    end
+end
+
+-- a click in the browser: select, a second click on the same entry opens
+function browser_click(word r, word c)
+    if c < BR_X or c >= BR_X + BR_W or r < BR_Y or r > BR_Y + BR_ROWS + 2 then
+        close_browser()
+        return
+    end
+    if r == BR_Y or r == BR_Y + BR_ROWS + 1 + 1 then return end
+    byte k = br_first + byte(r - BR_Y - 1)
+    if k >= br_n then return end
+    if k == br_cur and frame_n - click_t < 25 then
+        br_enter()
+        return
+    end
+    click_t = frame_n
+    br_select(k)
+end
+
+function browser_wheel(sbyte d)
+    sword f = sword(br_first) + sword(d) * 3
+    sword most = sword(br_n) - BR_ROWS
+    if most < 0 then most = 0 end
+    if f > most then f = most end
+    if f < 0 then f = 0 end
+    br_first = byte(f)
+    if br_cur < br_first then br_cur = br_first end
+    if br_cur >= br_first + BR_ROWS then br_cur = br_first + BR_ROWS - 1 end
+    draw_browser()
+end
+
+-- ---------------------------------------------------------------- the manual
+-- Help -> Language manual: help.txt, the LZ80N
+-- manual, in the text area: the cursor keys move, left / right go to the
+-- previous / next chapter, ENTER on a line of the contents opens that
+-- chapter, F finds a text (N: again), EXT H in the editor looks up the
+-- word under the cursor. BREAK closes it.
+
+far byte ht0[65280]         -- the text (two arrays: a manual is over 64K)
+far byte ht1[HT1_N]
+far word hl_off[HL_N]       -- the lines: offset, array, length, kind
+far byte hl_arr[HL_N]
+far byte hl_len[HL_N]
+far byte hl_kind[HL_N]      -- 0 text, 1 chapter, 2 section, 3 code, 4 table
+                            -- head, 5 table row, 6 rule (help.txt marks)
+word hl_n = 0
+word hv_top = 0
+word hv_cur = 0
+bool hv_open = false
+string hv_file = ""
+string hv_find = ""
+
+function ht_get(byte a, word o) -> byte
+    if a == 0 then return ht0[o] end
+    return ht1[o]
+end
+
+-- byte i of line l
+function hl_byte(word l, byte i) -> byte
+    return ht_get(hl_arr[l], hl_off[l] + i)
+end
+
+-- read a manual (help.txt: lines already laid out by the export)
+function hv_load(string name) -> bool
+    if hv_file == name then return true end
+    byte h = file_open(name, FILE_READ)
+    if h == FILE_ERROR then
+        set_msg("cannot read " .. name, C_ERR)
+        redraw_line = true
+        return false
+    end
+    set_msg("reading the manual...", C_STATUS)
+    draw_status()
+    hl_n = 0
+    byte arr = 0
+    word pos = 0
+    word c = file_getc(h)
+    while c ~= FILE_EOF and hl_n < HL_N do
+        -- one line into lbuf
+        byte n = 0
+        while c ~= FILE_EOF and c ~= 10 do
+            if n < 250 then
+                lbuf[n] = byte(c)
+                n += 1
+            end
+            c = file_getc(h)
+        end
+        if c == 10 then c = file_getc(h) end
+        byte kind = 0
+        byte from = 0
+        if n > 0 and lbuf[0] >= 0x11 and lbuf[0] <= 0x16 then
+            kind = lbuf[0] - 0x10
+            from = 1
+        end
+        -- into the arrays (a line does not cross from one to the other)
+        word cap = 65280
+        if arr == 1 then cap = HT1_N end
+        if cap - pos < n then
+            if arr == 1 then break end
+            arr = 1
+            pos = 0
+        end
+        hl_off[hl_n] = pos
+        hl_arr[hl_n] = arr
+        hl_len[hl_n] = n - from
+        hl_kind[hl_n] = kind
+        byte i = from
+        while i < n do
+            if arr == 0 then ht0[pos] = lbuf[i] else ht1[pos] = lbuf[i] end
+            pos += 1
+            i += 1
+        end
+        hl_n += 1
+    end
+    file_close(h)
+    hv_file = name
+    set_msg("", C_STATUS)
+    return true
+end
+
+function hv_show(string name, word at_)
+    if not hv_load(name) then return end
+    hv_open = true
+    if at_ >= hl_n then at_ = 0 end
+    hv_cur = at_
+    hv_top = at_
+    if hv_top > 3 then hv_top -= 3 else hv_top = 0 end
+    set_msg("", C_STATUS)
+    redraw_all = true
+end
+
+function hv_close()
+    hv_open = false
+    redraw_all = true
+end
+
+-- a line of the manual: the colour of its kind, inline code (between the
+-- marks 1 and 2) in the code colour
+function hv_row(byte r)
+    word l = hv_top + (r - TEXT_TOP)
+    row_clear(C_TEXT)
+    if l < hl_n then
+        byte k = hl_kind[l]
+        byte colour = C_TEXT
+        if k == 1 then
+            colour = C_MENU
+            byte x = 0
+            while x < 79 do
+                rowa[x] = C_MENU * 2
+                x += 1
+            end
+        elseif k == 2 then
+            colour = C_KEY
+        elseif k == 3 then
+            colour = C_NUM
+        elseif k == 4 then
+            colour = C_TYPE
+        elseif k == 6 then
+            colour = C_GUT
+        end
+        byte now = colour
+        byte n = hl_len[l]
+        byte i = 0
+        byte x = 1
+        while i < n and x < 79 do
+            byte c = hl_byte(l, i)
+            if c == 1 then
+                now = C_NUM
+            elseif c == 2 then
+                now = colour
+            else
+                rowc[x] = c
+                rowa[x] = now * 2
+                x += 1
+            end
+            i += 1
+        end
+        if l == hv_cur then
+            byte x2 = 0
+            while x2 < 79 do
+                rowa[x2] = C_SEL * 2
+                x2 += 1
+            end
+        end
+    end
+    put_row(r)
+end
+
+function draw_hv()
+    byte r = TEXT_TOP
+    while r < TEXT_TOP + TEXT_ROWS do
+        hv_row(r)
+        r += 1
+    end
+end
+
+-- the manual's first line on the screen to t: for a few lines the rows
+-- move (shift_rows) and only the new ones are drawn
+function hv_set_top(word t)
+    if t == hv_top then return end
+    bool up = t > hv_top
+    word d = 0
+    if up then d = t - hv_top else d = hv_top - t end
+    hv_top = t
+    if d >= TEXT_ROWS - 2 or menu_open or help_open or out_open or br_open or ask_act ~= 0 then
+        draw_hv()
+        return
+    end
+    shift_rows(byte(d), up)
+    byte i = 0
+    while i < byte(d) do
+        if up then hv_row(TEXT_TOP + TEXT_ROWS - 1 - i) else hv_row(TEXT_TOP + i) end
+        i += 1
+    end
+end
+
+-- the cursor line to l (scrolls when needed)
+function hv_go(word l)
+    if l >= hl_n then
+        if hl_n == 0 then return end
+        l = hl_n - 1
+    end
+    word old = hv_cur
+    hv_cur = l
+    if l < hv_top then
+        hv_set_top(l)
+    elseif l >= hv_top + TEXT_ROWS then
+        hv_set_top(l - TEXT_ROWS + 1)
+    end
+    if old >= hv_top and old < hv_top + TEXT_ROWS then hv_row(byte(old - hv_top) + TEXT_TOP) end
+    hv_row(byte(l - hv_top) + TEXT_TOP)
+end
+
+-- does line l start with the text t?
+function hv_starts(word l, string t) -> bool
+    if hl_len[l] < len(t) then return false end
+    byte i = 0
+    while i < len(t) do
+        if hl_byte(l, i) ~= asc(t, i) then return false end
+        i += 1
+    end
+    return true
+end
+
+-- the next (dir 1) or previous chapter: a line starting with "## "
+function hv_chapter(bool next)
+    word l = hv_cur
+    while true do
+        if next then
+            if l + 1 >= hl_n then return end
+            l += 1
+        else
+            if l == 0 then return end
+            l -= 1
+        end
+        if hl_kind[l] == 1 then
+            hv_top = l
+            hv_go(l)
+            draw_hv()
+            return
+        end
+    end
+end
+
+-- t in line l (letters compared without case)?
+function hv_has(word l, string t) -> bool
+    byte n = len(t)
+    byte ln = hl_len[l]
+    if n == 0 or ln < n then return false end
+    byte i = 0
+    while i + n <= ln do
+        byte j = 0
+        while j < n do
+            byte a = hl_byte(l, i + j)
+            byte b = asc(t, j)
+            if a >= 'A' and a <= 'Z' then a += 32 end
+            if b >= 'A' and b <= 'Z' then b += 32 end
+            if a ~= b then break end
+            j += 1
+        end
+        if j == n then return true end
+        i += 1
+    end
+    return false
+end
+
+-- the next line with t after line from (around the end); hl_n if none
+function hv_search(string t, word from) -> word
+    word l = from
+    word tries = 0
+    while tries < hl_n do
+        l += 1
+        if l >= hl_n then l = 0 end
+        if hv_has(l, t) then return l end
+        tries += 1
+    end
+    return hl_n
+end
+
+function hv_find_next()
+    if hv_find == "" then return end
+    word l = hv_search(hv_find, hv_cur)
+    if l == hl_n then
+        set_msg("not found: " .. hv_find, C_ERR)
+        redraw_line = true
+        return
+    end
+    hv_top = l
+    if hv_top > 3 then hv_top -= 3 else hv_top = 0 end
+    hv_cur = l
+    draw_hv()
+end
+
+-- ENTER: a line of the contents ("12. ...") opens its chapter
+function hv_enter()
+    word lc = hv_cur
+    byte n = hl_len[lc]
+    byte i = 0
+    while i < n and hl_byte(lc, i) >= '0' and hl_byte(lc, i) <= '9' do i += 1 end
+    if i == 0 or i >= n or hl_byte(lc, i) ~= '.' then return end
+    string head = ""
+    byte k = 0
+    while k <= i do
+        head = head .. chr(hl_byte(lc, k))
+        k += 1
+    end
+    word l = 0
+    while l < hl_n do
+        if hl_kind[l] == 1 and hv_starts(l, head) then
+            hv_top = l
+            hv_cur = l
+            draw_hv()
+            return
+        end
+        l += 1
+    end
+end
+
+function hv_key(word k)
+    if message ~= "" then
+        set_msg("", C_STATUS)
+        redraw_line = true
+    end
+    if k == K_BREAK or k == K_MENU then
+        hv_close()
+    elseif k == K_UP then
+        if hv_cur > 0 then hv_go(hv_cur - 1) end
+    elseif k == K_DOWN then
+        hv_go(hv_cur + 1)
+    elseif k == K_PGUP then
+        if hv_cur > TEXT_ROWS then hv_go(hv_cur - TEXT_ROWS) else hv_go(0) end
+    elseif k == K_PGDN then
+        hv_go(hv_cur + TEXT_ROWS)
+    elseif k == K_LEFT then
+        hv_chapter(false)
+    elseif k == K_RIGHT then
+        hv_chapter(true)
+    elseif k == K_EXT + K_UP then
+        hv_top = 0
+        hv_go(0)
+        draw_hv()
+    elseif k == K_EXT + K_DOWN then
+        hv_go(hl_n - 1)
+    elseif k == K_ENTER then
+        hv_enter()
+    elseif k == 'f' or k == 'F' or k == K_EXT + 'f' then
+        prompt(5, "Find in the manual:", hv_find)
+    elseif k == 'n' or k == 'N' then
+        hv_find_next()
+    end
+end
+
+-- EXT H: the word under the cursor in the manual (`word` first)
+function context_help()
+    load_cur(cy)
+    byte a = cx
+    while a > 0 and (is_alpha(cur[a - 1]) or is_digit(cur[a - 1])) do a -= 1 end
+    byte b = cx
+    while b < cur_len and (is_alpha(cur[b]) or is_digit(cur[b])) do b += 1 end
+    if not hv_load("lib/help.txt") then return end
+    if a == b then
+        hv_show("lib/help.txt", 0)
+        return
+    end
+    string w = ""
+    byte i = a
+    while i < b do
+        w = w .. chr(cur[i])
+        i += 1
+    end
+    -- after the contents: code starting with `word(`, then the code `word`,
+    -- then code starting with it, then the word (1 and 2 mark code)
+    word start = 0
+    while start < hl_n and not (hl_kind[start] == 1 and hv_starts(start, "1.")) do start += 1 end
+    if start == hl_n then start = 0 end
+    word l = hv_search(chr(1) .. w .. "(", start)
+    if l == hl_n then l = hv_search(chr(1) .. w .. chr(2), start) end
+    if l == hl_n then l = hv_search(chr(1) .. w, start) end
+    if l == hl_n then l = hv_search(w, start) end
+    if l == hl_n then
+        set_msg("not in the manual: " .. w, C_ERR)
+        redraw_line = true
+        return
+    end
+    hv_find = w
+    hv_show("lib/help.txt", l)
+end
+
+-- ---------------------------------------------------------------- splash
+
+-- 5x7 letters of the logo (bit 4 = the left column)
+string logo_chars = "LZ80NIDE"
+byte logo_font[56] = {
+    0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F,
+    0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F,
+    0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E,
+    0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E,
+    0x11, 0x19, 0x19, 0x15, 0x13, 0x13, 0x11,
+    0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E,
+    0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E,
+    0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F
+}
+
+-- the logo's 4 screen rows (r = 0..3: letter rows 2r and 2r+1) of t into
+-- rowc / rowa from column c; a letter pixel is a half cell (square)
+function logo_row(string t, byte c, byte r)
+    byte i = 0
+    while i < len(t) do
+        byte k = 0
+        while k < 8 and asc(logo_chars, k) ~= asc(t, i) do k += 1 end
+        if k < 8 then
+            byte up = logo_font[k * 7 + r * 2]
+            byte dn = 0
+            if r < 3 then dn = logo_font[k * 7 + r * 2 + 1] end
+            byte x = 0
+            while x < 5 do
+                byte m = 0x10 >> x
+                byte g = 0
+                if up & m ~= 0 and dn & m ~= 0 then
+                    g = 130
+                elseif up & m ~= 0 then
+                    g = 128
+                elseif dn & m ~= 0 then
+                    g = 129
+                end
+                if g ~= 0 then
+                    rowc[c + x] = g
+                    rowa[c + x] = (C_LOGO + r) * 2
+                end
+                x += 1
+            end
+        end
+        c += 6
+        i += 1
+    end
+end
+
+-- text centred in rowc / rowa
+function row_centre(string t, byte colour)
+    row_text(40 - len(t) / 2, t, colour)
+end
+
+-- the version of the compiler (lib/version.txt)
+function version_text() -> string
+    if not file_exists("lib/version.txt") then return "" end
+    sh = file_open("lib/version.txt", FILE_READ)
+    if sh == FILE_ERROR then return "" end
+    read_ln()
+    file_close(sh)
+    return sline
+end
+
+-- the splash screen (Help -> About too) until a key, a click or (start)
+-- about 4 seconds
+function splash(bool start)
+    string v = version_text()
+    if v ~= "" then v = "v" .. v .. " - " end
+    redraw_all = true
+    redraw()
+    -- a box of rows 7..24, columns 18..61, over the editor
+    byte r = 7
+    while r <= 24 do
+        build_text_row(r)
+        byte k = 18
+        while k <= 61 do
+            rowc[k] = ' '
+            rowa[k] = C_SPLASH * 2
+            k += 1
+        end
+        if r >= 8 and r <= 11 then logo_row("LZ80N", 25, byte(r - 8)) end
+        if r >= 13 and r <= 16 then
+            logo_row("IDE", 31, byte(r - 13))
+            -- the rainbow stripes next to it
+            byte s_ = 0
+            while s_ < 4 do
+                byte x = 53 + s_ * 2 - byte(r - 13)
+                rowc[x] = 130
+                rowa[x] = (C_LOGO + s_) * 2
+                rowc[x + 1] = 130
+                rowa[x + 1] = (C_LOGO + s_) * 2
+                s_ += 1
+            end
+        end
+        if r == 18 then
+            row_centre("The LZ80N compiler and editor on the " .. MACHINE, C_SPLASH)
+        end
+        if r == 20 then row_centre(v .. "github.com/zstarczali/LZ80N", C_SPLDIM) end
+        if r == 21 then row_centre("Zsolt Tarczali", C_SPLDIM) end
+        if r == 23 then row_centre("Press a key or click", C_SPLDIM) end
+        put_row(r)
+        r += 1
+    end
+    byte mb = mouse_raw(false)
+    word t = 0
+    while true do
+        if not scripted then vsync() end
+        mouse_move()
+        word k = get_key()
+        if k ~= 0 then break end
+        if mouse_raw(false) & 3 ~= mb & 3 then break end
+        t += 1
+        if start and t >= 200 then break end
+    end
+    held = 255
+    mb_last = mouse_raw(false)
+    redraw_all = true
+end
+
+
+-- ---------------------------------------------------------------- main
+
+bool quit_now = false
+
+function load_script()
+    if not file_exists("ide.key") then return end
+    byte h = file_open("ide.key", FILE_READ)
+    if h == FILE_ERROR then return end
+    word c = file_getc(h)
+    while c ~= FILE_EOF and script_len < SCRIPT_N do
+        script[script_len] = byte(c)
+        script_len += 1
+        c = file_getc(h)
+    end
+    file_close(h)
+    scripted = true
+    -- (tests: with ide.once the script runs once; the IDE the compiler
+    -- comes back to reads the keyboard)
+    if file_exists("ide.once") then
+        file_delete("ide.key")
+        file_delete("ide.once")
+    end
+end
+
+screen_init()
+kw_init()
+mouse_init()
+text_reset()
+b_used[0] = true
+new_text()
+rec_load()
+bool from_compile = file_exists("ide.on")
+load_session()
+if file_exists("ide.on") then file_delete("ide.on") end
+if file_exists("ide.scr") then file_delete("ide.scr") end
+load_pointer()
+load_script()
+kb_on()
+if not scripted and not from_compile then splash(true) end
+redraw()
+while not quit_now do
+    if not scripted then vsync() end
+    frame_n += 1
+    mouse_poll()
+    word k = get_key()
+    if k == 0xFFFF then break end           -- the end of ide.key
+    if k ~= 0 then
+        -- one key: one undo step
+        u_prev = u_kind
+        u_kind = 0
+        u_newstep = true
+        handle_key(k)
+        u_step_end()
+    end
+    blink_t += 1
+    bool over = menu_open or help_open or out_open or br_open or hv_open or ask_act ~= 0
+    if blink_t >= 25 and not scripted and not over then
+        blink_t = 0
+        blink = not blink
+        redraw_line = true
+    end
+    if not over then mt_update() end
+    redraw()
+end
+if scripted and not quit_now then
+    store_cur()
+    save_session(false)
+end

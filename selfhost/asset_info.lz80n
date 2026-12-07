@@ -1,0 +1,88 @@
+-- selfhost/asset_info.lz80n - what an asset file holds, from its header
+-- (included by codegen.lz80n and assets.lz80n): the size of a PNG. The
+-- rules are those of compiler/src/assets.rs.
+
+byte ai_fh = 255            -- the open file
+bool ai_bad = false
+string ai_err = ""
+
+function ai_fail(string m)
+    if not ai_bad then
+        ai_bad = true
+        ai_err = m
+    end
+end
+
+function ai_rd() -> byte
+    word c = file_getc(ai_fh)
+    if c == FILE_EOF then
+        ai_fail("unexpected end of the file")
+        return 0
+    end
+    return byte(c)
+end
+
+function ai_rd16be() -> word
+    word hi = ai_rd()
+    return hi << 8 | ai_rd()
+end
+
+function ai_rd32be() -> long
+    long hi = ai_rd16be()
+    return hi << 16 | ai_rd16be()
+end
+
+function ai_open(string name) -> bool
+    ai_bad = false
+    ai_err = ""
+    ai_fh = file_open(name, FILE_READ)
+    if ai_fh == FILE_ERROR then
+        ai_fail("cannot read the file")
+        return false
+    end
+    return true
+end
+
+function ai_close()
+    if ai_fh ~= FILE_ERROR then file_close(ai_fh) end
+    ai_fh = FILE_ERROR
+end
+
+-- ---- PNG: the IHDR chunk
+
+word ai_wid = 0
+word ai_hgt = 0
+byte ai_depth = 0
+byte ai_ctype = 0
+byte ai_lace = 0
+byte png_sig[8] = {137, 80, 78, 71, 13, 10, 26, 10}
+
+function png_header() -> bool
+    for i = 0, 7 do
+        if ai_rd() ~= png_sig[i] then
+            ai_fail("not a PNG file")
+            return false
+        end
+    end
+    long ln = ai_rd32be()
+    if ai_rd() ~= 'I' or ai_rd() ~= 'H' or ai_rd() ~= 'D' or ai_rd() ~= 'R' or ln < 13 then
+        ai_fail("not a PNG file (no IHDR)")
+        return false
+    end
+    long w = ai_rd32be()
+    long h = ai_rd32be()
+    ai_depth = ai_rd()
+    ai_ctype = ai_rd()
+    ai_rd()
+    ai_rd()
+    ai_lace = ai_rd()
+    ai_rd32be()
+    if ai_bad then return false end
+    if w > 65535 or h > 65535 then
+        ai_fail("the image is too large")
+        return false
+    end
+    ai_wid = word(w)
+    ai_hgt = word(h)
+    return true
+end

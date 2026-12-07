@@ -1,0 +1,41 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        working-directory: compiler
+        run: cargo build --release
+
+      - name: Test
+        working-directory: compiler
+        run: cargo test --release
+
+      - name: Compile the examples
+        run: |
+          for f in examples/*.lz80n benchmarks/benchmark.lz80n; do
+            ./compiler/target/release/lz80nc "$f"
+          done
+
+      # the compiler and the IDE that run on the Agon, with the examples:
+      # Actions -> this run -> Artifacts -> lz80n-agon (copy lz80n/ to the SD card)
+      - name: Package for the Agon
+        run: |
+          ./compiler/target/release/lz80nc --export-selfhost agon/lz80n
+          mkdir -p agon/lz80n/examples
+          cp examples/*.lz80n agon/lz80n/examples/
+          cp -r examples/assets examples/lib agon/lz80n/examples/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lz80n-agon
+          path: agon/

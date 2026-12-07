@@ -1,0 +1,61 @@
+-- tiles.lz80n -- a map built from the tiles of one picture
+--
+--  * asset tiles = image("assets/tiles.png"): sixteen 16x16 tiles in one
+--    PNG, eight in a row (any size works: 8x8 tiles the same way)
+--  * draw_image_part(img, x, y, sx, sy, w, h) draws the w x h rectangle of
+--    the picture at (sx, sy) to (x, y): here one tile
+--  * the river flows: its tiles go through three pictures
+
+asset tiles = image("assets/tiles.png")
+
+const TILE = 16
+const PER_ROW = image_width(tiles) / TILE
+const COLS = 16
+const ROWS = 12
+
+-- the tiles in the picture (left to right, top to bottom):
+--   0 grass  1 flowers  2 water  3 water  4 sand  5 path  6 tree  7 rock
+--   8 wall   9 roof    10 door  11 window 12 bridge 13 bush 14 chest 15 water
+const WATER = 2
+
+-- the three pictures of the water
+byte flow[] = {2, 3, 15}
+
+byte map[ROWS][COLS] = {
+    {6, 6, 0, 0, 1, 0, 0, 0, 0, 0, 4, 2, 2, 4, 6, 6},
+    {6, 0, 0, 9, 9, 9, 0, 1, 0, 0, 4, 2, 2, 4, 0, 6},
+    {0, 0, 0, 9, 9, 9, 0, 0, 0, 13, 4, 2, 2, 4, 0, 0},
+    {0, 1, 0, 11, 10, 11, 0, 0, 0, 0, 4, 2, 2, 4, 1, 0},
+    {0, 0, 0, 0, 5, 0, 0, 0, 7, 0, 4, 2, 2, 4, 0, 0},
+    {13, 0, 0, 0, 5, 0, 0, 0, 0, 0, 4, 2, 2, 4, 0, 13},
+    {5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 12, 12, 5, 5, 5},
+    {0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 2, 2, 4, 0, 0},
+    {0, 6, 0, 0, 0, 7, 0, 0, 1, 0, 4, 2, 2, 4, 14, 4},
+    {6, 6, 0, 0, 0, 0, 0, 0, 0, 0, 4, 2, 2, 4, 4, 4},
+    {0, 6, 0, 1, 0, 0, 13, 0, 0, 0, 4, 2, 2, 2, 2, 2},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 4, 2, 2, 2, 2, 2}
+}
+
+-- tile n of the picture at column col, row row of the screen
+function put_tile(byte n, byte col, byte row)
+    word sx = word(n % PER_ROW) * TILE
+    word sy = word(n / PER_ROW) * TILE
+    draw_image_part(tiles, sword(col) * TILE, sword(row) * TILE, sx, sy, TILE, TILE)
+end
+
+cpu_speed(MHZ_28)
+layer2_visible(true)
+
+byte phase = 0
+while true do
+    for row = 0, ROWS - 1 do
+        for col = 0, COLS - 1 do
+            byte n = map[row][col]
+            if n == WATER then n = flow[phase] end
+            put_tile(n, col, row)
+        end
+    end
+    layer2_flip()
+    pause(10)
+    phase = (phase + 1) % 3
+end

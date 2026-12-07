@@ -1,0 +1,30 @@
+-- hello.lz80n -- first LZ80N program
+const LIMIT = 10
+
+function square(byte x) -> word
+    return x * x            -- byte * byte -> word with one eZ80 MLT
+end
+
+function fact(byte n) -> word
+    word r = 1
+    for i = 2, n do
+        r = r * i
+    end
+    return r
+end
+
+print("LZ80N for the Agon")
+print("")
+
+for i = 1, LIMIT do
+    print(i, square(i), fact(byte(i) & 7))
+end
+
+byte colour = 0
+while true do
+    ink(colour + 8)
+    at(14, 0)
+    write("Hello, Agon!")
+    colour = (colour + 1) & 7
+    pause(10)
+end

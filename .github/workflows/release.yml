@@ -1,0 +1,216 @@
+name: release
+
+# Builds LZ80N for Windows, macOS and Linux (x64 and ARM64), makes the PDF
+# manuals and packs everything (compiler, manuals, examples, README.txt)
+# into one archive per platform. The compiler that runs on the Agon itself
+# (lz80nc --export-selfhost: lexer.bin ... asm.bin, ide.bin) goes into every
+# archive (agon/) and into lz80n-<version>-agon-sdcard.zip.
+#
+# * push a tag `v1.2.3` (it must match compiler/Cargo.toml) -> GitHub release
+# * run it by hand (Actions -> release -> Run workflow) -> the archives are
+#   kept as workflow artifacts; tick "publish" to make a draft release too
+# * push to the branch `release-test` -> a trial build, artifacts only
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["release-test"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Also create a draft GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  docs:
+    name: PDF manuals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # no apt: pandoc from its release archive, WeasyPrint from PyPI
+      - name: Install pandoc and WeasyPrint
+        run: |
+          curl -fsSL https://github.com/jgm/pandoc/releases/download/3.5/pandoc-3.5-linux-amd64.tar.gz | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/pandoc-3.5/bin" >> "$GITHUB_PATH"
+          pip install --quiet weasyprint==63.1
+          fc-list | grep -i dejavu | head -2 || echo "no DejaVu fonts, using the default"
+
+      - name: Build the PDFs
+        run: |
+          mkdir -p pdf
+          for lang in en hu; do
+            pandoc "docs/manual-$lang.md" -f gfm -t html5 --standalone \
+              --metadata pagetitle="LZ80N manual ($lang)" \
+              --css pdf.css -o "docs/manual-$lang.html"
+            weasyprint "docs/manual-$lang.html" "pdf/manual-$lang.pdf"
+          done
+          ls -l pdf
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manuals
+          path: pdf/*.pdf
+
+  agon:
+    name: The compiler for the Agon (self-hosted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build lz80nc and export the self-hosted compiler
+        run: |
+          v=$(grep -m1 '^version' compiler/Cargo.toml | cut -d'"' -f2)
+          (cd compiler && cargo build --release --locked)
+          ./compiler/target/release/lz80nc --export-selfhost agon/lz80n
+          mkdir -p agon/lz80n/examples
+          cp examples/*.lz80n agon/lz80n/examples/
+          cp -r examples/assets examples/lib agon/lz80n/examples/
+          (cd agon && zip -qr "../lz80n-$v-agon-sdcard.zip" lz80n)
+          ls -l agon/lz80n "lz80n-$v-agon-sdcard.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agon
+          path: lz80n-*-agon-sdcard.zip
+
+  build:
+    name: ${{ matrix.name }}
+    needs: [docs, agon]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64,   os: windows-latest,   target: x86_64-pc-windows-msvc,    native: true }
+          - { name: windows-arm64, os: windows-latest,   target: aarch64-pc-windows-msvc,   native: false }
+          - { name: linux-x64,     os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu,  native: true }
+          - { name: linux-arm64,   os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, native: true }
+          - { name: macos-x64,     os: macos-latest,     target: x86_64-apple-darwin,       native: false, arch: x86_64 }
+          - { name: macos-arm64,   os: macos-latest,     target: aarch64-apple-darwin,      native: true,  arch: arm64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Version
+        id: ver
+        run: |
+          v=$(grep -m1 '^version' compiler/Cargo.toml | cut -d'"' -f2)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$v" ]]; then
+            echo "::error::tag ${GITHUB_REF#refs/tags/} does not match Cargo.toml version $v"
+            exit 1
+          fi
+
+      - name: Build lz80nc
+        working-directory: compiler
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: manuals
+          path: pdf
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: agon
+          path: agon
+
+      - name: Package
+        id: pkg
+        run: |
+          v=${{ steps.ver.outputs.version }}
+          pkg="lz80n-$v-${{ matrix.name }}"
+          exe=""; [[ "${{ runner.os }}" == Windows ]] && exe=".exe"
+          mkdir -p "$pkg/docs"
+          cp "compiler/target/${{ matrix.target }}/release/lz80nc$exe" "$pkg/"
+          cp pdf/manual-en.pdf pdf/manual-hu.pdf "$pkg/docs/"
+          cp docs/manual-en.md docs/manual-hu.md docs/spec.md "$pkg/docs/"
+          sed "s/@VERSION@/$v/g; s/@PLATFORM@/${{ matrix.name }}/g" dist/README.txt > "$pkg/README.txt"
+          cp LICENSE CHANGELOG.md "$pkg/"
+          mkdir -p "$pkg/examples"
+          cp examples/*.lz80n "$pkg/examples/"
+          cp -r examples/assets examples/lib "$pkg/examples/"
+          # the compiler for the Agon itself (copy agon/lz80n to the SD card)
+          mkdir -p "$pkg/agon"
+          unzip -q agon/lz80n-*-agon-sdcard.zip -d "$pkg/agon"
+          if [[ "${{ matrix.native }}" == true ]]; then
+            # smoke test: the packaged compiler builds an example
+            (cd "$pkg" && ./lz80nc$exe examples/hello.lz80n && test -f examples/hello.bin && rm examples/hello.asm examples/hello.bin)
+          fi
+          if [[ "${{ runner.os }}" == macOS ]]; then
+            # Finder icon of the binary (a plain executable has none of its own): written into
+            # its resource fork; the macOS tar keeps it, Archive Utility and tar restore it
+            osascript -l JavaScript -e '
+              ObjC.import("AppKit");
+              function run(argv) {
+                const image = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+                if (!image || image.isNil()) throw new Error("cannot read " + argv[0]);
+                if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, argv[1], 0))
+                  throw new Error("cannot set the icon of " + argv[1]);
+              }' "$PWD/assets/lz80n.icns" "$PWD/$pkg/lz80nc"
+            xattr -p com.apple.ResourceFork "$pkg/lz80nc" > /dev/null
+            echo "Finder icon set on $pkg/lz80nc"
+          fi
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            7z a -tzip "$pkg.zip" "$pkg" > /dev/null
+            echo "file=$pkg.zip" >> "$GITHUB_OUTPUT"
+          else
+            tar czf "$pkg.tar.gz" "$pkg"
+            echo "file=$pkg.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ steps.pkg.outputs.file }}
+
+  release:
+    name: GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Release notes and checksums
+        id: notes
+        run: |
+          v=$(grep -m1 '^version' compiler/Cargo.toml | cut -d'"' -f2)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # this version's section of CHANGELOG.md
+          awk -v v="$v" '$0 ~ "^## "v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          sed "s/@VERSION@/$v/g; s/@PLATFORM@/all platforms/g" dist/README.txt > artifacts/README.txt
+          (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          ls -l artifacts
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.notes.outputs.version }}
+          name: LZ80N for the Agon ${{ steps.notes.outputs.version }}
+          body_path: notes.md
+          draft: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          files: artifacts/*
