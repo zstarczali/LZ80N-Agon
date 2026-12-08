@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 — 2026-12-07
+
+* The macOS packages unpack again: the Finder icon of `lz80nc` is at most
+  256 pixels. The full icon made a tar header that the macOS `tar` and
+  Archive Utility refused, so they stopped before the compiler and the
+  examples. The release checks the archive with the macOS `tar` too.
+
 ## 1.0.0 — 2026-12-07
 
 The first version of LZ80N for the Agon Light and the Agon Console8 (MOS 3).

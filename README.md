@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
 
 <p align="center">
-  <img alt="version: 1.0.0" src="https://img.shields.io/badge/version-1.0.0-brightgreen">
+  <img alt="version: 1.0.1" src="https://img.shields.io/badge/version-1.0.1-brightgreen">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -32,7 +32,7 @@ VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
 that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
 64 KB.
 
-Status: **1.0.0** — a complete command-line compiler, and the same compiler
+Status: **1.0.1** — a complete command-line compiler, and the same compiler
 with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
 variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics

@@ -14,7 +14,7 @@ performance and hardware control of assembly, making game and application
 development on the Agon easier without hiding the machine: the eZ80, MOS
 and the VDP.
 
-**Status:** version 1.0.0 is implemented: see [`spec.md`](spec.md) for
+**Status:** version 1.0.1 is implemented: see [`spec.md`](spec.md) for
 the decisions as built and the [manual](manual-en.md) for the language.
 This document records the design goals and the direction.
 

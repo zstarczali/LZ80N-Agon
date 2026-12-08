@@ -158,7 +158,10 @@ jobs:
           fi
           if [[ "${{ runner.os }}" == macOS ]]; then
             # Finder icon of the binary (a plain executable has none of its own): written into
-            # its resource fork; the macOS tar keeps it, Archive Utility and tar restore it
+            # its resource fork; the macOS tar keeps it, Archive Utility and tar restore it.
+            # At most 256 px: the full icns makes a resource fork of 1.4 MB, a tar header
+            # the macOS tar refuses ("Special header too large") and stops unpacking at
+            sips -s format png -Z 256 assets/lz80n.icns --out "$RUNNER_TEMP/icon256.png" > /dev/null
             osascript -l JavaScript -e '
               ObjC.import("AppKit");
               function run(argv) {
@@ -166,9 +169,14 @@ jobs:
                 if (!image || image.isNil()) throw new Error("cannot read " + argv[0]);
                 if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, argv[1], 0))
                   throw new Error("cannot set the icon of " + argv[1]);
-              }' "$PWD/assets/lz80n.icns" "$PWD/$pkg/lz80nc"
+              }' "$RUNNER_TEMP/icon256.png" "$PWD/$pkg/lz80nc"
             xattr -p com.apple.ResourceFork "$pkg/lz80nc" > /dev/null
             echo "Finder icon set on $pkg/lz80nc"
+            # the archive must unpack with the macOS tar, the compiler included
+            tar czf "$RUNNER_TEMP/check.tar.gz" "$pkg"
+            mkdir -p "$RUNNER_TEMP/check"
+            tar xzf "$RUNNER_TEMP/check.tar.gz" -C "$RUNNER_TEMP/check"
+            test -x "$RUNNER_TEMP/check/$pkg/lz80nc" && test -f "$RUNNER_TEMP/check/$pkg/examples/hello.lz80n"
           fi
           if [[ "${{ runner.os }}" == Windows ]]; then
             7z a -tzip "$pkg.zip" "$pkg" > /dev/null
