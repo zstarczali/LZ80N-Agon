@@ -579,11 +579,47 @@ const TRANSPARENT = 0xE3
 const L2_256 = 0
 const L2_320 = 1
 const L2_640 = 2
+const L2_200 = 3
 
 layer2_mode(L2_256)
 
 -- the screen is always shown: nothing to do
 function layer2_visible(bool on)
+end
+
+-- move the picture dx pixels right (left when negative), dy pixels down
+-- (up): the VDP moves it (VDU 23,7,2,direction,pixels); the strip it
+-- uncovers gets the colour of the last layer2_clear (the VDP fills it with
+-- the text background, which is that colour meanwhile)
+function layer2_scroll(sbyte dx, sbyte dy)
+    if dx > 0 then l2_scroll(0, byte(dx)) end
+    if dx < 0 then l2_scroll(1, byte(-dx)) end
+    if dy > 0 then l2_scroll(2, byte(dy)) end
+    if dy < 0 then l2_scroll(3, byte(-dy)) end
+end
+
+function l2_scroll(byte dir, byte n)
+    asm
+        ld a,17
+        rst.lis $10
+        ld a,(rt_l2bg)
+        or $80
+        rst.lis $10
+        ld a,23
+        rst.lis $10
+        ld a,7
+        rst.lis $10
+        ld a,2
+        rst.lis $10
+        ld a,(p_l2_scroll_dir)
+        rst.lis $10
+        ld a,(p_l2_scroll_n)
+        rst.lis $10
+        ld a,17                 ; the text background black again
+        rst.lis $10
+        ld a,$80
+        rst.lis $10
+    end
 end
 
 function rgb(byte r, byte g, byte b) -> byte
@@ -1104,7 +1140,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
         "graphics",
         &[
             "layer2_visible", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
-            "L2_256", "L2_320", "L2_640",
+            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll",
             "fill_circle", "ellipse", "fill_ellipse", "triangle", "fill_triangle",
         ],
     ),

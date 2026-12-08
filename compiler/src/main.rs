@@ -166,24 +166,63 @@ fn module_tokens(files: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
     toks
 }
 
+/// The core of the Agon runtime assembled once (it is the same at $040000
+/// in every program): its bytes, and `lib/rt_core.asm` that takes them in
+/// with the addresses of its names.
+pub fn runtime_core() -> (Vec<u8>, String) {
+    use runtime_agon as rt;
+    // the program's names the link table uses: any value will do here
+    let dummies = ["__main", "__stack_top", "rt_irq_restore", "rt_spr_hook", "rt_snd_hook"];
+    let mut src = format!("    DEVICE AGON\n    ORG $040000\n{}{}", rt::core(), rt::LINK);
+    for d in dummies {
+        src.push_str(&format!("{d}:\n"));
+    }
+    src.push_str("RT_L2_DBL equ 0\nrt_tsh_chars equ 0\n");
+    let out = asm::assemble(&src, Path::new(".")).unwrap_or_else(|e| panic!("the runtime core: {}", e[0]));
+    let link = out.symbols["rt_link"];
+    let bin = out.bin.expect("no MOS executable")[..(link - 0x040000) as usize].to_vec();
+    let mut names: Vec<(&String, &i64)> = out
+        .symbols
+        .iter()
+        .filter(|(n, _)| {
+            !n.contains('.')
+                && !n.starts_with("rt_lk_")
+                && *n != "rt_link"
+                && *n != "RT_L2_DBL"
+                && *n != "rt_tsh_chars"
+                && !dummies.contains(&n.as_str())
+        })
+        .collect();
+    names.sort();
+    let mut text = String::from("; the runtime's core, assembled by lz80nc (runtime_agon.rs core())\n    INCBIN \"lib/rt_core.bin\"\n");
+    for (n, v) in names {
+        text.push_str(&format!("{n} equ {v}\n"));
+    }
+    text.push_str(&format!("    ASSERT $ == {link}, \"lib/rt_core.bin does not match lib/rt_core.asm\"\n"));
+    (bin, text)
+}
+
 /// The SD card files of the self-hosted compiler on the Agon: the runtime
 /// texts (runtime_agon.rs, assembled with every program), the Agon versions
 /// of the modules.
 pub fn selfhost_support_files_agon() -> Vec<(String, Vec<u8>)> {
     use runtime_agon as rt;
     let text = |s: &str| s.as_bytes().to_vec();
+    let (core_bin, core_asm) = runtime_core();
     let mut files: Vec<(String, Vec<u8>)> = vec![
-        ("lib/rt_start.asm".into(), text(rt::STARTUP)),
-        ("lib/rt_lib.asm".into(), rt::runtime().into_bytes()),
+        ("lib/rt_core.bin".into(), core_bin),
+        ("lib/rt_core.asm".into(), core_asm.into_bytes()),
+        ("lib/rt_link.asm".into(), text(rt::LINK)),
         ("lib/rt_spr.asm".into(), text(rt::SPR)),
         ("lib/rt_img.asm".into(), text(rt::IMG)),
         ("lib/rt_snd.asm".into(), text(rt::SND)),
+        ("lib/rt_smp.asm".into(), text(rt::SMP)),
+        ("lib/rt_smpd.asm".into(), text(rt::SMP_DATA)),
         ("lib/rt_irq.asm".into(), text(rt::IRQ)),
         ("lib/rt_rec.asm".into(), text(rt::RECURSION)),
         ("lib/rt_long.asm".into(), runtime::long().into_bytes()),
         ("lib/rt_notes.asm".into(), codegen::notes_asm().into_bytes()),
         ("lib/rt_trig.asm".into(), codegen::trig_asm().into_bytes()),
-        ("lib/rt_data.asm".into(), text(rt::DATA)),
         ("lib/rt_tsh.asm".into(), text(rt::TSH_DATA)),
         ("lib/rt_tshn.asm".into(), text(rt::TSH_NONE)),
         ("lib/rt_sprd.asm".into(), text(rt::SPR_DATA)),

@@ -1,0 +1,68 @@
+-- scroll.lz80n -- a landscape that scrolls by itself, with digital sounds
+--
+--  * layer2_mode(L2_200): 320x200 pixels, 64 colours, 25 text rows
+--  * layer2_scroll(dx, dy): the VDP moves the picture, so each frame only
+--    the new strip on the right is drawn
+--  * asset x = "file.wav", sample_play / sample_loop / sample_stop /
+--    sample_playing: digital samples
+--  * a `long` distance
+--
+-- Keys: SPACE = an explosion, M = the engine on / off, Q = quit
+
+asset boom = "assets/boom.wav"
+asset hum = "assets/hum.wav"
+
+const SKY = 0x02            -- rgb(0, 0, 2)
+const GROUND = 0x48         -- rgb(2, 2, 0)
+const GRASS = 0x1C          -- rgb(0, 7, 0)
+const STEP = 2              -- pixels a frame
+
+sword h = 150               -- the height of the ground at the right edge
+
+-- the ground goes up and down a little at a time
+function next_height()
+    h += sword(random(5)) - 2
+    h = clamp(h, 90, 185)
+end
+
+-- one column of the landscape
+function column(word x)
+    next_height()
+    vline(x, byte(h), word(200 - h), GROUND)
+    plot(x, byte(h), GRASS)
+end
+
+layer2_mode(L2_200)
+layer2_clear(SKY)           -- (also the colour the scroll leaves behind)
+for x = 0, 319 do column(x) end
+ink(WHITE)
+
+bool engine = true
+bool was_space = false
+bool was_m = false
+long travelled = 0
+sample_loop(hum)
+
+while not key(KEY_Q) do
+    vsync()
+    layer2_scroll(-STEP, 0)
+    for x = 320 - STEP, 319 do column(x) end
+    travelled += STEP
+    at(0, 0)
+    write("distance ", travelled, "   ")
+    at(24, 0)
+    write("SPACE boom  M engine  Q quit ")
+
+    bool space = key(KEY_SPACE)
+    if space and not was_space then sample_play(boom) end
+    was_space = space
+    bool m = key(KEY_M)
+    if m and not was_m then
+        engine = not engine
+        if engine then sample_loop(hum) else sample_stop() end
+    end
+    was_m = m
+    -- the explosion over: the engine again
+    if engine and not sample_playing() then sample_loop(hum) end
+end
+sample_stop()

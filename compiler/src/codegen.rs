@@ -72,8 +72,8 @@ enum Sym {
     SConst(String),
     /// Embedded data; `patterns` is set for sprite pattern assets.
     Asset { label: String, patterns: Option<u32>, image: Option<(u32, u32)> },
-    /// `far` array: elements of `ty` from 8K block `page` on.
-    Far { ty: Ty, len: u32, sub: [u32; 3], page: u32 },
+    /// `far` array of `lay` (a number or a struct); `page` indexes `agon_far_arrays`.
+    Far { lay: Lay, len: u32, sub: [u32; 3], page: u32 },
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +193,8 @@ struct Gen {
     agon_bss: Vec<(String, usize, bool)>,
     /// Agon: the label of every `far` array (Sym::Far's `page` is the index)
     agon_far_arrays: Vec<String>,
+    /// The labels of the sample assets (`.wav`).
+    samples: Vec<String>,
     /// Contents of the 8K blocks after the code (pictures, far arrays): (block, bytes, note).
     far_pages: Vec<(u32, Vec<u8>, String)>,
     /// pages of `far noinit` arrays: not cleared at startup
@@ -211,11 +213,8 @@ struct Gen {
     uses_long: bool,
 }
 
-/// Built-in functions the Agon does not have (yet): samples and music.
-const AGON_MISSING: &[&str] = &[
-    "sample_play", "sample_loop", "sample_playing", "sample_stop",
-    "music_play", "music_once", "music_playing", "music_stop",
-];
+/// Built-in functions the Agon does not have: tracker music.
+const AGON_MISSING: &[&str] = &["music_play", "music_once", "music_playing", "music_stop"];
 
 const INTRINSICS: &[&str] = &[
     "print", "write", "vsync", "border", "sprite_load", "memory", "nextreg", "port",
@@ -582,6 +581,7 @@ impl Gen {
         for e in items {
             let v = match t {
                 Ty::Fixed => self.fixed_const(e).filter(|v| (-32768..=32767).contains(v)),
+                Ty::Fixed16 => self.fixed16_const(e).filter(|v| (-0x8000_0000..=0x7FFF_FFFF).contains(v)),
                 Ty::Bool => match &e.kind {
                     ExprKind::Bool(b) => Some(*b as i64),
                     _ => None,
@@ -852,8 +852,26 @@ impl Gen {
             self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: size });
             return Ok(());
         }
-        if ext("pt3") || ext("wav") {
-            return Err(Diag::new(pos, ".pt3 music and .wav samples are not available on the Agon yet"));
+        if ext("wav") {
+            // a sample: 8-bit unsigned PCM above the data segment and a
+            // descriptor in it (loaded flag, buffer id, rate, 24-bit
+            // address, length, length in frames of 1/50 s)
+            let smp = crate::assets::load_wav(&full).map_err(|e| Diag::new(pos, e))?;
+            let buf = 0x6000 + self.samples.len();
+            let frames = (smp.bytes.len() as u64 * 50).div_ceil(smp.rate as u64).min(32767);
+            let _ = writeln!(
+                self.data,
+                "{label}: db 0\n    dw {buf},{}\n    dl {label}_pcm\n    dl {}\n    dw {frames}",
+                smp.rate,
+                smp.bytes.len()
+            );
+            self.agon_far.push((format!("{label}_pcm"), smp.bytes));
+            self.samples.push(label.clone());
+            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: None });
+            return Ok(());
+        }
+        if ext("pt3") {
+            return Err(Diag::new(pos, ".pt3 music is not available on the Agon"));
         }
         let mut a = crate::assets::load(&full).map_err(|e| Diag::new(pos, e))?;
         if a.patterns.is_some() {
@@ -870,121 +888,159 @@ impl Gen {
     fn declare_far(&mut self, s: &Stmt, noinit: bool) -> R<()> {
         let StmtKind::VarDecl { ty: Some(tr), name, array, init, .. } = &s.kind else { unreachable!() };
         self.check_new_name(name, s.pos)?;
-        let ty = match self.resolve_type(tr, s.pos)? {
-            Lay::Prim(t) => t,
-            _ => return Err(Diag::new(s.pos, "`far` arrays hold numbers or `bool` (not strings or structs yet)")),
-        };
-        let (len, sub) = self.decl_dims(array, init)?.unwrap();
-        if ty.is_wide() {
-            return Err(Diag::new(s.pos, format!("`far` arrays of `{}` are not supported yet", ty.name())));
+        let lay = self.resolve_type(tr, s.pos)?;
+        if self.has_str(lay) {
+            return Err(Diag::new(s.pos, "`far` arrays hold numbers, `bool` or structs of them (not strings)"));
         }
-        let total = Self::mk_obj(Lay::Prim(ty), Some((len, sub))).total().unwrap();
-        let bytes_len = total as usize * ty.size() as usize;
+        let (len, sub) = self.decl_dims(array, init)?.unwrap();
+        let total = Self::mk_obj(lay, Some((len, sub))).total().unwrap();
+        let esz = self.lay_size(lay) as usize;
+        let bytes_len = total as usize * esz;
         if bytes_len > 65536 {
             return Err(Diag::new(s.pos, format!("`far` arrays can be at most 64 KB ({bytes_len} bytes)")));
         }
         let mut bytes = vec![0u8; bytes_len];
-        if let Some(Expr { kind: ExprKind::List(items), .. }) = init {
-            let mut all = vec![len];
-            all.extend(sub.iter().filter(|&&d| d > 0));
-            let flat = self.flat_init(items, &all, Lay::Prim(ty))?;
-            let vals = self.prim_values(ty, total, &flat, s.pos)?;
-            for (k, v) in vals.iter().enumerate() {
-                if ty.size() == 1 {
-                    bytes[k] = *v as u8;
-                } else {
-                    bytes[2 * k] = *v as u8;
-                    bytes[2 * k + 1] = (*v >> 8) as u8;
+        let items: &[Expr] = match init {
+            Some(Expr { kind: ExprKind::List(items), .. }) => items,
+            Some(_) => return Err(Diag::new(s.pos, "a `far` array is initialised with a list: `= {1, 2, 3}`")),
+            None => &[],
+        };
+        let mut all = vec![len];
+        all.extend(sub.iter().filter(|&&d| d > 0));
+        let flat = self.flat_init(items, &all, lay)?;
+        match lay {
+            Lay::Prim(ty) => {
+                let vals = self.prim_values(ty, total, &flat, s.pos)?;
+                let n = ty.size() as usize;
+                for (k, v) in vals.iter().enumerate() {
+                    for b in 0..n {
+                        bytes[n * k + b] = (*v >> (8 * b)) as u8;
+                    }
                 }
             }
-        } else if init.is_some() {
-            return Err(Diag::new(s.pos, "a `far` array is initialised with a list: `= {1, 2, 3}`"));
+            Lay::Struct(id) => {
+                if flat.len() as u32 > total {
+                    return Err(Diag::new(s.pos, format!("{} values for an array of {total}", flat.len())));
+                }
+                // field defaults too, so an array of structs with defaults has data
+                for k in 0..total as usize {
+                    let one = match flat.get(k) {
+                        None => self.struct_bytes(id, &[], s.pos)?,
+                        Some(Expr { kind: ExprKind::List(v), pos }) => self.struct_bytes(id, v, *pos)?,
+                        Some(e) => return Err(Diag::new(e.pos, "write each struct as a `{...}` list")),
+                    };
+                    bytes[k * esz..(k + 1) * esz].copy_from_slice(&one);
+                }
+            }
+            _ => unreachable!(),
         }
-        // 24-bit memory: an initialised array is in the program, the
-        // others follow it (cleared at the start unless `noinit`)
+        // 24-bit memory: an array with data is in the program, the others
+        // follow it (cleared at the start unless `noinit`)
         let label = format!("far_{name}");
         let index = self.agon_far_arrays.len() as u32;
-        if init.is_some() {
+        if init.is_some() || (!noinit && bytes.iter().any(|&b| b != 0)) {
             self.agon_far.push((label.clone(), bytes));
         } else {
             self.agon_bss.push((label.clone(), bytes_len, noinit));
         }
         self.agon_far_arrays.push(label);
-        self.globals.insert(name.clone(), Sym::Far { ty, len, sub, page: index });
+        self.globals.insert(name.clone(), Sym::Far { lay, len, sub, page: index });
         Ok(())
     }
 
-    /// The `far` array an element expression belongs to: (element type, first page, dims).
-    fn far_root(&self, e: &Expr) -> Option<(Ty, u32, Vec<u32>)> {
+    /// Does a layout hold a string (directly or in a field)?
+    fn has_str(&self, lay: Lay) -> bool {
+        match lay {
+            Lay::Str => true,
+            Lay::Struct(id) => self.structs[id].fields.iter().any(|f| self.has_str(f.obj.lay)),
+            _ => false,
+        }
+    }
+
+    /// The `far` array an element, field or part expression belongs to (its `page`).
+    fn far_root(&self, e: &Expr) -> Option<u32> {
         let mut b = e;
-        while let ExprKind::Index(inner, _) = &b.kind {
-            b = inner;
+        loop {
+            match &b.kind {
+                ExprKind::Index(inner, _) | ExprKind::Field(inner, _) => b = inner,
+                _ => break,
+            }
         }
         let ExprKind::Name(n) = &b.kind else { return None };
         match self.lookup(n) {
-            Some(Sym::Far { ty, len, sub, page }) => {
-                let mut dims = vec![len];
-                dims.extend(sub.iter().filter(|&&d| d > 0));
-                Some((ty, page, dims))
-            }
+            Some(Sym::Far { page, .. }) => Some(page),
             _ => None,
         }
     }
 
-    /// HL = byte offset of a `far` element, then map it: HL = address in slot 1.
+    /// The offset of a `far` part from the array's start: a constant, plus
+    /// HL when `true` (16 bits: a `far` array is at most 64 KB).
+    fn far_offset(&mut self, e: &Expr) -> R<(bool, i64)> {
+        match &e.kind {
+            ExprKind::Name(_) => Ok((false, 0)),
+            ExprKind::Field(b, f) => {
+                let (d, c) = self.far_offset(b)?;
+                let (_, fd) = self.field(b, f, e.pos)?;
+                Ok((d, c + fd.offset as i64))
+            }
+            ExprKind::Index(b, i) => {
+                let o = self.obj_of(b)?;
+                let esz = (self.lay_size(o.lay) * o.inner()) as i64;
+                let (d, c) = self.far_offset(b)?;
+                if let Some(k) = self.const_eval(i) {
+                    Self::check_index(o.len, k, i.pos)?;
+                    return Ok((d, c + k * esz));
+                }
+                if d {
+                    self.e("push hl");
+                }
+                self.gen_expr(i, Ty::Word)?;
+                self.mul_const(esz);
+                if d {
+                    self.e("pop de");
+                    self.e("add hl,de");
+                }
+                Ok((true, c))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// HL = the 24-bit address of a `far` number (an element, or a field of one).
     fn far_element(&mut self, e: &Expr) -> R<Ty> {
-        let (ty, page, dims) = self.far_root(e).unwrap();
-        let mut idx = Vec::new();
-        let mut b = e;
-        while let ExprKind::Index(inner, i) = &b.kind {
-            idx.push(i.as_ref());
-            b = inner;
-        }
-        idx.reverse();
-        if idx.len() != dims.len() {
-            return Err(Diag::new(e.pos, "use every index of a `far` array: one element at a time"));
-        }
+        let page = self.far_root(e).unwrap();
+        let ty = match self.obj_of(e)? {
+            Obj { lay: Lay::Prim(t), len: None, .. } => t,
+            Obj { len: Some(_), .. } => {
+                return Err(Diag::new(e.pos, "use every index of a `far` array: one element at a time"))
+            }
+            _ => return Err(Diag::new(e.pos, "a `far` struct is used one field at a time: `a[i].x`")),
+        };
         let base = self.agon_far_arrays[page as usize].clone();
-        // constant indexes: the address itself
-        if idx.iter().all(|i| self.const_eval(i).is_some()) {
-            let mut off = 0i64;
-            for (k, i) in idx.iter().enumerate() {
-                let c = self.const_eval(i).unwrap();
-                Self::check_index(Some(dims[k]), c, i.pos)?;
-                off += c * (dims[k + 1..].iter().product::<u32>() * ty.size() as u32) as i64;
-            }
-            self.e(&format!("ld.lil hl,{base}+{off}"));
+        let (d, c) = self.far_offset(e)?;
+        if !d {
+            self.e(&format!("ld.lil hl,{base}+{c}"));
             return Ok(ty);
-        }
-        let mut first = true;
-        for (k, i) in idx.iter().enumerate() {
-            let stride: u32 = dims[k + 1..].iter().product::<u32>() * ty.size() as u32;
-            if !first {
-                self.e("push hl");
-            }
-            match self.const_eval(i) {
-                Some(c) => {
-                    Self::check_index(Some(dims[k]), c, i.pos)?;
-                    self.e(&format!("ld hl,{}", (c * stride as i64) & 0xFFFF));
-                }
-                None => {
-                    self.gen_expr(i, Ty::Word)?;
-                    self.mul_const(stride as i64);
-                }
-            }
-            if !first {
-                self.e("pop de");
-                self.e("add hl,de");
-            }
-            first = false;
         }
         // HL = the 24-bit address: base + the offset (zero-extended in DE)
         self.e("ld.lil de,0");
         self.e("ld e,l");
         self.e("ld d,h");
-        self.e(&format!("ld.lil hl,{base}"));
+        self.e(&format!("ld.lil hl,{base}+{c}"));
         self.e("add.lil hl,de");
         Ok(ty)
+    }
+
+    /// The sample asset named by an argument: its label.
+    fn sample_arg(&self, e: &Expr) -> R<String> {
+        if let ExprKind::Name(n) = &e.kind {
+            if let Some(Sym::Asset { label, .. }) = self.lookup(n) {
+                if self.samples.contains(&label) {
+                    return Ok(label);
+                }
+            }
+        }
+        Err(Diag::new(e.pos, "expected a sample asset: `asset name = \"file.wav\"`"))
     }
 
     /// The image asset named by an argument: (label, width, height).
@@ -1997,8 +2053,8 @@ impl Gen {
                 join(Some(literal_ty(a)), Some(literal_ty(b))).unwrap()
             }
         };
-        if ty.is_wide() {
-            return Err(Diag::new(pos, "a `for` loop counts in `byte` or `word` (use `while` for `long`)"));
+        if ty == Ty::Fixed16 {
+            return Err(Diag::new(pos, "a `for` loop counts in integers (use `while` for `fixed16`)"));
         }
         if !ty.literal_fits(step_v) {
             return Err(Diag::new(pos, "`for` step does not fit the loop variable type"));
@@ -2035,6 +2091,52 @@ impl Gen {
             None => self.branch_false(&cmp, &exit)?,
         }
         let mag = step_v.unsigned_abs() as i64;
+        if ty == Ty::Long {
+            self.label(&top);
+            self.loop_exits.push(exit.clone());
+            let r = self.block(body);
+            self.loop_exits.pop();
+            r?;
+            // the distance to the end (unsigned, never negative here):
+            // low word in BC, high word in HL; leave when it is below the step
+            let (a, b) = if step_v > 0 { (&end_lbl, &ivar) } else { (&ivar, &end_lbl) };
+            for i in [
+                format!("ld hl,({a})"),
+                format!("ld de,({b})"),
+                "or a".into(),
+                "sbc hl,de".into(),
+                "ld c,l".into(),
+                "ld b,h".into(),
+                format!("ld hl,({a}+2)"),
+                format!("ld de,({b}+2)"),
+                "sbc hl,de".into(),
+                "push hl".into(),
+                "ld h,b".into(),
+                "ld l,c".into(),
+                format!("ld de,{}", mag & 0xFFFF),
+                "or a".into(),
+                "sbc hl,de".into(),
+                "pop hl".into(),
+                format!("ld de,{}", mag >> 16),
+                "sbc hl,de".into(),
+                format!("jp c,{exit}"),
+                // i += step
+                format!("ld hl,({ivar})"),
+                format!("ld de,{}", mask(step_v, ty) & 0xFFFF),
+                "add hl,de".into(),
+                format!("ld ({ivar}),hl"),
+                format!("ld hl,({ivar}+2)"),
+                format!("ld de,{}", mask(step_v, ty) >> 16),
+                "adc hl,de".into(),
+                format!("ld ({ivar}+2),hl"),
+                format!("jp {top}"),
+            ] {
+                self.e(&i);
+            }
+            self.label(&exit);
+            self.scopes.pop();
+            return Ok(());
+        }
         let end_const = self.const_eval(end);
         let word = ty.size() == 2;
         if mag == 1 && end_const.is_none() {
@@ -2134,7 +2236,7 @@ impl Gen {
         match &e.kind {
             ExprKind::Name(n) => match self.lookup(n) {
                 Some(Sym::Var { obj, .. }) => Ok(obj),
-                Some(Sym::Far { ty, len, sub, .. }) => Ok(Obj { lay: Lay::Prim(ty), len: Some(len), sub }),
+                Some(Sym::Far { lay, len, sub, .. }) => Ok(Obj { lay, len: Some(len), sub }),
                 Some(Sym::Const(_) | Sym::FConst(_) | Sym::SConst(_)) => {
                     Err(Diag::new(e.pos, format!("`{n}` is a constant")))
                 }
@@ -2400,12 +2502,16 @@ impl Gen {
 
     /// Load a primitive storage expression into A/HL; returns its type.
     fn load_obj(&mut self, e: &Expr) -> R<Ty> {
-        let Obj { lay: Lay::Prim(ty), len: None, .. } = self.obj_of(e)? else {
-            return Err(Diag::new(e.pos, "not a simple value"));
-        };
         if self.far_root(e).is_some() {
-            self.far_element(e)?;
+            let ty = self.far_element(e)?;
             let l = ".lil";
+            if ty.size() == 4 {
+                // DE:HL = the 4 bytes
+                for i in ["ld.lil e,(hl)", "inc.lil hl", "ld.lil d,(hl)", "inc.lil hl", "ld.lil a,(hl)", "inc.lil hl", "ld.lil h,(hl)", "ld l,a", "ex de,hl"] {
+                    self.e(i);
+                }
+                return Ok(ty);
+            }
             self.e(&format!("ld{l} a,(hl)"));
             if ty.size() == 2 {
                 self.e(&format!("inc{l} hl"));
@@ -2414,6 +2520,9 @@ impl Gen {
             }
             return Ok(ty);
         }
+        let Obj { lay: Lay::Prim(ty), len: None, .. } = self.obj_of(e)? else {
+            return Err(Diag::new(e.pos, "not a simple value"));
+        };
         match self.place(e)? {
             Place::Static(a) => self.load(&a, ty),
             Place::Dyn if ty.size() == 1 => self.e("ld a,(hl)"),
@@ -2440,11 +2549,14 @@ impl Gen {
 
     fn assign(&mut self, target: &Expr, value: &Expr) -> R<()> {
         let obj = self.obj_of(target)?;
-        if obj.len.is_some() {
+        if obj.len.is_some() && self.far_root(target).is_none() {
             return Err(Diag::new(target.pos, "cannot assign to a whole array"));
         }
         if self.far_root(target).is_some() {
-            let Lay::Prim(ty) = obj.lay else { unreachable!() };
+            let Obj { lay: Lay::Prim(ty), len: None, .. } = obj else {
+                // the error message
+                return self.far_element(target).map(|_| ());
+            };
             self.gen_expr(value, ty)?;
             self.push(ty);
             self.far_element(target)?;
@@ -2453,10 +2565,16 @@ impl Gen {
                 self.e("pop af");
                 self.e(&format!("ld{l} (hl),a"));
             } else {
-                self.e("pop de");
-                self.e(&format!("ld{l} (hl),e"));
-                self.e(&format!("inc{l} hl"));
-                self.e(&format!("ld{l} (hl),d"));
+                // pushed as DE (high word, 4 bytes only) then HL
+                for w in 0..ty.size() / 2 {
+                    if w > 0 {
+                        self.e(&format!("inc{l} hl"));
+                    }
+                    self.e("pop de");
+                    self.e(&format!("ld{l} (hl),e"));
+                    self.e(&format!("inc{l} hl"));
+                    self.e(&format!("ld{l} (hl),d"));
+                }
             }
             return Ok(());
         }
@@ -5116,6 +5234,24 @@ impl Gen {
                 self.e("call rt_draw_part");
                 return Ok(None);
             }
+            "sample_play" | "sample_loop" => {
+                argc(1)?;
+                let label = self.sample_arg(&args[0])?;
+                self.e(&format!("ld hl,{label}"));
+                self.e(if name == "sample_loop" { "ld a,1" } else { "xor a" });
+                self.e("call rt_smp_play");
+                return Ok(None);
+            }
+            "sample_stop" => {
+                argc(0)?;
+                self.e("call rt_smp_stop");
+                return Ok(None);
+            }
+            "sample_playing" => {
+                argc(0)?;
+                self.e("call rt_smp_playing");
+                return Ok(Some(Ty::Bool));
+            }
             "image_width" | "image_height" => {
                 argc(1)?;
                 let (_, w, h) = self.image_arg(&args[0])?;
@@ -5424,8 +5560,9 @@ impl Gen {
         let flips = uses("call rt_l2_flip");
         let sprites = uses("rt_spr_") || uses("rt_sprite_upload");
         let _ = writeln!(out, "RT_L2_DBL equ {}\n", flips as u8);
-        out.push_str(rt::STARTUP);
-        out.push_str(&rt::runtime());
+        // the core (the same in every program), then its links
+        out.push_str(&rt::core());
+        out.push_str(rt::LINK);
         if sprites {
             out.push_str(rt::SPR);
         }
@@ -5438,6 +5575,10 @@ impl Gen {
         let sound = uses("call rt_ay_write");
         if sound {
             out.push_str(rt::SND);
+        }
+        let samples = uses("call rt_smp_");
+        if samples {
+            out.push_str(rt::SMP);
         }
         // the sound module's driver runs from vsync
         match self.funcs.get("sound_tick") {
@@ -5469,13 +5610,15 @@ impl Gen {
             out.push_str(&trig_asm());
         }
         out.push_str("\n; ---- data ----\n");
-        out.push_str(rt::DATA);
         out.push_str(if flips { rt::TSH_DATA } else { rt::TSH_NONE });
         if sprites {
             out.push_str(rt::SPR_DATA);
         }
         if sound {
             out.push_str(rt::SND_DATA);
+        }
+        if samples {
+            out.push_str(rt::SMP_DATA);
         }
         if pictures {
             out.push_str(rt::IMG_DATA);

@@ -128,10 +128,6 @@ Agon in stages, with an IDE.
 
 ## 9. Roadmap
 
-- A pre-assembled runtime for the compiler on the Agon (faster compiling
-  there).
-- More VDP features: more screen modes and colours, hardware-assisted
-  scrolling, samples.
 - An intermediate representation and register allocation.
 - Larger programs for the compiler on the Agon (it cannot compile itself
   there yet).

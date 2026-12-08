@@ -2,7 +2,9 @@
 //!
 //! Memory (see `asm::ez80`):
 //!   $040000         jp __init, then the MOS header at $040040
-//!   $04xxxx         runtime, data, then the stack (`__stack_bottom`..`__stack_top`):
+//!   $04xxxx         the core (`core()`: the same in every program; it reaches
+//!                   the program only through the `LINK` table after it),
+//!                   the optional parts, data, then the stack (`__stack_bottom`..`__stack_top`):
 //!                   the data segment, MB = $04, reached by 16-bit (`.SIS`) accesses
 //!   after the stack the main program and the functions, which may grow
 //!   beyond $050000 (ADL calls and jumps are 24-bit)
@@ -42,9 +44,7 @@ __init:
     ld (rt_mos_sp),sp       ; (24-bit store)
     ld a,$04                ; the data segment
     ld mb,a
-    ld sp,__stack_top
-    call rt_agon_init
-    jp __main
+    jp rt_lk_start
 "#;
 
 pub const AGON: &str = r#"
@@ -53,7 +53,7 @@ pub const AGON: &str = r#"
 ; end of the main program: back to MOS
 __main_end:
 rt_exit:
-    call rt_irq_restore
+    call rt_lk_irqr
     call rt_kbv_off
     ld a,23                 ; the text cursor back on
     rst.lis $10
@@ -99,7 +99,7 @@ rt_run:
     ld.lil de,RT_TR
     ld.lil bc,rt_tr_end - rt_tr_code
     ldir.lil
-    call rt_irq_restore
+    call rt_lk_irqr
     call rt_kbv_off
     ld a,23                 ; the text cursor back on
     rst.lis $10
@@ -239,7 +239,7 @@ rt_newline:
 rt_cls:
     ld a,12
     rst.lis $10
-    call rt_spr_hook        ; (VDU 12 turns the sprites off: on again)
+    call rt_lk_spr        ; (VDU 12 turns the sprites off: on again)
     xor a
     ld (rt_row),a
     ld (rt_col),a
@@ -263,11 +263,16 @@ rt_set_col:
     ld a,(rt_gfx)
     or a
     jr z,.r
+    push hl
+    ld hl,rt_trows
     ld a,(rt_row)
-    cp 30
-    jr c,.r
-    ld a,29
+    cp (hl)
+    jr c,.r0
+    ld a,(hl)               ; the last row
+    dec a
     ld (rt_row),a
+.r0:
+    pop hl
 .r:
     ld a,(rt_row)
     ld (rt_tcy),a
@@ -364,7 +369,7 @@ rt_vsync:
     pop ix
     ld a,(rt_spr_dirty)
     or a
-    jp z,rt_snd_hook
+    jp z,rt_lk_snd
     xor a
     ld (rt_spr_dirty),a
     ld a,23                 ; VDU 23,27,15: the sprites' changes on screen
@@ -373,7 +378,7 @@ rt_vsync:
     rst.lis $10
     ld a,15
     rst.lis $10
-    jp rt_snd_hook
+    jp rt_lk_snd
 
 ; `far` arrays: HL = offset (16 bits), DE = the array (24 bits) -> HL =
 ; the element's 24-bit address. (No memory in between: the frame interrupt
@@ -809,6 +814,7 @@ rt_point:
 ; A = colour: clear the graphics area (background GCOL, CLG)
 rt_l2_clear:
     call rt_rgb222
+    ld (rt_l2bg),a          ; (layer2_scroll fills with it)
     push af
     ; double-buffered 256x192: the border too (the VDP draws the sprites
     ; into the buffer, where only a clear takes them away again)
@@ -862,15 +868,19 @@ rt_l2_swap:
 
 ; A = L2_256 / L2_320 / L2_640: screen mode, pixel coordinates, palette
 rt_l2_setmode:
-    cp 3
+    cp 4
     ret nc
     ld (rt_l2mode),a
     ld c,8                  ; 320x240, 64 colours
     cp 2
-    jr nz,.m
+    jr nz,.m2
     ld c,3                  ; 640x240, 64 colours
+.m2:
+    cp 3
+    jr nz,.m
+    ld c,12                 ; 320x200, 64 colours
 .m:
-    ld a,RT_L2_DBL
+    ld a,(rt_lk_dbl)
     or a
     jr z,.s
     ld a,(rt_l2mode)
@@ -883,7 +893,7 @@ rt_l2_setmode:
     ld a,c
     rst.lis $10
     push bc                 ; (the sprites, activated before: the new mode
-    call rt_spr_hook        ; draws them only when told again)
+    call rt_lk_spr        ; draws them only when told again)
     pop bc
     ld a,23                 ; VDU 23,0,&C0,0: pixel coordinates
     rst.lis $10
@@ -925,13 +935,11 @@ rt_l2_setmode:
     rlca
     and 1
     ld (rt_tsh_on),a
-    ld a,(rt_l2mode)        ; 15 bytes a mode in rt_l2_modes
-    ld e,a
+    ld a,(rt_l2mode)        ; 16 bytes a mode in rt_l2_modes
     add a,a
     add a,a
     add a,a
     add a,a
-    sub e
     ld e,a
     ld d,0
     ld hl,rt_l2_modes
@@ -951,6 +959,16 @@ rt_l2_setmode:
     ld a,(hl)
     inc hl
     ld (rt_l2hmax),a
+    ld a,(hl)               ; text rows
+    inc hl
+    ld (rt_trows),a
+    dec a                   ; the kept text scrolls (rows - 1) * 80 bytes
+    ld d,a
+    ld e,80
+    mlt de
+    ld (rt_tsh_scn),de
+    xor a                   ; the screen is cleared: black
+    ld (rt_l2bg),a
     call rt_l2_view0
     call rt_nocursor
     ld a,15
@@ -958,13 +976,11 @@ rt_l2_setmode:
     jp rt_cls
 ; A = mode: its graphics origin and viewport
 rt_l2_view:
-    ld e,a
     add a,a
     add a,a
     add a,a
     add a,a
-    sub e
-    add a,3
+    add a,4
     ld e,a
     ld d,0
     ld hl,rt_l2_modes
@@ -1032,11 +1048,11 @@ rt_tsh_put:
     cp b
     call nc,rt_tsh_nl0
     call rt_tsh_off
-    ld de,rt_tsh_chars
+    ld de,(rt_lk_tsh)
     add hl,de
     ld a,(rt_tsh_ch)
     ld (hl),a
-    ld de,rt_tsh_inks - rt_tsh_chars
+    ld de,RT_TSH_SIZE
     add hl,de
     ld a,(rt_tink)
     ld (hl),a
@@ -1064,25 +1080,35 @@ rt_tsh_nl0:
     ld (rt_tcx),a
     ld a,(rt_tcy)
     inc a
-    cp 30
+    ld hl,rt_trows
+    cp (hl)
     jr nc,.scroll
     ld (rt_tcy),a
     ret
 .scroll:
-    ld hl,rt_tsh_chars + 80
-    ld de,rt_tsh_chars
-    ld bc,29 * 80
-    ldir
-    ld hl,rt_tsh_inks + 80
-    ld de,rt_tsh_inks
-    ld bc,29 * 80
-    ldir
-    ld hl,rt_tsh_chars + 29 * 80   ; the last row: spaces
+    ld hl,(rt_lk_tsh)       ; the characters, then the inks, up a row
+    call .up
+    ld hl,(rt_lk_tsh)
+    ld de,RT_TSH_SIZE
+    add hl,de
+    call .up
+    ld hl,(rt_lk_tsh)       ; the last row: spaces
+    ld de,(rt_tsh_scn)
+    add hl,de
     ld b,80
 .sp:
     ld (hl),' '
     inc hl
     djnz .sp
+    ret
+; HL = a block of rows: rows 1.. move up one row
+.up:
+    ld d,h
+    ld e,l
+    ld bc,80
+    add hl,bc
+    ld bc,(rt_tsh_scn)
+    ldir
     ret
 
 ; vsync without a layer2_flip since the last one (a program waiting, e.g.
@@ -1108,8 +1134,10 @@ rt_tsh_idle:
 rt_tsh_cls:
     ld a,1
     ld (rt_tsh_dirty),a
-    ld hl,rt_tsh_chars
-    ld de,rt_tsh_chars + 1
+    ld hl,(rt_lk_tsh)
+    ld d,h
+    ld e,l
+    inc de
     ld bc,RT_TSH_SIZE - 1
     ld (hl),' '
     ldir
@@ -1120,7 +1148,7 @@ rt_tsh_cls:
 rt_tsh_draw:
     ld a,$FF
     ld (rt_tsh_ink),a
-    ld hl,rt_tsh_chars
+    ld hl,(rt_lk_tsh)
     ld b,0                  ; row
 .row:
     ld c,0                  ; column
@@ -1135,7 +1163,7 @@ rt_tsh_draw:
     jr .next
 .ch:
     push hl
-    ld de,rt_tsh_inks - rt_tsh_chars
+    ld de,RT_TSH_SIZE
     add hl,de
     ld a,(rt_tsh_ink)
     cp (hl)
@@ -1176,9 +1204,9 @@ rt_tsh_draw:
     add hl,de
     pop de
     inc b
-    ld a,b
-    cp 30
-    jr c,.row
+    ld a,(rt_trows)
+    cp b
+    jr nz,.row
     ld a,17
     rst.lis $10
     ld a,(rt_tink)
@@ -1234,21 +1262,23 @@ rt_buf_cmd:
     ld hl,(rt_spr_buf)
     jp rt_vdu16
 
-; width, height - 1, graphics origin x, y, viewport left, bottom, right, top
-; (15 bytes a mode)
-rt_l2_modes:
+rt_l2_modes:                ; width, height - 1, text rows, origin, viewport
     dw 256
-    db 191
+    db 191,30
     dw 32,24                ; 256x192 in the middle of 320x240
     dw 0,191,255,0
     dw 320
-    db 239
+    db 239,30
     dw 0,0
     dw 0,239,319,0
     dw 640
-    db 239
+    db 239,30
     dw 0,0
     dw 0,239,639,0
+    dw 320                  ; 320x200
+    db 199,25
+    dw 0,0
+    dw 0,199,319,0
 "#;
 
 /// Sprites through the VDP. A pattern is a 16x16 RGBA2222 bitmap (the
@@ -2232,8 +2262,37 @@ rt_vp_r:    dw 0
 rt_vp_b:    dw 0
 "#;
 
+/// What the core (STARTUP, the runtime, DATA) takes from the program: a
+/// table right after the core, in this fixed layout, made by the program.
+/// The core is assembled once (`lib/rt_core.bin` for the self-hosted
+/// compiler); only this table differs from program to program.
+pub const LINK: &str = r#"
+; ---- the runtime's links to the program ----
+rt_link:
+rt_lk_start:
+    ld sp,__stack_top
+    call rt_agon_init
+    jp __main
+rt_lk_irqr:
+    jp rt_irq_restore
+rt_lk_spr:
+    jp rt_spr_hook
+rt_lk_snd:
+    jp rt_snd_hook
+rt_lk_dbl:
+    db RT_L2_DBL
+rt_lk_tsh:
+    dw rt_tsh_chars & $FFFF      ; (an address in the data segment)
+"#;
+
+/// The core: the same bytes at $040000 in every program.
+pub fn core() -> String {
+    format!("{STARTUP}{}{DATA}", runtime())
+}
+
 /// Variables of the runtime (in the data segment).
 pub const DATA: &str = r#"
+RT_TSH_SIZE equ 80 * 30     ; the kept text of a double-buffered screen
 rt_s_true:  db "true",0
 rt_s_false: db "false",0
 rt_sdest:   dw 0
@@ -2250,6 +2309,7 @@ rt_gfx:     db 0            ; 1: a graphics mode with the RGB222 palette
 rt_l2mode:  db 0
 rt_l2wid:   dw 0
 rt_l2hmax:  db 0
+rt_l2bg:    db 0            ; the colour of the last layer2_clear (RRGGBB)
 rt_spr_dirty: db 0          ; sprites changed since the last VDU 23,27,15
 rt_spr_buf: dw 0            ; the VDP buffer of rt_buf_cmd
 rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
@@ -2262,20 +2322,19 @@ rt_tink:    db 15
 rt_tcx:     db 0
 rt_tcy:     db 0
 rt_tcols:   db 40
+rt_trows:   db 30           ; text rows of the graphics mode
+rt_tsh_scn: dw 29 * 80      ; (rt_trows - 1) * 80
 "#;
 
 /// The text of a double-buffered screen (programs that use `layer2_flip`).
 pub const TSH_DATA: &str = r#"
-RT_TSH_SIZE equ 80 * 30
 rt_tsh_chars: ds RT_TSH_SIZE, ' '
 rt_tsh_inks:  ds RT_TSH_SIZE
 "#;
 
 /// Without `layer2_flip` the text is never kept.
 pub const TSH_NONE: &str = r#"
-RT_TSH_SIZE equ 0
 rt_tsh_chars equ 0
-rt_tsh_inks equ 0
 "#;
 
 /// Sprite work areas (only in programs that use sprites).
@@ -2290,6 +2349,189 @@ rt_spr_pat: ds 128          ; a pointer for every pattern (0: not loaded)
 rt_spr_up:  ds 256          ; uploaded variants: 32 bits a pattern
 rt_spr_cur: ds 256          ; every sprite's bitmap
 rt_spr_tmp: ds 256
+"#;
+
+/// Samples (`asset x = "file.wav"`): a descriptor in the data segment
+/// (loaded flag, VDP buffer, rate, 24-bit address and length of the bytes,
+/// length in frames) for 8-bit unsigned PCM above the data segment. The
+/// first play uploads it into the buffer (blocks of 32K, RST $18) and makes
+/// it a sample; it plays on audio channel SMP_CH, out of the sound
+/// module's way. `sample_playing` counts the frames (no VDP round trip).
+pub const SMP: &str = r#"
+; ---- samples ----
+SMP_CH equ 9
+
+; A = command: VDU 23,0,&85,SMP_CH,A
+rt_smp_cmd:
+    push af
+    ld a,23
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ld a,$85
+    rst.lis $10
+    ld a,SMP_CH
+    rst.lis $10
+    pop af
+    rst.lis $10
+    ret
+
+; HL = descriptor, A = 1: loop, 0: once
+rt_smp_play:
+    ld (rt_smp_loop),a
+    ld (rt_smp_d),hl
+    ld a,(hl)
+    or a
+    call z,rt_smp_up
+    call rt_smp_silence
+    ld a,4                  ; the sample on the channel: 4,8,buffer;
+    call rt_smp_cmd
+    ld a,8
+    rst.lis $10
+    ld hl,(rt_smp_d)
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ex de,hl
+    call rt_vdu16
+    xor a                   ; play: 0,volume,frequency;duration;
+    call rt_smp_cmd
+    ld a,127
+    rst.lis $10
+    ld hl,523
+    call rt_vdu16
+    ld hl,0                 ; 0: the whole sample once
+    ld a,(rt_smp_loop)
+    or a
+    jr z,.d
+    dec hl                  ; -1: until stopped (it repeats)
+.d:
+    call rt_vdu16
+    ld hl,(rt_smp_d)        ; the end: frames() + its length in frames
+    ld de,11
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    push de
+    call rt_frames_get
+    pop de
+    add hl,de
+    ld (rt_smp_end),hl
+    ret
+
+rt_smp_stop:
+    xor a
+    ld (rt_smp_loop),a
+    call rt_frames_get
+    ld (rt_smp_end),hl
+rt_smp_silence:
+    ld a,2                  ; volume 0: the channel stops
+    call rt_smp_cmd
+    xor a
+    rst.lis $10
+    ret
+
+; A = 1 while a sample plays
+rt_smp_playing:
+    ld a,(rt_smp_loop)
+    or a
+    jr z,.t
+    ld a,1
+    ret
+.t:
+    call rt_frames_get      ; end - now > 0 (signed: frames wrap)
+    ex de,hl
+    ld hl,(rt_smp_end)
+    or a
+    sbc hl,de
+    ld a,0
+    ret z
+    bit 7,h
+    ret nz
+    inc a
+    ret
+
+; HL = descriptor of a sample not yet on the VDP: upload it
+rt_smp_up:
+    ld (hl),1
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld (rt_spr_buf),de
+    ld e,(hl)               ; the rate
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld (rt_smp_rate),de
+    ld de,rt_smp_p          ; address and length (6 bytes)
+    ld bc,6
+    ldir
+    call rt_buf_cmd         ; VDU 23,0,&A0,buf;2: clear the buffer
+    ld a,2
+    rst.lis $10
+.blk:
+    ld.lil hl,(rt_smp_n)
+    ld.lil de,0
+    or a
+    sbc.lil hl,de
+    jr z,.made
+    ld.lil de,$8000         ; a block: at most 32K
+    or a
+    sbc.lil hl,de
+    jr c,.last
+    ld.lil (rt_smp_n),hl
+    ld.lil bc,$8000
+    jr .send
+.last:
+    ld.lil bc,(rt_smp_n)
+    ld.lil hl,0
+    ld.lil (rt_smp_n),hl
+.send:
+    push bc
+    call rt_buf_cmd         ; VDU 23,0,&A0,buf;0,length;data
+    xor a
+    rst.lis $10
+    pop bc
+    push bc
+    ld l,c
+    ld h,b
+    call rt_vdu16
+    pop bc
+    ld.lil hl,(rt_smp_p)
+    push hl
+    add.lil hl,bc
+    ld.lil (rt_smp_p),hl
+    pop hl
+    xor a
+    rst.lis $18
+    jr .blk
+.made:
+    ld a,5                  ; a sample from the buffer: 5,2,buf;9,rate;
+    call rt_smp_cmd         ; (format 9: 8-bit unsigned, the rate follows)
+    ld a,2
+    rst.lis $10
+    ld hl,(rt_spr_buf)
+    call rt_vdu16
+    ld a,9
+    rst.lis $10
+    ld hl,(rt_smp_rate)
+    call rt_vdu16
+    ld a,8                  ; enable the channel
+    jp rt_smp_cmd
+"#;
+
+/// The sample player's variables.
+pub const SMP_DATA: &str = r#"
+rt_smp_d:    dw 0           ; the descriptor of the sample last played
+rt_smp_loop: db 0
+rt_smp_end:  dw 0           ; frames() when it ends
+rt_smp_rate: dw 0
+rt_smp_p:    dl 0           ; uploading: the next bytes, how many are left
+rt_smp_n:    dl 0
 "#;
 
 /// Recursion too deep (Agon): a message, then back to MOS.

@@ -147,7 +147,7 @@ asm ... end             -- raw eZ80 assembly lines
   draws the w x h rectangle at (sx, sy) of the picture (x, y: sword; the
   rest word; clipped to the picture, then like a whole picture);
   `image_width` / `image_height` are compile-time constants.
-* `far` arrays (top level, numeric/bool elements, <= 64 KB): after the code
+* `far` arrays (top level, numeric/bool elements incl. `long`/`fixed16`, <= 64 KB): after the code
   and the pictures. Arrays with an initialiser are part of the image;
   the others are `far_NAME equ __program_end + offset` and are cleared at
   startup, except `far noinit` arrays (no initialiser; they hold garbage
@@ -164,7 +164,9 @@ asm ... end             -- raw eZ80 assembly lines
   See the manual, section 3.5.
 * `for`: the loop variable is a new local typed from the bounds; the end
   value is evaluated once; the loop never overflows (`for i = 0, 255` on a
-  `byte` runs exactly 256 times).
+  `byte` runs exactly 256 times). Integer types up to `long` (a `long`
+  loop compares the 32-bit distance to the end with the step); `fixed16`
+  bounds are an error.
 * Array indexes are not bounds-checked at run time; constant indexes are
   checked at compile time.
 * Compound assignment to `a[expr]` evaluates `expr` twice.
@@ -305,6 +307,25 @@ every frame since its last run (the VDP command stream cannot be used from
 an interrupt). The driver's functions must not be called from the main
 program (compile-time check).
 
+## Samples (built-ins)
+
+`asset s = "file.wav"`: uncompressed PCM, 8/16 bit, any number of channels
+(up to 255 in the self-hosted compiler), 1..65535 Hz; converted to 8-bit
+unsigned mono (channels mixed: the mean of the signed values, 16-bit
+values by their high byte), the rate kept (`assets::wav_to_sample`). The
+bytes are `a_NAME_pcm` after the code; the descriptor `a_NAME` in the data
+segment: loaded flag (db), VDP buffer `$6000 + n` (dw), rate (dw),
+address (dl), length (dl), length in frames of 1/50 s (dw, at most 32767).
+
+| Call | |
+|------|---|
+| `sample_play(s)` / `sample_loop(s)` | upload on first use (`VDU 23,0,&A0` blocks of 32K, then `VDU 23,0,&85,9,5,2,buf;9,rate;` and channel 9 enabled), select it (`4,8,buf;`), play at volume 127 for duration 0 (once) / -1 (until stopped) |
+| `sample_stop()` | volume 0 on channel 9 |
+| `sample_playing()` → bool | after `sample_loop`: true until `sample_stop`; after `sample_play`: `frames()` has not reached the start + its length in frames |
+
+Runtime: `SMP` / `SMP_DATA` (`rt_smp_*`), compiled in when one of the
+four is used. Tracker music (`music_*`, `.pt3`) is an error on the Agon.
+
 ## Assets
 
 ```lua
@@ -359,7 +380,8 @@ RRRGGGBB and shown by dropping the low bit of red and green.
 
 | Call | |
 |------|---|
-| `layer2_mode(m)` | `L2_256` (256×192 at 32,24 of 320×240, mode 8), `L2_320` (320×240, mode 8), `L2_640` (640×240, mode 3); mode + 128 (double buffered) when the program uses `layer2_flip` (not for 640×240) |
+| `layer2_mode(m)` | `L2_256` (256×192 at 32,24 of 320×240, mode 8), `L2_320` (320×240, mode 8), `L2_640` (640×240, mode 3), `L2_200` (320×200, mode 12, 25 text rows); mode + 128 (double buffered) when the program uses `layer2_flip` (not for 640×240). `rt_l2_modes`: 16 bytes a mode (width, height - 1, text rows, origin, viewport) |
+| `layer2_scroll(dx, dy)` | `VDU 23,7,2,direction,pixels` for x and y (graphics viewport); the VDP fills the strip with the text background, so it is set to the last `layer2_clear` colour (`rt_l2bg`, 0 after a mode change) around it |
 | `layer2_clear(c)` | fill the screen (the picture's area in `L2_256`) |
 | `layer2_flip()` | double buffering: `VDU 23,0,&C3` (the text is redrawn into the new buffer) |
 | `plot(x, y, c)` / `point(x, y)` → byte | `PLOT 69` / `VDU 23,0,&84` (answered through the system variables) |
@@ -524,8 +546,12 @@ testing on hardware.
 
 ```
 $040000   jp __init; the MOS header at $040040
-          startup code, runtime
-          data: variables, arrays, strings, runtime variables
+          the core: startup code, runtime, runtime variables (the same
+            bytes in every program: lib/rt_core.bin for the self-hosted
+            compiler)
+          rt_link: the core's links (start, hooks, RT_L2_DBL, the kept text)
+          the optional runtime parts
+          data: variables, arrays, strings
           __stack_bottom .. __stack_top (4 KB)      ASSERT __stack_top <= $050000
           __main: the main program, then the functions (24-bit code)
           pictures, far arrays with initialisers   (__program_end)

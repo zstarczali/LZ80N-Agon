@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+* `far` arrays of `long` and `fixed16` (with initialisers too).
+* `for` loops count in `long` when a bound is a `long`:
+  `for i = 0, 1000000, 1000 do`. They never run over, like the others.
+* The compiler on the Agon compiles about twice as fast: the core of the
+  runtime comes assembled (`lib/rt_core.bin`), so the assembler no longer
+  assembles its ~1950 lines with every program (a small program: 0.9 s
+  instead of 2.2 s in the assembler).
+* Samples: `asset s = "file.wav"` (8/16-bit PCM, mono or stereo, up to
+  65535 Hz), `sample_play`, `sample_loop`, `sample_stop`, `sample_playing`.
+  They play on audio channel 9, beside the sound module's channels.
+* A new screen mode, `L2_200`: 320 × 200 in 64 colours (25 text rows).
+* `layer2_scroll(dx, dy)`: the VDP moves the picture; the strip that comes
+  in gets the colour of the last `layer2_clear`.
+* A new example, `scroll.lz80n`: a scrolling landscape with samples.
+
 ## 1.0.1 — 2026-12-07
 
 * The macOS packages unpack again: the Finder icon of `lz80nc` is at most

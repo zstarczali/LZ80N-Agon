@@ -3,9 +3,10 @@
 -- Reads tokens.bin (lexer.lz80n), parses it (parser_core.lz80n) and writes
 -- the eZ80 ADL assembly of the program to out.asm, ready for asm.lz80n.
 -- The runtime library comes from files on the SD card (lib/, written by
--- `lz80nc --export-selfhost`): rt_start.asm (startup code), rt_lib.asm
--- (runtime routines), rt_long.asm (32-bit routines) and the optional
--- parts. On an error codegen.err holds `error LINE:COL message`.
+-- `lz80nc --export-selfhost`): rt_core.asm (the startup code, the
+-- routines and their variables, assembled once: rt_core.bin and the
+-- addresses of its names), rt_link.asm (the core's links to the program),
+-- rt_long.asm (32-bit routines) and the optional parts. On an error codegen.err holds `error LINE:COL message`.
 --
 -- It is not a copy of compiler/src/codegen.rs: it makes simpler code (no
 -- optimisation), but the same labels (g_ p_ l_ f_ s_), the same calling
@@ -2591,6 +2592,11 @@ function builtin_expr(word e, byte w) -> bool
         oi("call rt_kempston")
         extend_a(TY_BYTE)
         rt = TY_BYTE
+    elseif text_is(name, "sample_playing") then
+        if not want_args(e, 0) then return true end
+        oi("call rt_smp_playing")
+        extend_a(TY_BYTE)
+        rt = TY_BYTE
     elseif text_is(name, "any_key") then
         if not want_args(e, 0) then return true end
         oi("call rt_any_key")
@@ -2683,6 +2689,25 @@ function builtin_stmt(word e) -> bool
         odec(tabw[W_AS_N + sa])
         os("\n    call rt_s")
         os("prite_upload\n")
+        return true
+    end
+    if text_is(name, "sample_play") or text_is(name, "sample_loop") then
+        if not want_args(e, 1) then return true end
+        byte sa_ = asset_arg(a, AK_SMP)
+        if sa_ == 255 then
+            if fail_node(a) then msg("expected a sample asset: `asset name = \"file.wav\"`") end
+            return true
+        end
+        os("    ld hl,")
+        o_asset(sa_)
+        onl()
+        if text_is(name, "sample_loop") then oi("ld a,1") else oi("xor a") end
+        oi("call rt_smp_play")
+        return true
+    end
+    if text_is(name, "sample_stop") then
+        if not want_args(e, 0) then return true end
+        oi("call rt_smp_stop")
         return true
     end
     if text_is(name, "draw_image") then
@@ -3444,6 +3469,7 @@ end
 const AK_PAT = 1            -- a PNG sheet of 16x16 patterns (converted: a_NAME.bin)
 const AK_RAW = 2            -- the file as it is (.spr: patterns)
 const AK_IMG = 3            -- a picture (RGBA2222), after the code
+const AK_SMP = 4            -- a sample (.wav: 8-bit unsigned PCM), after the code
 const MAXASSET = 64
 byte nassets = 0
 word far_arr_pages = 0      -- pages of far arrays (cleared at startup)
@@ -3513,8 +3539,8 @@ function declare_asset(word it)
     tabw[W_AS_N + a] = 0
     tabw[W_AS_LENL + a] = 0
     tabw[W_AS_LENH + a] = 0
-    if nf[it] == 0 and (ext_is("pt3") or ext_is("wav")) then
-        asset_err(it, ".pt3 music and .wav samples are not available on the Agon yet")
+    if nf[it] == 0 and ext_is("pt3") then
+        asset_err(it, ".pt3 music is not available on the Agon")
         return
     end
     if not ai_open(apath) then
@@ -3537,6 +3563,18 @@ function declare_asset(word it)
             ai_close()
             -- (the Agon: the pixels after the program, in a VDP bitmap on
             -- first use)
+        end
+    elseif ext_is("wav") then
+        -- the rate (W_AS_W), the length (W_AS_LENL/H), the length in
+        -- frames of 1/50 s (W_AS_H)
+        tabb[B_AS_KIND + a] = AK_SMP
+        if wav_header() then
+            tabw[W_AS_W + a] = wav_rate
+            tabw[W_AS_LENL + a] = word(wav_n)
+            tabw[W_AS_LENH + a] = word(wav_n >> 16)
+            long fr = (wav_n * 50 + wav_rate - 1) / wav_rate
+            if fr > 32767 then fr = 32767 end
+            tabw[W_AS_H + a] = word(fr)
         end
     elseif ext_is("png") then
         tabb[B_AS_KIND + a] = AK_PAT
@@ -4552,7 +4590,7 @@ function for_stmt(word s)
         if const_eval(n3[s]) then t = join(t, lit_ty(cv)) end
     end
     if t == TY_BOOL then t = TY_BYTE end
-    if t == TY_LONG or t == TY_STR then
+    if t == TY_FIXED16 or t == TY_STR then
         unsupported(s, "a `for` over this type")
         return
     end
@@ -4568,6 +4606,11 @@ function for_stmt(word s)
     store_sym(ev)
     word body = new_label()
     word done = new_label()
+    if t == TY_LONG then
+        for_long(n2[holder], v, ev, step, body, done)
+        for_free(mark)
+        return
+    end
     -- not even once?
     load_sym(ev)
     oi("push hl")
@@ -4616,11 +4659,78 @@ function for_stmt(word s)
     store_sym(v)
     jp("jp ", body)
     label(done)
+    for_free(mark)
+end
+
+-- the loop's locals are free again
+function for_free(word mark)
     word k = nsy
     while k > mark do
         sdead[k] = 1
         k -= 1
     end
+end
+
+-- ld de,n (the low word of n)
+function ld_de_n(word n)
+    os("    ld de,")
+    odec(n)
+    onl()
+end
+
+-- a `for` counting in `long`: v the loop variable, ev the end value
+function for_long(word blk, word v, word ev, long step, word body, word done)
+    uses_long = true
+    -- not even once? (step > 0: end < v; step < 0: v < end)
+    word a = ev
+    word b = v
+    if step < 0 then
+        a = v
+        b = ev
+    end
+    load_sym(b)
+    oi("exx")
+    load_sym(a)
+    oi("call rt_cmp32")
+    jp("jp c,", done)
+    label(body)
+    loop_end[nloop] = done
+    nloop += 1
+    cg_block(blk)
+    nloop -= 1
+    -- the distance to the end (low word BC, high word HL), below the step: done
+    long astep = step
+    if step < 0 then astep = 0 - step end
+    o_ins_lab("ld hl,(", a, ")")
+    o_ins_lab("ld de,(", b, ")")
+    oi("or a")
+    oi("sbc hl,de")
+    oi("ld c,l")
+    oi("ld b,h")
+    o_ins_lab("ld hl,(", a, "+2)")
+    o_ins_lab("ld de,(", b, "+2)")
+    oi("sbc hl,de")
+    oi("push hl")
+    oi("ld h,b")
+    oi("ld l,c")
+    ld_de_n(word(astep))
+    oi("or a")
+    oi("sbc hl,de")
+    oi("pop hl")
+    ld_de_n(word(astep >> 16))
+    oi("sbc hl,de")
+    jp("jp c,", done)
+    -- v += step
+    o_ins_lab("ld hl,(", v, ")")
+    ld_de_n(word(step))
+    oi("add hl,de")
+    o_ins_lab("ld (", v, "),hl")
+    o_ins_lab("ld hl,(", v, "+2)")
+    ld_de_n(word(step >> 16))
+    oi("adc hl,de")
+    o_ins_lab("ld (", v, "+2),hl")
+    jp("jp ", body)
+    label(done)
 end
 
 -- print / write
@@ -5099,14 +5209,14 @@ function load_at_hl(byte t)
 end
 
 -- built-in functions with a value: true if e is one (its value in HL / DE:HL)
--- built-ins the Agon does not have (yet)
+-- built-ins the Agon does not have: tracker music
 function agon_missing(word e) -> bool
     word name = n1[e]
-    if text_is(name, "sample_play") or text_is(name, "sample_loop") or text_is(name, "sample_playing") or text_is(name, "sample_stop") or text_is(name, "music_play") or text_is(name, "music_once") or text_is(name, "music_playing") or text_is(name, "music_stop") then
+    if text_is(name, "music_play") or text_is(name, "music_once") or text_is(name, "music_playing") or text_is(name, "music_stop") then
         if fail_node(e) then
             msg("`")
             msg_text(name)
-            msg("` is not available on the Agon (yet)")
+            msg("` is not available on the Agon")
         end
         return true
     end
@@ -5139,6 +5249,19 @@ function asset_data_agon()
             os("_px\n    dl ")
             odec32(long(tabw[W_AS_W + a]) * tabw[W_AS_H + a])
             onl()
+        elseif k == AK_SMP then
+            -- loaded, the VDP buffer, rate, the PCM, its length, frames
+            os("    db 0\n    dw ")
+            odec(0x6000 + a)
+            ob(',')
+            odec(tabw[W_AS_W + a])
+            os("\n    dl ")
+            o_asset(a)
+            os("_pcm\n    dl ")
+            odec32(long(tabw[W_AS_LENH + a]) << 16 | tabw[W_AS_LENL + a])
+            os("\n    dw ")
+            odec(tabw[W_AS_H + a])
+            onl()
         else
             os("    incbin \"")
             if k == AK_PAT or tabw[W_AS_N + a] ~= 0 then
@@ -5153,13 +5276,14 @@ function asset_data_agon()
     end
 end
 
--- the Agon: the pixels of the pictures, after the code
+-- the Agon: the pixels of the pictures and the samples' PCM, after the code
 function asset_pixels()
     byte a = 0
     while a < nassets do
-        if tabb[B_AS_KIND + a] == AK_IMG then
+        if tabb[B_AS_KIND + a] == AK_IMG or tabb[B_AS_KIND + a] == AK_SMP then
             o_asset(a)
-            os("_px:\n    incbin \"")
+            if tabb[B_AS_KIND + a] == AK_IMG then os("_px:\n") else os("_pcm:\n") end
+            os("    incbin \"")
             o_asset(a)
             os(".bin\"\n")
         end
@@ -5301,10 +5425,12 @@ function generate_agon()
     bool uses_spr = asm_has("rt_spr_") or has_ident("s|prite_load")
     bool pictures = has_ident("d|raw_image") or has_ident("d|raw_image_part")
     bool sound = has_ident("ay_write")
+    bool samples = has_ident("sample_play") or has_ident("sample_loop") or has_ident("sample_stop") or has_ident("sample_playing")
     os("RT_L2_DBL equ ")
     if flips then os("1\n") else os("0\n") end
-    ocopy("lib/rt_start.asm")
-    ocopy("lib/rt_lib.asm")
+    -- the core of the runtime (assembled once), then its links
+    ocopy("lib/rt_core.asm")
+    ocopy("lib/rt_link.asm")
     if uses_spr then
         ocopy("lib/rt_spr.asm")
         os("rt_spr_hook:\n    jp rt_spr_remode\n")
@@ -5313,6 +5439,7 @@ function generate_agon()
     end
     if pictures then ocopy("lib/rt_img.asm") end
     if sound then ocopy("lib/rt_snd.asm") end
+    if samples then ocopy("lib/rt_smp.asm") end
     -- the sound module's driver runs from vsync
     word drv = 0
     word df = 1
@@ -5337,10 +5464,10 @@ function generate_agon()
     if uses_long then ocopy("lib/rt_long.asm") end
     if uses_notes then ocopy("lib/rt_notes.asm") end
     if uses_trig then ocopy("lib/rt_trig.asm") end
-    ocopy("lib/rt_data.asm")
     if flips then ocopy("lib/rt_tsh.asm") else ocopy("lib/rt_tshn.asm") end
     if uses_spr then ocopy("lib/rt_sprd.asm") end
     if sound then ocopy("lib/rt_sndd.asm") end
+    if samples then ocopy("lib/rt_smpd.asm") end
     if pictures then ocopy("lib/rt_imgd.asm") end
     data_part()
     ocopy("lib/rt_stack.asm")

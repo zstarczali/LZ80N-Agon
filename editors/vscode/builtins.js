@@ -27,9 +27,10 @@ const FUNCTIONS = {
   layer2_visible: ['layer2_visible(on)', 'Does nothing on the Agon: the screen is always shown.', 14],
   layer2_clear: ['layer2_clear(c)', 'Fill the screen (the picture area in `L2_256`) with colour `c`.', 14],
   layer2_flip: ['layer2_flip()', 'Double buffering: show the image drawn so far, draw into the other buffer.', 14],
-  layer2_mode: ['layer2_mode(m)', '`L2_256` (256x192 in the middle of 320x240, default), `L2_320` (320x240) or `L2_640` (640x240).', 14],
+  layer2_mode: ['layer2_mode(m)', '`L2_256` (256x192 in the middle of 320x240, default), `L2_320` (320x240), `L2_640` (640x240) or `L2_200` (320x200).', 14],
   layer2_width: ['layer2_width() -> word', 'Width of the current graphics mode: 256, 320 or 640.', 14],
-  layer2_height: ['layer2_height() -> word', 'Height of the current graphics mode: 192 or 240.', 14],
+  layer2_height: ['layer2_height() -> word', 'Height of the current graphics mode: 192, 240 or 200.', 14],
+  layer2_scroll: ['layer2_scroll(dx, dy)', 'Move the picture `dx` pixels right (left if negative) and `dy` down (up); the VDP moves it, the strip that comes in gets the colour of the last `layer2_clear`.', 14],
   plot: ['plot(x, y, c)', 'Draw a pixel.', 14],
   point: ['point(x, y) -> byte', 'Read a pixel.', 14],
   hline: ['hline(x, y, len, c)', 'Horizontal line.', 14],
@@ -71,6 +72,10 @@ const FUNCTIONS = {
   playing: ['playing(ch) -> bool', 'Is a beep or tune still playing.', 17],
   note_period: ['note_period(n) -> word', 'Tone period of note `n` = octave × 12 + semitone (A4 = 57 = 440 Hz).', 17],
   ay_write: ['ay_write(group, reg, value)', 'Write a sound register directly (group 0–2, register 0–10).', 17],
+  sample_play: ['sample_play(s)', 'Play a sample (`asset s = "file.wav"`) once; replaces the one playing.', 17],
+  sample_loop: ['sample_loop(s)', 'Play a sample over and over until `sample_stop()`.', 17],
+  sample_stop: ['sample_stop()', 'Stop the sample.', 17],
+  sample_playing: ['sample_playing() -> bool', 'Is a sample playing (until its end, or until `sample_stop` after `sample_loop`).', 17],
   // 19 memory
   addr: ['addr(x) -> word', 'Address of a variable, array, element or field.', 19],
   dma_copy: ['dma_copy(src, dst, len)', 'Copy memory in the data segment.', 19],
@@ -152,6 +157,7 @@ CONSTANTS.PAL_LAYER2 = 'The palette, for `palette()` / `palette9()`.';
 CONSTANTS.L2_256 = '256x192 in the middle of the 320x240 screen, 64 colours, for `layer2_mode()`.';
 CONSTANTS.L2_320 = '320x240, 64 colours, for `layer2_mode()`.';
 CONSTANTS.L2_640 = '640x240, 64 colours, no double buffering, for `layer2_mode()`.';
+CONSTANTS.L2_200 = '320x200, 64 colours, 25 text rows, for `layer2_mode()`.';
 CONSTANTS.FILE_READ = '`file_open()` mode: read an existing file.';
 CONSTANTS.FILE_WRITE = '`file_open()` mode: create or empty a file for writing.';
 CONSTANTS.FILE_APPEND = '`file_open()` mode: open or create a file, write at its end.';

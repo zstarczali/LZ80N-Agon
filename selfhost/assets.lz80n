@@ -4,7 +4,8 @@
 -- assets (the lexer writes assets.on): it finds the `asset` declarations in
 -- tokens.bin and converts PNG sheets of 16x16 sprite patterns, .spr files
 -- and PNG pictures (`image(...)`) into a_NAME.bin (RGBA2222 pixels, the
--- VDP's bitmap format), which out.asm takes with INCBIN. The conversions
+-- VDP's bitmap format), and .wav samples into 8-bit unsigned mono PCM,
+-- which out.asm takes with INCBIN. The conversions
 -- are those of compiler/src/assets.rs and runtime_agon.rs: PNG pixels to
 -- RRRGGGBB (alpha < 128: the transparent index $E3), then to RGBA2222.
 -- On an error assets.err holds `error PATH: message`.
@@ -702,6 +703,27 @@ function ext_of(string p, string e) -> bool
     return true
 end
 
+-- the PCM of a WAV to 8-bit unsigned mono: the channels mixed, 16-bit
+-- values by their high byte (as compiler/src/assets.rs)
+function wav_pcm()
+    long i = 0
+    while i < wav_n and not ai_bad do
+        sword sum = 0
+        word c = 0
+        while c < wav_ch do
+            if wav_bits == 8 then
+                sum += sword(ai_rd()) - 128
+            else
+                ai_rd()
+                sum += sword(sbyte(ai_rd()))
+            end
+            c += 1
+        end
+        ob(byte(sum / sword(wav_ch) + 128))
+        i += 1
+    end
+end
+
 function convert(byte a)
     string name = as_name[a]
     string path = as_path[a]
@@ -712,6 +734,8 @@ function convert(byte a)
         kind = 'p'
     elseif ext_of(path, "spr") then
         kind = 's'              -- the Agon: the patterns to RGBA2222
+    elseif ext_of(path, "wav") then
+        kind = 'w'
     else
         return                  -- taken as it is
     end
@@ -729,6 +753,8 @@ function convert(byte a)
             opx(byte(c))
             c = file_getc(ai_fh)
         end
+    elseif kind == 'w' then
+        if wav_header() then wav_pcm() end
     else
         do_png(kind)
     end

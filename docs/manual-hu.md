@@ -187,7 +187,7 @@ objektum a metóduson belül).
 
 **Beépített függvények** (a fordító valósítja meg őket)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing`
 
 **A szabványos könyvtár nevei** (LZ80N-ben írt függvények, típusok és
 konstansok). **Minden** programban foglaltak, akkor is, ha a program nem
@@ -197,7 +197,7 @@ hogy a program elkezdi használni a modult:
 | Modul | Nevek |
 |-------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
-| grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
+| grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (és a többi `PAL_` név) |
 | hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
 | fájl | a `file_` és `FILE_` kezdetű nevek |
@@ -473,6 +473,8 @@ A `for` ciklus:
 * A lépésköz nem nulla konstans.
 * A ciklus soha nem „fut túl”: `byte` változóval a `for i = 0, 255` pontosan
   256-szor fut, a `for i = 3, 2` egyszer sem.
+* Ha egy határ `long` (vagy `word`-nél nagyobb konstans), a ciklus
+  `long`-gal számol: `for i = 0, 1000000, 1000 do`.
 * A `break` a legbelső ciklusból lép ki.
 
 ---
@@ -842,8 +844,9 @@ plot(byte(x), byte(y), c)
   `fixed16`-ot legfeljebb négy tizedessel mutatja. Az `abs`, `min`, `max`
   és `clamp` is működik.
 * `long` és `fixed16` lehet változó, tömbelem (inicializálással is),
-  struktúramező, paraméter és visszatérési érték. Még nem: `far` tömb
-  belőlük, és `long`-gal számoló `for` ciklus (helyette `while`).
+  `far` tömbelem, struktúramező, paraméter és visszatérési érték. Ha a
+  `for` egyik határa `long`, a ciklus `long`-gal számol (`fixed16`-tal
+  számoló ciklushoz `while` kell).
 * Sebesség: az összeadás és az összehasonlítás néhány tucat órajelciklus; a
   szorzás és az osztás futtatórendszer-rutin (a szorzás az eZ80 `MLT`
   utasítását használja), és sokkal gyorsabb, ha mindkét érték elfér 16
@@ -994,7 +997,8 @@ rajzol.
 | `draw_image(img, x, y)` | kép rajzolása (lásd 16.1) |
 | `draw_image_part(img, x, y, sx, sy, w, h)` | a kép (`sx`, `sy`) kezdetű `w` × `h` részének rajzolása, pl. egy csempe (16.1) |
 | `layer2_flip()` | kettős pufferelés: megmutatja az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
-| `layer2_mode(m)` | `L2_256`, `L2_320` vagy `L2_640` (14.1) |
+| `layer2_mode(m)` | `L2_256`, `L2_320`, `L2_640` vagy `L2_200` (14.1) |
+| `layer2_scroll(dx, dy)` | a kép eltolása `dx` képponttal jobbra (negatívval balra) és `dy`-nal lefelé (felfelé) (14.2) |
 | `layer2_width()` / `layer2_height()` → word | az aktuális mód mérete |
 | `layer2_visible(on)` | a teljesség kedvéért elfogadott: a képernyő mindig látszik |
 
@@ -1032,8 +1036,9 @@ kerülnek.
 layer2_mode(L2_256)        -- 256 x 192 a 320 x 240-es képernyő közepén (alapértelmezés)
 layer2_mode(L2_320)        -- 320 x 240, az egész képernyő
 layer2_mode(L2_640)        -- 640 x 240
+layer2_mode(L2_200)        -- 320 x 200, az egész képernyő (70 Hz)
 word w = layer2_width()    -- 256, 320 vagy 640
-word h = layer2_height()   -- 192 vagy 240
+word h = layer2_height()   -- 192, 240 vagy 200
 ```
 
 * Minden rajzoló hívás minden módban működik: x 639-ig mehet. Az alakzatok
@@ -1043,9 +1048,28 @@ word h = layer2_height()   -- 192 vagy 240
   körhöz vízszintesen kétszeres sugár kell (`fill_ellipse(x, y, 2 * r, r, c)`).
 * A 640 × 240-nek nincs kettős pufferelésű változata: ott a `layer2_flip`
   közvetlenül a képernyőre rajzol.
+* A 320 × 200-nak 25 szövegsora van, a többi módnak 30; az `at` az utolsó
+  sornál megáll.
 * A módváltás törli a képernyőt.
+* Minden módban 64 szín van; az Agonnak nincs ennél több színű módja.
 
 A `hires.lz80n` példa a két széles mód között vált.
+
+### 14.2 Görgetés
+
+```lua
+layer2_scroll(-2, 0)       -- minden 2 képponttal balra
+layer2_scroll(0, 8)        -- 8 képponttal lefelé
+```
+
+A képpontokat maga a VDP mozgatja, ami sokkal gyorsabb, mint újrarajzolni
+a képet: egy görgetős játék eltolja a képernyőt, majd csak a beúszott
+csíkot rajzolja meg. A csík az utolsó `layer2_clear` színét kapja
+(módváltás után feketét). A képernyőn lévő szöveg a képpel együtt mozog:
+utána írd ki újra. A `dx` és a `dy` `sbyte` (-128…127). Kettős
+pufferelésnél csak a rajzolás alatt álló puffer mozdul.
+
+Az `examples/scroll.lz80n` egy tájat görget 320 × 200-ban, mintákkal.
 
 ---
 
@@ -1105,6 +1129,7 @@ forrásfájlhoz képest értendő.
   minta. Az átlátszó képpontok (alfa < 128) átlátszók maradnak.
 * `.spr`: nyers 8 bites `RRRGGGBB` sprite-minták (egyenként 256 bájt, a
   `$E3` átlátszó).
+* `.wav`: hangminta (17.3).
 
 **Képek**
 
@@ -1294,6 +1319,34 @@ zenéjét.
 
 Lásd: `examples/sound.lz80n`.
 
+### 17.3 Minták (sample)
+
+```lua
+asset boom = "assets/boom.wav"
+asset engine = "assets/engine.wav"
+
+sample_play(boom)            -- egyszer
+sample_loop(engine)          -- újra meg újra
+if sample_playing() then ... end
+sample_stop()
+```
+
+* A minta egy `.wav` fájl: tömörítetlen PCM, 8 vagy 16 bites, mono vagy
+  sztereó, legfeljebb 65535 Hz. A fordító 8 bites monóvá alakítja (a
+  csatornákat összekeveri), és megtartja a mintavételi frekvenciáját; a VDP
+  ezen a frekvencián játssza le.
+* A bájtjai a programkód után kerülnek, nem az adatszegmensbe. Az első
+  `sample_play` vagy `sample_loop` átküldi a VDP-nek (egy hosszú mintánál
+  ez eltart egy pillanatig); utána az indítás néhány VDP-parancs.
+* Egyszerre egy minta szól; egy új `sample_play` vagy `sample_loop`
+  felváltja az előzőt. A minták a 9. hangcsatornán szólnak, így a 17.1 és
+  a 17.2 hangeffektjei és dallamai mellettük is megszólalnak.
+* A `sample_playing()` igaz, amíg a `sample_play`-jel indított minta nem
+  ért a végére (képkockákban számolva), illetve `sample_loop` után a
+  `sample_stop()`-ig.
+* Memória: egy másodperc 8000 Hz-en 8000 bájt. Effektekhez 8000–16000 Hz
+  bőven elég.
+
 ---
 
 ## 18. A képkocka-megszakítás
@@ -1350,9 +1403,9 @@ level[y][x + 1] += level[y][x]
 scores[i] = scores[i - 1] + 10
 ```
 
-* Elemtípus: `byte`, `sbyte`, `word`, `sword`, `fixed`, `bool`; egy vagy
-  több dimenzió; tömbönként legfeljebb 64 KB. A legfelső szinten
-  deklarálható.
+* Elemtípus: `byte`, `sbyte`, `word`, `sword`, `fixed`, `long`,
+  `fixed16`, `bool`; egy vagy több dimenzió; tömbönként legfeljebb 64 KB.
+  A legfelső szinten deklarálható.
 * A tömbök a program után következnek a memóriában, `$0AF000`-ig (az Agon
   memóriájának vége a MOS-é és a `file_run`-é). A kezdőértékek a `.bin`
   fájl részei; a kezdőérték nélküli tömbök a program indulásakor
@@ -1536,12 +1589,9 @@ Még nem támogatott:
 
 * a változók, a stringek és a verem együtt több mint 64 KB-ja (a nagy
   táblák helye a `far` tömb, 19.1)
-* `long` és `fixed16` `far` tömbök, `long`-gal számoló `for` ciklus
-* digitális minták és tracker-zene
+* tracker-zene (`.pt3`)
 
-Tervben: előre lefordított futtatórendszer az Agonon futó fordítóhoz
-(gyorsabb fordítás ott), több VDP-képesség (több képernyőmód és szín), és
-regiszterallokáció a kódgenerátorban.
+Tervben: regiszterallokáció a kódgenerátorban.
 
 ---
 
@@ -1554,11 +1604,12 @@ regiszterallokáció a kódgenerátorban.
 | `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
-| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
+| `sample_play`, `sample_loop`, `sample_stop`, `sample_playing` | 17.3 |
 | `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` tömbök | 19 |
 | `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec`, `file_run` | 19.2 |
 | `len`, `sub`, `find`, `val`, `str`, `asc`, `chr`, `upper`, `lower` | 9 |
@@ -1575,7 +1626,7 @@ regiszterallokáció a kódgenerátorban.
 | `NOT_FOUND` | 255 |
 | `TRANSPARENT` | `$E3` |
 | `PAL_LAYER2` | a paletta |
-| `L2_256 L2_320 L2_640` | képernyőmódok |
+| `L2_256 L2_320 L2_640 L2_200` | képernyőmódok |
 | `FILE_READ FILE_WRITE FILE_APPEND FILE_ERROR FILE_EOF` | fájlok |
 
 ### 24.3 Példaprogramok
@@ -1591,6 +1642,7 @@ regiszterallokáció a kódgenerátorban.
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, kettős pufferelés |
 | `palette.lz80n` | színciklus |
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
+| `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |
@@ -1750,9 +1802,10 @@ run
 
 A hibák a `codegen.err`, az `asm.err` vagy az `assets.err` fájlba kerülnek;
 a `build.log` a lépések üzeneteit tartalmazza, amelyek a képernyőn is
-megjelennek. Egy kis program kb. 3 másodperc (plusz a lépések betöltése az
-SD kártyáról), ennek nagy része az assembler, amely minden programmal
-lefordítja a futtatórendszert is. Csak azok a függvények fordulnak le,
+megjelennek. Egy kis program kb. 1,5 másodperc (plusz a lépések betöltése
+az SD kártyáról). A futtatórendszer magja előre lefordítva érkezik
+(`lib/rt_core.bin`), így az assembler csak a programot és a
+futtatórendszer általa használt részeit fordítja le. Csak azok a függvények fordulnak le,
 amelyeket a program meghívhat (egy modulban sok olyan van, amit nem
 használ), és a szabványos modulok tokenizálva érkeznek (`lib/*.tok`).
 

@@ -987,6 +987,24 @@ ws[0] = ws[4999] + 1
 word s = 0
 for i = 0, 19999, 997 do s += big[i] end
 print(s, ws[0], ws[4999], big[1])
+far long fl[3000]
+far fixed16 f16[] = {1.5, -2.25, 30000.5}
+far long li[] = {-1, 100000, 0x7FFFFFFF}
+for i = 0, 2999 do fl[i] = long(i) * 1000 end
+long ls = 0
+for i = 0, 2999, 7 do ls += fl[i] end
+f16[1] = f16[0] + f16[2]
+print(ls, fl[2998], li[0], li[2], f16[1])
+long n = 0
+for k = 65530, 65545 do n += 1 end
+for k = 2147483640, 2147483647 do n += 1 end
+print(n)
+for k = 100000, -100000, -40000 do write(k, " ") end
+for k = -2147483648, -2147483646 do write(k, " ") end
+long lo = 70000
+long hi = 69999
+for k = lo, hi do print("never") end
+print()
 byte buf[4]
 buf[2] = 9
 print(addr(buf) + 2 == addr(buf[2]), memory[addr(buf) + 2])
@@ -1532,7 +1550,55 @@ fn selfhost_assets_match_rust() {
         want.push((format!("a_t{n}.bin"), img.pixels.iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect()));
         files.insert(name.clone(), data.clone());
     }
-    // (.wav sounds: not on the Agon yet)
+    // .wav samples: 8/16 bit, 1..3 channels, other chunks, `data` first
+    let chunk = |id: &[u8], body: &[u8]| {
+        let mut c = id.to_vec();
+        c.extend((body.len() as u32).to_le_bytes());
+        c.extend(body);
+        if body.len() % 2 == 1 {
+            c.push(0);
+        }
+        c
+    };
+    let fmt = |ch: u16, rate: u32, bits: u16| {
+        let mut f = vec![];
+        f.extend(1u16.to_le_bytes());
+        f.extend(ch.to_le_bytes());
+        f.extend(rate.to_le_bytes());
+        f.extend((rate * (ch * bits / 8) as u32).to_le_bytes());
+        f.extend((ch * bits / 8).to_le_bytes());
+        f.extend(bits.to_le_bytes());
+        f
+    };
+    let riff = |chunks: Vec<Vec<u8>>| {
+        let body: Vec<u8> = chunks.concat();
+        let mut w = b"RIFF".to_vec();
+        w.extend((4 + body.len() as u32).to_le_bytes());
+        w.extend(b"WAVE");
+        w.extend(body);
+        w
+    };
+    let pcm = |n: usize, seed: u32| -> Vec<u8> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1103515245).wrapping_add(12345);
+                (x >> 16) as u8
+            })
+            .collect()
+    };
+    let wavs = vec![
+        ("m8.wav", crate::assets::encode_wav(11025, 1, 8, &pcm(301, 1))),
+        ("s16.wav", crate::assets::encode_wav(22050, 2, 16, &pcm(4000, 2))),
+        ("odd.wav", riff(vec![chunk(b"LIST", b"abc"), chunk(b"fmt ", &fmt(3, 8000, 16)), chunk(b"data", &pcm(3 * 2 * 77 + 1, 3))])),
+        ("first.wav", riff(vec![chunk(b"data", &pcm(999, 4)), chunk(b"fmt ", &fmt(2, 44100, 8))])),
+    ];
+    for (name, data) in &wavs {
+        n += 1;
+        list.push_str(&format!("w t{n} {name}\n"));
+        want.push((format!("a_t{n}.bin"), crate::assets::wav_to_sample(data).unwrap().bytes));
+        files.insert(name.to_string(), data.clone());
+    }
     // the declarations in a program: lexed, then the asset stage
     let mut prog = String::new();
     for line in list.lines() {
@@ -1602,9 +1668,28 @@ far byte big[20000]
 big[19999] = 5
 print(big[19999] + 1)
 "#,
+        r#"
+asset boom = "assets/boom.wav"
+asset hum = "assets/hum.wav"
+write(sample_playing(), " ")
+sample_play(boom)
+pause(30)
+write(sample_playing(), " ")
+pause(60)
+print(sample_playing())
+sample_loop(hum)
+pause(100)
+write(sample_playing(), " ")
+sample_stop()
+print(sample_playing())
+layer2_mode(L2_200)
+plot(5, 190, 0xE0)
+layer2_scroll(4, -10)
+print(point(9, 180), layer2_height())
+"#,
     ];
     let mut sd: Vec<(String, Vec<u8>)> = vec![];
-    for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png"] {
+    for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png", "boom.wav", "hum.wav"] {
         sd.push((format!("assets/{f}"), std::fs::read(ex.join("assets").join(f)).unwrap()));
     }
     let dir = std::env::temp_dir().join("lz80n_sh_assets");

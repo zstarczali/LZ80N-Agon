@@ -425,6 +425,28 @@ impl Vdp {
         }
     }
 
+    /// Move the graphics viewport's pixels (dir 0 right, 1 left, 2 down, 3 up).
+    fn gscroll(&mut self, dir: u8, n: i32) {
+        let (l, t, r, b) = self.gvp;
+        let (l, t) = (l.max(0), t.max(0));
+        let (r, b) = (r.min(self.width as i32 - 1), b.min(self.height as i32 - 1));
+        let (dx, dy) = match dir {
+            0 => (n, 0),
+            1 => (-n, 0),
+            2 => (0, n),
+            _ => (0, -n),
+        };
+        let w = self.width as usize;
+        let old = self.fb[self.draw].clone();
+        for y in t..=b {
+            for x in l..=r {
+                let (sx, sy) = (x - dx, y - dy);
+                let c = if sx < l || sx > r || sy < t || sy > b { self.bg } else { old[sy as usize * w + sx as usize] };
+                self.fb[self.draw][y as usize * w + x as usize] = c;
+            }
+        }
+    }
+
     fn clg(&mut self) {
         let (l, t, r, b) = self.gvp;
         let c = self.gbg;
@@ -618,6 +640,16 @@ impl Vdp {
                 }
             }
             11 | 12 => 8,
+            5 => {
+                // sample management: 2 = from a buffer: buffer; format [rate;]
+                if c.len() < 9 {
+                    return Ok(None);
+                }
+                match c[5] {
+                    2 => 9 + if c[8] & 8 != 0 { 2 } else { 0 },
+                    k => return Err(format!("VDU 23,0,$85,ch,5,{k}: not known to the test VDP")),
+                }
+            }
             k => return Err(format!("VDU 23,0,$85,ch,{k}: not known to the test VDP")),
         };
         Ok(Some(n))
@@ -843,6 +875,12 @@ impl Vdp {
                 if c[2] == 0 && (c[3] == 2 || c[3] == 3) {
                     let n = (c[4] as usize).div_ceil(8);
                     self.scroll(c[3] == 3, n);
+                }
+                // extent 2 = the graphics viewport: dir 0 right, 1 left,
+                // 2 down, 3 up by c[4] pixels; the VDP fills the strip with
+                // the text background colour
+                if c[2] == 2 && c[3] < 4 && c[4] > 0 {
+                    self.gscroll(c[3], c[4] as i32);
                 }
             }
             16 => self.cursor_flags = (self.cursor_flags & c[3]) ^ c[2],
