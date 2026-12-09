@@ -4,12 +4,15 @@
 //! Inline `asm` blocks are never touched: they are bracketed by
 //! `; asm begin` / `; asm end` comments and act as barriers.
 
+use std::collections::{HashMap, HashSet};
+
 pub fn optimize(code: &str) -> String {
     let mut lines: Vec<String> = code.lines().map(str::to_string).collect();
     loop {
         let before = lines.len();
         let mut changed = false;
         lines = pass(lines, &mut changed);
+        lines = reg_cache(lines, &mut changed);
         lines = thread_jumps(lines, &mut changed);
         lines = drop_unused_labels(lines, &mut changed);
         if !changed && lines.len() == before {
@@ -128,6 +131,230 @@ fn invert(cc: &str) -> Option<&'static str> {
         "po" => "pe",
         _ => return None,
     })
+}
+
+/// What a register is known to hold: a constant (or an address) or the
+/// contents of a labelled memory cell.
+#[derive(Clone, PartialEq, Debug)]
+enum Known {
+    Imm(String),
+    Mem(String),
+}
+
+/// The register cache: inside a basic block, follows what A, HL and DE hold
+/// and drops a load that would not change the register (`ld hl,(g_x)` when
+/// HL already holds g_x) and a store of a value that is already there. Only
+/// `ld` instructions are dropped, so the flags never change. Labels, calls,
+/// inline asm and any instruction it does not know forget everything; a
+/// store to memory forgets every register's memory cell.
+fn reg_cache(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
+    // 0: A, 1: HL, 2: DE
+    let mut st: [Option<Known>; 3] = [None, None, None];
+    let mut out = Vec::with_capacity(lines.len());
+    let mut in_asm = false;
+    // a label reached only by jumps (`jp`/`jr`, maybe conditional) keeps what
+    // all the ways in agree on, once every jump to it has been seen (forward
+    // jumps); any other use of its name (an address, a backward jump) forgets
+    let mut jumps_to: HashMap<String, usize> = HashMap::new();
+    let mut other_use: HashSet<String> = HashSet::new();
+    {
+        let mut asm_block = false;
+        for l in &lines {
+            let t = l.trim();
+            if t == "; asm begin" {
+                asm_block = true;
+            } else if t == "; asm end" {
+                asm_block = false;
+            }
+            let Some(c) = ins(l) else { continue };
+            let (mn, ops) = c.split_once(' ').map(|(m, o)| (m, o.trim())).unwrap_or((c, ""));
+            let target = if !asm_block && matches!(mn, "jp" | "jr") {
+                Some(ops.rsplit(',').next().unwrap_or("").trim())
+            } else {
+                None
+            };
+            for w in ops.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '.')) {
+                if w.is_empty() {
+                    continue;
+                }
+                if Some(w) == target {
+                    *jumps_to.entry(w.to_string()).or_default() += 1;
+                } else {
+                    other_use.insert(w.to_string());
+                }
+            }
+        }
+    }
+    // what the jumps seen so far bring to each label: (count, state)
+    let mut arriving: HashMap<String, (usize, [Option<Known>; 3])> = HashMap::new();
+    // can the previous instruction fall through to the next line?
+    let mut falls = true;
+    let meet = |a: &[Option<Known>; 3], b: &[Option<Known>; 3]| -> [Option<Known>; 3] {
+        let mut r: [Option<Known>; 3] = [None, None, None];
+        for k in 0..3 {
+            if a[k] == b[k] {
+                r[k] = a[k].clone();
+            }
+        }
+        r
+    };
+    let reg = |r: &str| match r {
+        "a" => Some(0),
+        "hl" => Some(1),
+        "de" => Some(2),
+        _ => None,
+    };
+    // the pair an 8-bit register belongs to (None: not tracked)
+    let pair8 = |r: &str| match r {
+        "a" => Some(0),
+        "h" | "l" => Some(1),
+        "d" | "e" => Some(2),
+        _ => None,
+    };
+    let is_regname = |r: &str| {
+        matches!(
+            r,
+            "a" | "b" | "c" | "d" | "e" | "h" | "l" | "i" | "r" | "bc" | "de" | "hl" | "ix" | "iy" | "sp" | "af"
+                | "ixh" | "ixl" | "iyh" | "iyl" | "mb"
+        )
+    };
+    // (X) with X a register (+ offset): through a pointer
+    let is_ptr = |x: &str| {
+        let x = x.trim();
+        ["hl", "de", "bc", "ix", "iy", "sp"].iter().any(|r| x == *r || x.starts_with(&format!("{r}+")) || x.starts_with(&format!("{r}-")))
+    };
+    for l in lines {
+        let t = l.trim();
+        if in_asm {
+            if t == "; asm end" {
+                in_asm = false;
+            }
+            out.push(l);
+            continue;
+        }
+        if t == "; asm begin" {
+            in_asm = true;
+            st = [None, None, None];
+            out.push(l);
+            continue;
+        }
+        if is_comment(&l) || t.is_empty() {
+            out.push(l);
+            continue;
+        }
+        let Some(cur) = ins(&l) else {
+            let name = t.strip_suffix(':').unwrap_or("");
+            // only the compiler's own labels: others may be entered from
+            // the runtime (`__main`, functions, interrupt handlers)
+            let all_seen = is_label(&l)
+                && name.starts_with("__L")
+                && !other_use.contains(name)
+                && arriving.get(name).map_or(0, |x| x.0) == jumps_to.get(name).copied().unwrap_or(0);
+            st = match (all_seen, arriving.remove(name)) {
+                (true, Some((_, js))) if falls => meet(&st, &js),
+                (true, Some((_, js))) => js,
+                (true, None) if falls => st,
+                _ => [None, None, None],
+            };
+            falls = true;
+            out.push(l);
+            continue;
+        };
+        let (mn, ops) = cur.split_once(' ').map(|(m, o)| (m, o.trim())).unwrap_or((cur, ""));
+        // a jump: what it brings to its label
+        if matches!(mn, "jp" | "jr") {
+            let target = ops.rsplit(',').next().unwrap_or("").trim().to_string();
+            let e = arriving.entry(target).or_insert_with(|| (0, st.clone()));
+            if e.0 > 0 {
+                e.1 = meet(&e.1, &st);
+            }
+            e.0 += 1;
+        }
+        falls = !(matches!(mn, "jp" | "jr") && !ops.contains(',') || mn == "ret" && ops.is_empty());
+        let (o1, o2) = ops.split_once(',').map(|(a, b)| (a.trim(), b.trim())).unwrap_or((ops, ""));
+        let forget_mem = |st: &mut [Option<Known>; 3]| {
+            for k in st.iter_mut() {
+                if matches!(k, Some(Known::Mem(_))) {
+                    *k = None;
+                }
+            }
+        };
+        let mut drop = false;
+        match mn {
+            "ld" => {
+                if let Some(d) = reg(o1) {
+                    let v = if let Some(x) = o2.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+                        if is_ptr(x) { None } else { Some(Known::Mem(x.to_string())) }
+                    } else if is_regname(o2) || o2.is_empty() {
+                        None
+                    } else {
+                        Some(Known::Imm(o2.to_string()))
+                    };
+                    if v.is_some() && st[d] == v {
+                        drop = true;
+                    } else {
+                        st[d] = v;
+                    }
+                } else if let Some(x) = o1.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+                    if is_ptr(x) {
+                        forget_mem(&mut st);
+                    } else if let Some(s) = reg(o2) {
+                        let m = Some(Known::Mem(x.to_string()));
+                        if st[s] == m {
+                            drop = true;
+                        } else {
+                            forget_mem(&mut st);
+                            st[s] = m;
+                        }
+                    } else {
+                        forget_mem(&mut st);
+                    }
+                } else if let Some(p) = pair8(o1) {
+                    st[p] = None;
+                } else if !matches!(o1, "b" | "c" | "bc") {
+                    st = [None, None, None];
+                }
+            }
+            "ex" if ops == "de,hl" => st.swap(1, 2),
+            "push" | "nop" | "scf" | "ccf" | "djnz" | "cp" | "bit" => {}
+            "or" | "and" if ops == "a" => {}
+            "pop" => match ops {
+                "hl" => st[1] = None,
+                "de" => st[2] = None,
+                "af" => st[0] = None,
+                "bc" => {}
+                _ => st = [None, None, None],
+            },
+            "jp" | "jr" | "ret" if ops.contains(',') || (mn == "ret" && !ops.is_empty()) => {}
+            // unconditional: nothing follows but a label, which sets the state
+            "jp" | "jr" if ops != "(hl)" && ops != "(ix)" && ops != "(iy)" => {}
+            "add" | "adc" | "sub" | "sbc" | "and" | "or" | "xor" | "inc" | "dec" | "neg" | "cpl" | "rla" | "rra"
+            | "rlca" | "rrca" | "mlt" | "srl" | "sra" | "sla" | "rl" | "rr" | "rlc" | "rrc" => {
+                // the register written: the first operand of the two-operand
+                // forms, the operand of inc/dec/shifts, A for the rest
+                let w = match mn {
+                    "neg" | "cpl" | "rla" | "rra" | "rlca" | "rrca" => "a",
+                    "add" | "adc" | "sbc" if !o2.is_empty() => o1,
+                    "sub" | "and" | "or" | "xor" => "a",
+                    _ => o1,
+                };
+                if let Some(r) = reg(w).or_else(|| pair8(w)) {
+                    st[r] = None;
+                } else if w.starts_with('(') {
+                    forget_mem(&mut st);
+                } else if !matches!(w, "b" | "c" | "bc") {
+                    st = [None, None, None];
+                }
+            }
+            _ => st = [None, None, None],
+        }
+        if drop {
+            *changed = true;
+        } else {
+            out.push(l);
+        }
+    }
+    out
 }
 
 fn ins(l: &str) -> Option<&str> {
@@ -283,6 +510,37 @@ fn pass(lines: Vec<String>, changed: &mut bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::optimize;
+
+    #[test]
+    fn register_cache() {
+        // a reload after other work, a constant loaded again, a store of what is there
+        let src = "    ld hl,(g_x)\n    ld de,5\n    ld (g_y),de\n    ld de,5\n    ld (g_x),hl\n    push hl\n    ld a,3\n    pop bc\n    ld a,3\n    ld hl,(g_x)\n    ret\n";
+        // DE then holds (g_y), not 5; after `ld (g_x),hl` HL holds (g_x)
+        assert_eq!(optimize(src), "    ld hl,(g_x)\n    ld de,5\n    ld (g_y),de\n    ld de,5\n    ld (g_x),hl\n    push hl\n    ld a,3\n    pop bc\n    ret\n");
+        // labels, calls and stores through pointers forget
+        let src = "    ld a,(g_n)\n__L1:\n    ld a,(g_n)\n    call f\n    ld a,(g_n)\n    ld (hl),a\n    ld a,(g_n)\n    ld hl,1\n    jp z,__L1\n    ld hl,1\n    ret\n";
+        assert_eq!(optimize(src), "    ld a,(g_n)\n__L1:\n    ld a,(g_n)\n    call f\n    ld a,(g_n)\n    ld (hl),a\n    ld a,(g_n)\n    ld hl,1\n    jp z,__L1\n    ret\n");
+        // ex de,hl swaps; an ALU op forgets its register; inline asm is left alone
+        let src = "    ld hl,(g_a)\n    ex de,hl\n    ld de,(g_a)\n    add hl,de\n    ld de,(g_a)\n    ; asm begin\n    ld de,(g_a)\n    ; asm end\n    ld de,(g_a)\n    ret\n";
+        assert_eq!(optimize(src), "    ld hl,(g_a)\n    ex de,hl\n    add hl,de\n    ; asm begin\n    ld de,(g_a)\n    ; asm end\n    ld de,(g_a)\n    ret\n");
+    }
+
+    #[test]
+    fn register_cache_labels() {
+        // if/else: both ways agree that HL holds (g_x), A differs
+        let src = "    ld hl,(g_x)\n    ld a,1\n    jp z,__L1\n    ld a,2\n__L1:\n    ld hl,(g_x)\n    ld a,2\n    ret\n";
+        assert_eq!(optimize(src), "    ld hl,(g_x)\n    ld a,1\n    jp z,__L1\n    ld a,2\n__L1:\n    ld a,2\n    ret\n");
+        // a backward jump (a loop): the label forgets
+        let src = "    ld hl,(g_x)\n__L1:\n    ld hl,(g_x)\n    ld (g_x),hl\n    jp nz,__L1\n    ret\n";
+        assert_eq!(optimize(src), "    ld hl,(g_x)\n__L1:\n    ld hl,(g_x)\n    jp nz,__L1\n    ret\n");
+        // a label whose address is taken, and one that is not the compiler's
+        let src = "    ld hl,(g_x)\n    jp z,__L1\n    ld de,__L1\n__L1:\n    ld hl,(g_x)\n    jp z,f_a\nf_a:\n    ld hl,(g_x)\n    ret\n";
+        assert_eq!(optimize(src), src);
+        // after an unconditional jump only the jumps count
+        let src = "    ld a,(g_n)\n    jp z,__L2\n    ld a,5\n    jp __L3\n__L2:\n    ld a,(g_n)\n__L3:\n    ld a,(g_n)\n    ret\n";
+        // (then `jp __L3` to the next line goes, and the labels with it)
+        assert_eq!(optimize(src), "    ld a,(g_n)\n    jp z,__L2\n    ld a,5\n__L2:\n    ld a,(g_n)\n    ret\n");
+    }
 
     #[test]
     fn rules() {

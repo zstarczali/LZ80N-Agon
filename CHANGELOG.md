@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.2.0 — 2026-12-08
+
+* A whole element of a `far` array of structs can be copied:
+  `Enemy e = enemies[i]`, `enemies[i] = e`, `enemies[i] = {1, 2}`,
+  `enemies[j] = enemies[i]` (a 24-bit block copy).
+* Three samples at once: `sample_play(s, voice)`, `sample_loop(s, voice)`,
+  `sample_stop(voice)`, `sample_playing(voice)`, voices 0–2 on audio
+  channels 9–11. Without a voice, play and loop use voice 0, and stop and
+  playing mean all three.
+* `scroll.lz80n` plays the engine and the explosions on their own voices.
+* `far` arrays of strings, and of structs with string fields:
+  `far string lines[1000]`, with initialisers too.
+* A new example, `fireworks.lz80n`: 3000 sparks in a `far` array of structs.
+* The optimiser keeps track of what A, HL and DE hold and leaves out loads
+  of values that are still there (also where the two ways of an `if` meet)
+  and stores of values that are already in place: programs are 0.5–2%
+  smaller and a little faster; the compiler on the Agon is 6 KB smaller.
+
+## 1.1.0 — 2026-12-08
+
+* `far` arrays of `long` and `fixed16` (with initialisers too).
+* `for` loops count in `long` when a bound is a `long`:
+  `for i = 0, 1000000, 1000 do`. They never run over, like the others.
+* The compiler on the Agon compiles about twice as fast: the core of the
+  runtime comes assembled (`lib/rt_core.bin`), so the assembler no longer
+  assembles its ~1950 lines with every program (a small program: 0.9 s
+  instead of 2.2 s in the assembler).
+* Samples: `asset s = "file.wav"` (8/16-bit PCM, mono or stereo, up to
+  65535 Hz), `sample_play`, `sample_loop`, `sample_stop`, `sample_playing`.
+  They play on audio channel 9, beside the sound module's channels.
+* A new screen mode, `L2_200`: 320 × 200 in 64 colours (25 text rows).
+* `layer2_scroll(dx, dy)`: the VDP moves the picture; the strip that comes
+  in gets the colour of the last `layer2_clear`.
+* A new example, `scroll.lz80n`: a scrolling landscape with samples.
+* `far` arrays of structs: `far Enemy e[2000]`, used a field at a time
+  (`e[i].x += 2`, `e[i].path[k]`), with initialisers and field defaults.
+  The self-hosted compiler had them half way: their fields now get 24-bit
+  addresses, array fields too.
+
 ## 1.0.1 — 2026-12-07
 
 * The macOS packages unpack again: the Finder icon of `lz80nc` is at most

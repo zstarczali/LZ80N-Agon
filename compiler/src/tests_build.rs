@@ -108,9 +108,9 @@ fn next_hardware_errors() {
         ("nextreg[7] = 3", "are not available on the Agon"),
         ("byte x = port[254]", "are not available on the Agon"),
         ("copper_start()", "the copper module is not available on the Agon"),
-        ("sample_stop()", "`sample_stop` is not available on the Agon"),
+        ("music_stop()", "`music_stop` is not available on the Agon"),
         ("interrupt raster(96)\n    print(1)\nend", "raster interrupts are not available on the Agon"),
-        ("asset snd = \"../examples/assets/x.wav\"", "not available on the Agon"),
+        ("asset snd = \"../examples/assets/x.pt3\"", "not available on the Agon"),
         ("asm\n    nextreg $07,3\nend", ""),
     ] {
         match agon(src) {

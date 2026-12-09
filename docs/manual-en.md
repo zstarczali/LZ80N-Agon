@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.0.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.2.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -188,7 +188,7 @@ inside a method).
 
 **Built-in functions** (implemented by the compiler)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing`
 
 **Standard library names** (functions, types and constants written in LZ80N).
 They are reserved in **every** program, even one that does not use the
@@ -197,7 +197,7 @@ module, so a name never changes meaning when a program starts to use it:
 | Module | Names |
 |--------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
-| graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `TRANSPARENT` `L2_256` `L2_320` `L2_640` |
+| graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | palette | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (and the other `PAL_` names) |
 | sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
 | file | the names starting with `file_` and `FILE_` |
@@ -470,6 +470,8 @@ end
 * The step must be a non-zero constant.
 * A loop never "runs over": `for i = 0, 255` on a `byte` runs exactly 256
   times, and `for i = 3, 2` does not run at all.
+* A bound of type `long` (or a constant beyond `word`) makes the loop count
+  in `long`: `for i = 0, 1000000, 1000 do`.
 * `break` leaves the innermost loop.
 
 ---
@@ -834,8 +836,9 @@ plot(byte(x), byte(y), c)
 * `print`, `write`, `str()` and `..` show `long` in full and `fixed16` with
   up to four decimals. `abs`, `min`, `max` and `clamp` work too.
 * `long` and `fixed16` can be variables, array elements (with
-  initialisers), struct fields, parameters and return values. Not yet:
-  `far` arrays of them, and `for` loops counting in `long` (use `while`).
+  initialisers), `far` array elements, struct fields, parameters and return
+  values. A `for` loop counts in `long` when a bound is a `long`
+  (`fixed16` loops need `while`).
 * Speed: addition and comparison take a few dozen cycles; multiplication
   and division are runtime routines (the multiplication uses the eZ80's
   `MLT`), much faster when both values fit in 16 bits. Prefer 16-bit types
@@ -985,7 +988,8 @@ green and both bits of blue (RRGGBB). `TRANSPARENT` (`$E3`) draws black.
 | `draw_image(img, x, y)` | draw a picture (see 16.1) |
 | `draw_image_part(img, x, y, sx, sy, w, h)` | draw the `w` × `h` part of a picture at (`sx`, `sy`), e.g. one tile (16.1) |
 | `layer2_flip()` | double buffering: show the picture drawn so far, draw into the other buffer |
-| `layer2_mode(m)` | `L2_256`, `L2_320` or `L2_640` (14.1) |
+| `layer2_mode(m)` | `L2_256`, `L2_320`, `L2_640` or `L2_200` (14.1) |
+| `layer2_scroll(dx, dy)` | move the picture `dx` pixels right (left if negative) and `dy` down (up) (14.2) |
 | `layer2_width()` / `layer2_height()` → word | size of the current mode |
 | `layer2_visible(on)` | accepted for completeness: the screen is always shown |
 
@@ -1021,8 +1025,9 @@ screen mode. Sprites are drawn over the graphics and the text.
 layer2_mode(L2_256)        -- 256 x 192 in the middle of the 320 x 240 screen (the default)
 layer2_mode(L2_320)        -- 320 x 240, the whole screen
 layer2_mode(L2_640)        -- 640 x 240
+layer2_mode(L2_200)        -- 320 x 200, the whole screen (70 Hz)
 word w = layer2_width()    -- 256, 320 or 640
-word h = layer2_height()   -- 192 or 240
+word h = layer2_height()   -- 192, 240 or 200
 ```
 
 * Every drawing call works in every mode: x goes up to 639. Shapes are
@@ -1032,9 +1037,28 @@ word h = layer2_height()   -- 192 or 240
   twice the radius across (`fill_ellipse(x, y, 2 * r, r, c)`).
 * 640 × 240 has no double-buffered version: `layer2_flip` there draws
   straight onto the screen.
+* 320 × 200 has 25 text rows, the other modes 30; `at` stops at the last
+  row.
 * Changing the mode clears the screen.
+* All modes have the 64 colours; the Agon has no mode with more.
 
 The example `hires.lz80n` switches between the two wide modes.
+
+### 14.2 Scrolling
+
+```lua
+layer2_scroll(-2, 0)       -- everything 2 pixels to the left
+layer2_scroll(0, 8)        -- 8 pixels down
+```
+
+The VDP moves the pixels itself, which is much faster than drawing the
+picture again: a scrolling game moves the screen, then draws only the strip
+that came in. The strip gets the colour of the last `layer2_clear` (black
+after a mode change). Text on the screen moves with the picture: write it
+again afterwards. `dx` and `dy` are `sbyte` (-128…127). In a
+double-buffered screen only the buffer being drawn moves.
+
+`examples/scroll.lz80n` scrolls a landscape in 320 × 200, with samples.
 
 ---
 
@@ -1093,6 +1117,7 @@ is relative to the source file.
   Transparent pixels (alpha < 128) stay transparent.
 * `.spr`: raw 8-bit `RRRGGGBB` sprite patterns (256 bytes each, `$E3`
   transparent).
+* `.wav`: a sample (17.3).
 
 **Pictures**
 
@@ -1280,6 +1305,40 @@ command stream cannot be used from an interrupt. A game that calls
 
 See `examples/sound.lz80n`.
 
+### 17.3 Samples
+
+```lua
+asset boom = "assets/boom.wav"
+asset engine = "assets/engine.wav"
+
+sample_play(boom)            -- once
+sample_loop(engine)          -- over and over
+if sample_playing() then ... end
+sample_stop()
+
+sample_loop(engine, 0)       -- three voices: 0, 1 and 2
+sample_play(boom, 1)         -- the engine goes on
+if sample_playing(1) then ... end
+sample_stop(0)               -- only the engine
+```
+
+* A sample is a `.wav` file: uncompressed PCM, 8 or 16 bit, mono or stereo,
+  up to 65535 Hz. The compiler makes it 8-bit mono (the channels mixed) and
+  keeps its rate; the VDP plays it at that rate.
+* Its bytes are stored after the program code, not in the data segment.
+  The first `sample_play` or `sample_loop` sends it to the VDP (a long
+  sample takes a moment); after that starting it is a few VDP commands.
+* Three samples can sound at once, one on each **voice** (0, 1, 2; the
+  last argument, 0 if it is left out). A new sample on a voice replaces
+  the one playing there. The voices are audio channels 9, 10 and 11, so
+  the sound effects and tunes of 17.1 and 17.2 play alongside them.
+* `sample_playing(v)` is true while the sample started by `sample_play` on
+  voice `v` has not reached its end (counted in frames), and after
+  `sample_loop` until `sample_stop(v)`. Without a voice, `sample_playing()`
+  asks about all three and `sample_stop()` stops all three.
+* Memory: a second at 8000 Hz takes 8000 bytes. 8000–16000 Hz is plenty
+  for effects.
+
 ---
 
 ## 18. The frame interrupt
@@ -1336,8 +1395,10 @@ level[y][x + 1] += level[y][x]
 scores[i] = scores[i - 1] + 10
 ```
 
-* Element types: `byte`, `sbyte`, `word`, `sword`, `fixed`, `bool`; one or
-  more dimensions; at most 64 KB per array. Declared at the top level.
+* Element types: `byte`, `sbyte`, `word`, `sword`, `fixed`, `long`,
+  `fixed16`, `bool`, `string` and structs (see below); one or more
+  dimensions; at most 64 KB per array (a string takes 65 bytes, so at most
+  1008 of them). Declared at the top level.
 * The arrays follow the program in memory, up to `$0AF000` (the end of the
   Agon's memory is kept for MOS and for `file_run`). The values of an
   initialiser are part of the `.bin` file; arrays without one are cleared
@@ -1351,6 +1412,47 @@ scores[i] = scores[i - 1] + 10
   frame interrupt's handler may use `far` arrays too.
 * A `far` element cannot be passed by reference or used with `addr()`; a
   whole row (`level[y]`) cannot be used on its own.
+
+**Strings.** A `far` string is used like any string; reading it copies it
+into a temporary first, so it costs a 65-byte copy:
+
+```lua
+far string lines[] = {"You are in a hall.", "A door leads north."}
+far string log[1000]
+
+log[n] = "turn " .. n
+print(lines[room])
+if find(log[k], "door") ~= NOT_FOUND then ... end
+```
+
+**Arrays of structs.** Any struct can be a `far` element:
+
+```lua
+struct Enemy
+    sword x
+    sword y
+    byte hp = 3
+    byte path[8]
+end
+
+far Enemy enemies[2000]                  -- 2000 * 13 bytes
+far Enemy bosses[] = {{100, 50, 20}, {200, 50, 30}}
+
+enemies[i].x += 2
+enemies[i].path[k] = dir
+if enemies[i].hp == 0 then ... end
+```
+
+* The fields are read and assigned one at a time (`enemies[i].x`), or a
+  whole element is copied: `Enemy e = enemies[i]`, `enemies[i] = e`,
+  `enemies[i] = {10, 20}`, `enemies[j] = enemies[i]`. When a loop changes
+  several fields, copying the element out and back is faster than a 24-bit
+  address for every field (see `examples/fireworks.lz80n`).
+* An element cannot be passed to a function or given a method call: copy it
+  into an ordinary variable first.
+* Field defaults (`byte hp = 3`) are the starting values, so such an array
+  is part of the `.bin` file like one with an initialiser (unless it is
+  `far noinit`).
 
 ### 19.2 Files on the SD card
 
@@ -1517,14 +1619,13 @@ and checks the output, the screen and the VDP commands sent.
 
 Not supported yet:
 
-* more than 64 KB of variables, strings and the stack together (big tables
-  belong in `far` arrays, 19.1)
-* `far` arrays of `long` and `fixed16`, `for` loops counting in `long`
-* digital samples and tracker music
+* more than 64 KB of variables, strings and the stack together (big tables,
+  strings and arrays of structs belong in `far` arrays, 19.1)
+* tracker music (`.pt3`)
 
-Planned: a pre-assembled runtime for the compiler on the Agon (faster
-compiling there), more VDP features (more screen modes and colours), and
-register allocation in the code generator.
+Planned: an intermediate representation and register allocation in the
+code generator (a register cache in the optimiser already drops the loads
+of values that are still in a register).
 
 ---
 
@@ -1537,11 +1638,12 @@ register allocation in the code generator.
 | `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
-| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
+| `sample_play`, `sample_loop`, `sample_stop`, `sample_playing` | 17.3 |
 | `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` arrays | 19 |
 | `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec`, `file_run` | 19.2 |
 | `len`, `sub`, `find`, `val`, `str`, `asc`, `chr`, `upper`, `lower` | 9 |
@@ -1558,7 +1660,7 @@ register allocation in the code generator.
 | `NOT_FOUND` | 255 |
 | `TRANSPARENT` | `$E3` |
 | `PAL_LAYER2` | the palette |
-| `L2_256 L2_320 L2_640` | screen modes |
+| `L2_256 L2_320 L2_640 L2_200` | screen modes |
 | `FILE_READ FILE_WRITE FILE_APPEND FILE_ERROR FILE_EOF` | files |
 
 ### 24.3 Example programs
@@ -1574,6 +1676,8 @@ register allocation in the code generator.
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, double buffering |
 | `palette.lz80n` | colour cycling |
 | `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
+| `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
+| `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
@@ -1719,8 +1823,8 @@ the word under the cursor.
 ### 25.2 The stages
 
 The compiler runs as stages, each a MOS program that starts the next one:
-`lexer.bin` (tokens, includes and modules) -> `assets.bin` (pictures and
-sprite patterns; only when the program has assets) -> `codegen.bin` (the
+`lexer.bin` (tokens, includes and modules) -> `assets.bin` (pictures,
+sprite patterns and samples; only when the program has assets) -> `codegen.bin` (the
 assembly, `out.asm`) -> `asm.bin` (`out.bin`). By hand, without the IDE:
 save the program as `in.lz80n`, then
 
@@ -1731,8 +1835,9 @@ run
 
 Errors go to `codegen.err`, `asm.err` or `assets.err`; `build.log` has the
 messages of the stages, which also appear on the screen. A small program
-takes about 3 seconds (plus loading the stages from the SD card), most of
-it in the assembler, which assembles the runtime with every program. Only
+takes about 1.5 seconds (plus loading the stages from the SD card). The
+core of the runtime comes assembled (`lib/rt_core.bin`), so the assembler
+assembles only the program and the parts of the runtime it uses. Only
 the functions the program can call are compiled (a module has many it does
 not use), and the standard modules come lexed (`lib/*.tok`).
 

@@ -987,6 +987,24 @@ ws[0] = ws[4999] + 1
 word s = 0
 for i = 0, 19999, 997 do s += big[i] end
 print(s, ws[0], ws[4999], big[1])
+far long fl[3000]
+far fixed16 f16[] = {1.5, -2.25, 30000.5}
+far long li[] = {-1, 100000, 0x7FFFFFFF}
+for i = 0, 2999 do fl[i] = long(i) * 1000 end
+long ls = 0
+for i = 0, 2999, 7 do ls += fl[i] end
+f16[1] = f16[0] + f16[2]
+print(ls, fl[2998], li[0], li[2], f16[1])
+long n = 0
+for k = 65530, 65545 do n += 1 end
+for k = 2147483640, 2147483647 do n += 1 end
+print(n)
+for k = 100000, -100000, -40000 do write(k, " ") end
+for k = -2147483648, -2147483646 do write(k, " ") end
+long lo = 70000
+long hi = 69999
+for k = lo, hi do print("never") end
+print()
 byte buf[4]
 buf[2] = 9
 print(addr(buf) + 2 == addr(buf[2]), memory[addr(buf) + 2])
@@ -1007,6 +1025,113 @@ while c ~= FILE_EOF do
 end
 file_close(h)
 print(got, file_delete("t.txt"), file_open("t.txt", FILE_READ) == FILE_ERROR)
+"#,
+        r#"
+struct Vec2
+    sword x
+    sword y
+end
+struct Enemy
+    Vec2 pos
+    byte hp = 3
+    long score
+    bool alive
+    byte hist[4]
+end
+far Enemy e[2000]
+far Enemy boss[2][3] = {{{{1, 2}, 9, 100000, true}}, {{{0, 0}}, {{-5, 6}, 7}}}
+for i = 0, 1999 do
+    e[i].pos.x = sword(i) - 1000
+    e[i].pos.y = sword(i % 7)
+    e[i].score = long(i) * 1000
+    e[i].alive = i % 3 == 0
+    e[i].hist[i % 4] = byte(i)
+end
+long sum = 0
+word n = 0
+for i = 0, 1999 do
+    if e[i].alive then
+        sum += e[i].score
+        n += 1
+    end
+end
+print(sum, n)
+print(e[1999].pos.x, e[1999].pos.y, e[5].hp, e[1999].hist[3], e[1998].hist[3])
+e[7].hp -= 1
+e[7].pos.x += 30
+print(e[7].hp, e[7].pos.x)
+byte j = 1
+print(boss[0][0].pos.x, boss[0][0].pos.y, boss[0][0].hp, boss[0][0].score, boss[0][0].alive)
+print(boss[j][1].pos.x, boss[j][1].pos.y, boss[j][1].hp, boss[j][0].hp, boss[j][2].alive)
+struct Cell
+    byte a
+    word b
+end
+far Cell c[3][4] = {{{1, 2}, {3, 4}}, {{5, 600}}}
+far noinit Cell z[10]
+byte k = 2
+c[k][3].b = 999
+z[k].b = 7
+print(c[0][1].a, c[0][1].b, c[1][0].b, c[2][3].b, c[1][1].a, z[2].b)
+"#,
+        r#"
+far string rooms[] = {"Hall", "Kitchen", "a very long room name that goes on and on past the sixty four limit!"}
+far string notes[1000]
+struct Item
+    string name
+    byte weight = 2
+end
+far Item items[500]
+far Item start[] = {{"lamp", 3}, {"key"}}
+word i = 999
+notes[i] = "note " .. i
+notes[0] = rooms[1] .. "!"
+items[499].name = upper(start[0].name)
+Item it = start[1]
+items[7] = it
+string s = notes[i]
+print(rooms[0], len(rooms[2]), notes[999], notes[0], s == notes[i])
+print(items[499].name, items[499].weight, items[7].name, items[7].weight, len(notes[5]))
+print(sub(rooms[1], 0, 3), find(notes[0], "!"), notes[0] < rooms[0])
+"#,
+        r#"
+struct V
+    sword x
+    sword y
+end
+struct Ship
+    V pos
+    byte hp = 5
+    long score
+end
+function make(sword x) -> Ship
+    Ship s = {{x, x * 2}, 9, 70000}
+    return s
+end
+far Ship fleet[1000]
+far noinit Ship spare[4]
+Ship a = {{1, 2}, 3, 123456}
+word i = 999
+fleet[i] = a                    -- in
+Ship b = fleet[i]               -- out (a declaration)
+print(b.pos.x, b.pos.y, b.hp, b.score)
+spare[2] = fleet[999]           -- far to far
+fleet[0] = {{-7, 8}}            -- a constant list (hp: its default)
+fleet[1] = make(40)             -- a function's value
+V v = {11, 12}
+fleet[2].pos = v                -- a struct field
+v = fleet[0].pos
+function show(Ship s)
+    print(s.pos.x, s.pos.y, s.hp, s.score)
+end
+Ship c
+c = spare[2]
+show(c)
+c = fleet[0]
+show(c)
+c = fleet[1]
+show(c)
+print(v.x, v.y, fleet[2].pos.x, fleet[2].pos.y, fleet[2].hp, fleet[3].hp)
 "#,
     ];
     for (i, src) in programs.iter().enumerate() {
@@ -1532,7 +1657,55 @@ fn selfhost_assets_match_rust() {
         want.push((format!("a_t{n}.bin"), img.pixels.iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect()));
         files.insert(name.clone(), data.clone());
     }
-    // (.wav sounds: not on the Agon yet)
+    // .wav samples: 8/16 bit, 1..3 channels, other chunks, `data` first
+    let chunk = |id: &[u8], body: &[u8]| {
+        let mut c = id.to_vec();
+        c.extend((body.len() as u32).to_le_bytes());
+        c.extend(body);
+        if body.len() % 2 == 1 {
+            c.push(0);
+        }
+        c
+    };
+    let fmt = |ch: u16, rate: u32, bits: u16| {
+        let mut f = vec![];
+        f.extend(1u16.to_le_bytes());
+        f.extend(ch.to_le_bytes());
+        f.extend(rate.to_le_bytes());
+        f.extend((rate * (ch * bits / 8) as u32).to_le_bytes());
+        f.extend((ch * bits / 8).to_le_bytes());
+        f.extend(bits.to_le_bytes());
+        f
+    };
+    let riff = |chunks: Vec<Vec<u8>>| {
+        let body: Vec<u8> = chunks.concat();
+        let mut w = b"RIFF".to_vec();
+        w.extend((4 + body.len() as u32).to_le_bytes());
+        w.extend(b"WAVE");
+        w.extend(body);
+        w
+    };
+    let pcm = |n: usize, seed: u32| -> Vec<u8> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1103515245).wrapping_add(12345);
+                (x >> 16) as u8
+            })
+            .collect()
+    };
+    let wavs = vec![
+        ("m8.wav", crate::assets::encode_wav(11025, 1, 8, &pcm(301, 1))),
+        ("s16.wav", crate::assets::encode_wav(22050, 2, 16, &pcm(4000, 2))),
+        ("odd.wav", riff(vec![chunk(b"LIST", b"abc"), chunk(b"fmt ", &fmt(3, 8000, 16)), chunk(b"data", &pcm(3 * 2 * 77 + 1, 3))])),
+        ("first.wav", riff(vec![chunk(b"data", &pcm(999, 4)), chunk(b"fmt ", &fmt(2, 44100, 8))])),
+    ];
+    for (name, data) in &wavs {
+        n += 1;
+        list.push_str(&format!("w t{n} {name}\n"));
+        want.push((format!("a_t{n}.bin"), crate::assets::wav_to_sample(data).unwrap().bytes));
+        files.insert(name.to_string(), data.clone());
+    }
     // the declarations in a program: lexed, then the asset stage
     let mut prog = String::new();
     for line in list.lines() {
@@ -1602,9 +1775,35 @@ far byte big[20000]
 big[19999] = 5
 print(big[19999] + 1)
 "#,
+        r#"
+asset boom = "assets/boom.wav"
+asset hum = "assets/hum.wav"
+write(sample_playing(), " ")
+sample_play(boom)
+pause(30)
+write(sample_playing(), " ")
+pause(60)
+print(sample_playing())
+sample_loop(hum)
+pause(100)
+write(sample_playing(), " ")
+sample_stop()
+print(sample_playing())
+sample_play(boom, 1)
+byte vv = 2
+sample_loop(hum, vv)
+write(sample_playing(0), sample_playing(1), sample_playing(vv), " ")
+sample_stop(2)
+pause(120)
+print(sample_playing(1), sample_playing(2), sample_playing())
+layer2_mode(L2_200)
+plot(5, 190, 0xE0)
+layer2_scroll(4, -10)
+print(point(9, 180), layer2_height())
+"#,
     ];
     let mut sd: Vec<(String, Vec<u8>)> = vec![];
-    for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png"] {
+    for f in ["sprites.png", "ships.png", "test_tmp.spr", "landscape.png", "badge.png", "boom.wav", "hum.wav"] {
         sd.push((format!("assets/{f}"), std::fs::read(ex.join("assets").join(f)).unwrap()));
     }
     let dir = std::env::temp_dir().join("lz80n_sh_assets");

@@ -1,6 +1,6 @@
 -- selfhost/asset_info.lz80n - what an asset file holds, from its header
--- (included by codegen.lz80n and assets.lz80n): the size of a PNG. The
--- rules are those of compiler/src/assets.rs.
+-- (included by codegen.lz80n and assets.lz80n): the size of a PNG, the
+-- format of a WAV. The rules are those of compiler/src/assets.rs.
 
 byte ai_fh = 255            -- the open file
 bool ai_bad = false
@@ -84,5 +84,102 @@ function png_header() -> bool
     end
     ai_wid = word(w)
     ai_hgt = word(h)
+    return true
+end
+
+-- ---- WAV: the `fmt ` and `data` chunks (compiler/src/assets.rs
+-- wav_to_sample): after wav_header() the file is at the PCM data
+
+word wav_rate = 0
+word wav_ch = 0
+word wav_bits = 0
+long wav_n = 0              -- sample frames (one value per channel each)
+
+function ai_rd16le() -> word
+    word lo = ai_rd()
+    return word(ai_rd()) << 8 | lo
+end
+
+function ai_rd32le() -> long
+    long lo = ai_rd16le()
+    return long(ai_rd16le()) << 16 | lo
+end
+
+function ai_tag(string t) -> bool
+    bool same = true
+    for i = 0, 3 do
+        if ai_rd() ~= asc(t, i) then same = false end
+    end
+    return same
+end
+
+function wav_header() -> bool
+    long size = file_size(ai_fh)
+    if size < 12 or not ai_tag("RIFF") then
+        ai_fail("not a .wav file")
+        return false
+    end
+    ai_rd32le()
+    if not ai_tag("WAVE") then
+        ai_fail("not a .wav file")
+        return false
+    end
+    long pos = 12
+    long data_at = -1
+    long data_len = 0
+    bool fmt_ = false
+    word format = 0
+    long rate = 0
+    while pos + 8 <= size and not ai_bad do
+        byte c0 = ai_rd()
+        byte c1 = ai_rd()
+        byte c2 = ai_rd()
+        byte c3 = ai_rd()
+        long n = ai_rd32le()
+        long body = n
+        if pos + 8 + body > size then body = size - pos - 8 end
+        if c0 == 'f' and c1 == 'm' and c2 == 't' and c3 == ' ' and body >= 16 then
+            fmt_ = true
+            format = ai_rd16le()
+            wav_ch = ai_rd16le()
+            rate = ai_rd32le()
+            ai_rd32le()
+            ai_rd16le()
+            wav_bits = ai_rd16le()
+        elseif c0 == 'd' and c1 == 'a' and c2 == 't' and c3 == 'a' then
+            data_at = pos + 8
+            data_len = body
+        end
+        pos += 8 + n + (n & 1)
+        if pos < size then file_seek(ai_fh, pos) end
+    end
+    if ai_bad then return false end
+    if not fmt_ then
+        ai_fail("no `fmt ` chunk")
+        return false
+    end
+    if data_at < 0 then
+        ai_fail("no `data` chunk")
+        return false
+    end
+    if format ~= 1 or not (wav_bits == 8 or wav_bits == 16) or wav_ch == 0 then
+        ai_fail("only uncompressed 8 or 16 bit PCM is supported (format " .. format .. ", " .. wav_bits .. " bits)")
+        return false
+    end
+    if wav_ch > 255 then
+        ai_fail("too many channels")
+        return false
+    end
+    if rate == 0 or rate > 65535 then
+        ai_fail("the sample rate is " .. rate .. " Hz; at most 65535 Hz")
+        return false
+    end
+    wav_rate = word(rate)
+    wav_n = data_len / (long(wav_ch) * (wav_bits / 8))
+    if wav_n == 0 then
+        ai_fail("the sample is empty")
+        return false
+    end
+    file_seek(ai_fh, data_at)
     return true
 end

@@ -3,9 +3,10 @@
 -- Reads tokens.bin (lexer.lz80n), parses it (parser_core.lz80n) and writes
 -- the eZ80 ADL assembly of the program to out.asm, ready for asm.lz80n.
 -- The runtime library comes from files on the SD card (lib/, written by
--- `lz80nc --export-selfhost`): rt_start.asm (startup code), rt_lib.asm
--- (runtime routines), rt_long.asm (32-bit routines) and the optional
--- parts. On an error codegen.err holds `error LINE:COL message`.
+-- `lz80nc --export-selfhost`): rt_core.asm (the startup code, the
+-- routines and their variables, assembled once: rt_core.bin and the
+-- addresses of its names), rt_link.asm (the core's links to the program),
+-- rt_long.asm (32-bit routines) and the optional parts. On an error codegen.err holds `error LINE:COL message`.
 --
 -- It is not a copy of compiler/src/codegen.rs: it makes simpler code (no
 -- optimisation), but the same labels (g_ p_ l_ f_ s_), the same calling
@@ -1290,6 +1291,7 @@ end
 -- the Agon: HL is the 24-bit address of a far element (its loads and
 -- stores take `.lil`)
 bool pl_far = false
+bool far_whole = false      -- gen_place may give a whole far struct (to copy it)
 
 -- push the value of type t (HL / DE:HL)
 function push_val(byte t)
@@ -1559,27 +1561,83 @@ function flatten(word v, word init) -> bool
     return true
 end
 
--- HL = byte offset of element e (an index chain) in its far array
-function gen_far_off(word e)
+-- HL = byte offset of part e (indexes and fields) in its far array;
+-- false: none written (the offset is 0)
+function gen_far_off(word e) -> bool
     word base = n1[e]
+    if nk[e] == E_FIELD then
+        bool d = gen_far_off(base)
+        place_type(base)
+        word f = field_find(pt_ty - TY_STRUCT, n2[e])
+        if f == 0 or tabw[W_FD_OFF + f] == 0 then return d end
+        if d then os("    ld de,") else os("    ld hl,") end
+        odec(tabw[W_FD_OFF + f])
+        onl()
+        if d then oi("add hl,de") end
+        return true
+    end
+    if nk[e] ~= E_INDEX then return false end
     place_type(base)
     long stride = long(tstore(pt_ty)) * view_elems(pt_dv)
-    if nk[base] == E_INDEX then
-        gen_far_off(base)
-        oi("push hl")
-        gen(n2[e], 2, false)
-        scale_n(word(stride))
-        oi("pop de")
-        oi("add hl,de")
-        return
-    end
+    bool d2 = gen_far_off(base)
+    if d2 then oi("push hl") end
     gen(n2[e], 2, false)
     scale_n(word(stride))
+    if d2 then
+        oi("pop de")
+        oi("add hl,de")
+    end
+    return true
 end
 
--- the far array an index chain is into (0: none)
+-- HL = the 24-bit address of part e of far array fs
+function gen_far_place(word e, word fs)
+    if not gen_far_off(e) then oi("ld hl,0") end
+    os("    ld.lil de,far_")
+    otok(sname[fs])
+    onl()
+    oi("call rt_far_addr")
+    pl_far = true
+    place_type(e)
+    pl_ty = pt_ty
+    pl_len = pt_len
+    pl_dv = pt_dv
+    if (is_struct(pl_ty) and not far_whole) or pl_len ~= 0 then
+        if fail_node(e) then msg("a `far` struct is copied whole or used a field at a time: `a[i].x`") end
+    end
+end
+
+-- HL (a 16-bit address in the data segment) -> 24 bits
+function hl_to_24()
+    oi("ld.lil de,$040000")
+    oi("call rt_far_addr")
+end
+
+-- copy struct type t from the 24-bit address on the stack to the 24-bit one in HL
+function far_copy(byte t)
+    far_copy_n(tabw[W_ST_SIZE + (t - TY_STRUCT)])
+end
+
+-- copy n bytes from the 24-bit address on the stack to the 24-bit one in HL
+function far_copy_n(word n)
+    oi("pop de")
+    oi("ex de,hl")
+    os("    ld.lil bc,")
+    odec(n)
+    onl()
+    oi("ldir.lil")
+end
+
+-- HL = the 24-bit address of the whole far struct e
+function far_struct_place(word e)
+    far_whole = true
+    gen_place(e)
+    far_whole = false
+end
+
+-- the far array an index and field chain is into (0: none)
 function far_root(word e) -> word
-    while nk[e] == E_INDEX do e = n1[e] end
+    while nk[e] == E_INDEX or nk[e] == E_FIELD do e = n1[e] end
     if nk[e] ~= E_NAME or is_self(n1[e]) then return 0 end
     word s = lookup(n1[e])
     if s ~= 0 and spage[s] ~= 0 and sk[s] ~= SK_CONST then return s end
@@ -1703,20 +1761,15 @@ function gen_place(word e)
         long stride = long(tstore(pt_ty)) * view_elems(pt_dv)
         word fs = far_root(e)
         if fs ~= 0 then
-            gen_far_off(e)
-            os("    ld.lil de,far_")
-            otok(sname[fs])
-            onl()
-            oi("call rt_far_addr")
-        else
-            gen(n2[e], 2, false)
-            scale_n(word(stride))
-            oi("push hl")
-            gen_place(base)
-            oi("pop de")
-            oi("add hl,de")
+            gen_far_place(e, fs)
+            return
         end
-        pl_far = fs ~= 0
+        gen(n2[e], 2, false)
+        scale_n(word(stride))
+        oi("push hl")
+        gen_place(base)
+        oi("pop de")
+        oi("add hl,de")
         place_type(e)
         pl_ty = pt_ty
         pl_len = pt_len
@@ -1724,6 +1777,15 @@ function gen_place(word e)
         return
     end
     if k == E_FIELD then
+        word ffs = far_root(e)
+        if ffs ~= 0 then
+            if not place_type(n1[e]) or not is_struct(pt_ty) or pt_len ~= 0 or field_find(pt_ty - TY_STRUCT, n2[e]) == 0 then
+                if fail_node(e) then msg("no such field") end
+                return
+            end
+            gen_far_place(e, ffs)
+            return
+        end
         gen_place(n1[e])
         if failed then return end
         if not is_struct(pl_ty) or pl_len ~= 0 then
@@ -2139,6 +2201,24 @@ function count(word first) -> byte
     return n
 end
 
+-- the voice of a sample call (node v, 0: none = voice 0) -> rt_smp_voice
+function smp_voice(word v)
+    if v == 0 then
+        oi("xor a")
+    elseif const_eval(v) then
+        if cv < 0 or cv > 2 then
+            if fail_node(v) then msg("a sample voice is 0, 1 or 2") end
+            return
+        end
+        os("    ld a,")
+        odec(word(cv))
+        onl()
+    else
+        gen(v, 1, false)
+    end
+    oi("call rt_smp_voice")
+end
+
 function want_args(word e, byte n) -> bool
     if count(n2[e]) == n then return true end
     if fail_node(e) then
@@ -2178,6 +2258,14 @@ function gen_str(word e)
         if failed then return end
         if pl_ty ~= TY_STR or pl_len ~= 0 then
             if fail_node(e) then msg("not a string") end
+        end
+        if pl_far then
+            -- a far string: copied into a temporary first
+            word ft = temp_str()
+            o_ins_lab("ld.lil de,", ft, "")
+            oi("ld.lil bc,65")
+            oi("ldir.lil")
+            o_ins_lab("ld hl,", ft, "")
         end
         return
     end
@@ -2591,6 +2679,17 @@ function builtin_expr(word e, byte w) -> bool
         oi("call rt_kempston")
         extend_a(TY_BYTE)
         rt = TY_BYTE
+    elseif text_is(name, "sample_playing") then
+        word pa = n2[e]
+        if pa == 0 then
+            oi("call rt_smp_any")
+        else
+            if not want_args(e, 1) then return true end
+            smp_voice(pa)
+            oi("call rt_smp_playing")
+        end
+        extend_a(TY_BYTE)
+        rt = TY_BYTE
     elseif text_is(name, "any_key") then
         if not want_args(e, 0) then return true end
         oi("call rt_any_key")
@@ -2683,6 +2782,31 @@ function builtin_stmt(word e) -> bool
         odec(tabw[W_AS_N + sa])
         os("\n    call rt_s")
         os("prite_upload\n")
+        return true
+    end
+    if text_is(name, "sample_play") or text_is(name, "sample_loop") then
+        if count(a) ~= 2 and not want_args(e, 1) then return true end
+        byte sa_ = asset_arg(a, AK_SMP)
+        if sa_ == 255 then
+            if fail_node(a) then msg("expected a sample asset: `asset name = \"file.wav\"`") end
+            return true
+        end
+        smp_voice(nx[a])
+        os("    ld hl,")
+        o_asset(sa_)
+        onl()
+        if text_is(name, "sample_loop") then oi("ld a,1") else oi("xor a") end
+        oi("call rt_smp_play")
+        return true
+    end
+    if text_is(name, "sample_stop") then
+        if a == 0 then
+            oi("call rt_smp_stopall")
+            return true
+        end
+        if not want_args(e, 1) then return true end
+        smp_voice(a)
+        oi("call rt_smp_stop")
         return true
     end
     if text_is(name, "draw_image") then
@@ -3089,6 +3213,17 @@ function struct_into_hl(byte t, word v)
         not_a(v, pt_ty - TY_STRUCT, k)
         return
     end
+    if far_root(v) ~= 0 then
+        -- from a far array: a 24-bit copy
+        hl_to_24()
+        oi("push hl")
+        far_struct_place(v)
+        oi("pop de")
+        oi("push hl")
+        oi("ex de,hl")
+        far_copy(t)
+        return
+    end
     oi("push hl")
     gen_place(v)
     oi("pop de")
@@ -3444,9 +3579,11 @@ end
 const AK_PAT = 1            -- a PNG sheet of 16x16 patterns (converted: a_NAME.bin)
 const AK_RAW = 2            -- the file as it is (.spr: patterns)
 const AK_IMG = 3            -- a picture (RGBA2222), after the code
+const AK_SMP = 4            -- a sample (.wav: 8-bit unsigned PCM), after the code
 const MAXASSET = 64
 byte nassets = 0
 word far_arr_pages = 0      -- pages of far arrays (cleared at startup)
+const FAR_DEFS = 65535      -- sv2 of a far array of structs with only field defaults
 bool uses_notes = false
 bool uses_trig = false
 string apath = ""
@@ -3513,8 +3650,8 @@ function declare_asset(word it)
     tabw[W_AS_N + a] = 0
     tabw[W_AS_LENL + a] = 0
     tabw[W_AS_LENH + a] = 0
-    if nf[it] == 0 and (ext_is("pt3") or ext_is("wav")) then
-        asset_err(it, ".pt3 music and .wav samples are not available on the Agon yet")
+    if nf[it] == 0 and ext_is("pt3") then
+        asset_err(it, ".pt3 music is not available on the Agon")
         return
     end
     if not ai_open(apath) then
@@ -3537,6 +3674,18 @@ function declare_asset(word it)
             ai_close()
             -- (the Agon: the pixels after the program, in a VDP bitmap on
             -- first use)
+        end
+    elseif ext_is("wav") then
+        -- the rate (W_AS_W), the length (W_AS_LENL/H), the length in
+        -- frames of 1/50 s (W_AS_H)
+        tabb[B_AS_KIND + a] = AK_SMP
+        if wav_header() then
+            tabw[W_AS_W + a] = wav_rate
+            tabw[W_AS_LENL + a] = word(wav_n)
+            tabw[W_AS_LENH + a] = word(wav_n >> 16)
+            long fr = (wav_n * 50 + wav_rate - 1) / wav_rate
+            if fr > 32767 then fr = 32767 end
+            tabw[W_AS_H + a] = word(fr)
         end
     elseif ext_is("png") then
         tabb[B_AS_KIND + a] = AK_PAT
@@ -3617,7 +3766,10 @@ function far_data_out()
     word s = 1
     while s <= nsy and not failed do
         if sk[s] == SK_GLOBAL and spage[s] ~= 0 and sv2[s] ~= 0 then
-            if not flatten(s, sv2[s]) then return end
+            nflat = 0
+            if sv2[s] ~= FAR_DEFS then
+                if not flatten(s, sv2[s]) then return end
+            end
             os("; far ")
             otok(sname[s])
             onl()
@@ -3631,28 +3783,16 @@ function far_data_out()
             word n = sym_total(s)
             word i = 0
             while i < n and not failed do
-                long v = 0
                 word item = 0
                 if i < nflat then item = flat_[i] end
-                if item ~= 0 then
-                    bool okc = false
-                    if t == TY_FIXED then
-                        okc = fixed_const(item)
-                    elseif t == TY_FIXED16 then
-                        okc = fixed16_const(item)
-                    else
-                        okc = const_eval(item)
-                    end
-                    if not okc then
-                        if fail_node(item) then msg("an array initializer must be constant") end
+                if is_struct(t) then
+                    if item ~= 0 and nk[item] ~= E_LIST then
+                        if fail_node(item) then msg("write each struct as a `{...}` list") end
                         return
                     end
-                    v = cv
-                end
-                byte b = 0
-                while b < tsize(t) do
-                    fd_byte(byte(v >> (b * 8)))
-                    b += 1
+                    far_struct(t - TY_STRUCT, item)
+                else
+                    far_value(t, item, false, 0, 0)
                 end
                 i += 1
             end
@@ -4236,16 +4376,17 @@ function declare_var(word s, bool top, bool far_)
         if far_ then
             long bytes = long(sym_total(v)) * tstore(ty)
             byte pages = byte((bytes + 8191) / 8192)
-            bool defs = is_struct(ty) and has_defaults(ty - TY_STRUCT)
-            if (init ~= 0 and is_struct(ty)) or ty == TY_STR or bytes > 65536 or defs then
+            bool defs = is_struct(ty) and has_defaults(ty - TY_STRUCT) and not far_noinit
+            if bytes > 65536 then
                 unsupported(s, "this far array")
                 return
             end
             spage[v] = next_page
-            if init ~= 0 or far_noinit then
+            if init ~= 0 or far_noinit or defs then
                 -- its values are stored in the pages, or it has none (not
-                -- cleared at startup)
+                -- cleared at startup); FAR_DEFS: only the field defaults
                 sv2[v] = init
+                if init == 0 and defs then sv2[v] = FAR_DEFS end
                 byte pi = 0
                 while pi < pages do
                     tabb[B_PASSET + next_page + pi] = 1
@@ -4370,6 +4511,19 @@ function assign(word s)
         if fail_node(s) then msg("this takes `=` only") end
         return
     end
+    if ety == TY_STR and far_root(target) ~= 0 then
+        -- into a far array: the value in a temporary (cut to its size), then copied
+        word fst = temp_str()
+        gen_str(value)
+        o_ins_lab("ld de,", fst, "")
+        oi("call rt_scopy")
+        o_ins_lab("ld hl,", fst, "")
+        hl_to_24()
+        oi("push hl")
+        gen_place(target)
+        far_copy_n(65)
+        return
+    end
     if ety == TY_STR then
         gen_str(value)
         oi("push hl")
@@ -4377,6 +4531,19 @@ function assign(word s)
         oi("ex de,hl")
         oi("pop hl")
         oi("call rt_scopy")
+        return
+    end
+    if is_struct(ety) and far_root(target) ~= 0 then
+        -- into a far array: the value built aside, then a 24-bit copy
+        word ftmp = new_local(0, ety)
+        sdead[ftmp] = 1
+        o_ins_lab("ld hl,", ftmp, "")
+        struct_into_hl(ety, value)
+        o_ins_lab("ld hl,", ftmp, "")
+        hl_to_24()
+        oi("push hl")
+        far_struct_place(target)
+        far_copy(ety)
         return
     end
     if is_struct(ety) then
@@ -4552,7 +4719,7 @@ function for_stmt(word s)
         if const_eval(n3[s]) then t = join(t, lit_ty(cv)) end
     end
     if t == TY_BOOL then t = TY_BYTE end
-    if t == TY_LONG or t == TY_STR then
+    if t == TY_FIXED16 or t == TY_STR then
         unsupported(s, "a `for` over this type")
         return
     end
@@ -4568,6 +4735,11 @@ function for_stmt(word s)
     store_sym(ev)
     word body = new_label()
     word done = new_label()
+    if t == TY_LONG then
+        for_long(n2[holder], v, ev, step, body, done)
+        for_free(mark)
+        return
+    end
     -- not even once?
     load_sym(ev)
     oi("push hl")
@@ -4616,11 +4788,78 @@ function for_stmt(word s)
     store_sym(v)
     jp("jp ", body)
     label(done)
+    for_free(mark)
+end
+
+-- the loop's locals are free again
+function for_free(word mark)
     word k = nsy
     while k > mark do
         sdead[k] = 1
         k -= 1
     end
+end
+
+-- ld de,n (the low word of n)
+function ld_de_n(word n)
+    os("    ld de,")
+    odec(n)
+    onl()
+end
+
+-- a `for` counting in `long`: v the loop variable, ev the end value
+function for_long(word blk, word v, word ev, long step, word body, word done)
+    uses_long = true
+    -- not even once? (step > 0: end < v; step < 0: v < end)
+    word a = ev
+    word b = v
+    if step < 0 then
+        a = v
+        b = ev
+    end
+    load_sym(b)
+    oi("exx")
+    load_sym(a)
+    oi("call rt_cmp32")
+    jp("jp c,", done)
+    label(body)
+    loop_end[nloop] = done
+    nloop += 1
+    cg_block(blk)
+    nloop -= 1
+    -- the distance to the end (low word BC, high word HL), below the step: done
+    long astep = step
+    if step < 0 then astep = 0 - step end
+    o_ins_lab("ld hl,(", a, ")")
+    o_ins_lab("ld de,(", b, ")")
+    oi("or a")
+    oi("sbc hl,de")
+    oi("ld c,l")
+    oi("ld b,h")
+    o_ins_lab("ld hl,(", a, "+2)")
+    o_ins_lab("ld de,(", b, "+2)")
+    oi("sbc hl,de")
+    oi("push hl")
+    oi("ld h,b")
+    oi("ld l,c")
+    ld_de_n(word(astep))
+    oi("or a")
+    oi("sbc hl,de")
+    oi("pop hl")
+    ld_de_n(word(astep >> 16))
+    oi("sbc hl,de")
+    jp("jp c,", done)
+    -- v += step
+    o_ins_lab("ld hl,(", v, ")")
+    ld_de_n(word(step))
+    oi("add hl,de")
+    o_ins_lab("ld (", v, "),hl")
+    o_ins_lab("ld hl,(", v, "+2)")
+    ld_de_n(word(step >> 16))
+    oi("adc hl,de")
+    o_ins_lab("ld (", v, "+2),hl")
+    jp("jp ", body)
+    label(done)
 end
 
 -- print / write
@@ -5099,14 +5338,14 @@ function load_at_hl(byte t)
 end
 
 -- built-in functions with a value: true if e is one (its value in HL / DE:HL)
--- built-ins the Agon does not have (yet)
+-- built-ins the Agon does not have: tracker music
 function agon_missing(word e) -> bool
     word name = n1[e]
-    if text_is(name, "sample_play") or text_is(name, "sample_loop") or text_is(name, "sample_playing") or text_is(name, "sample_stop") or text_is(name, "music_play") or text_is(name, "music_once") or text_is(name, "music_playing") or text_is(name, "music_stop") then
+    if text_is(name, "music_play") or text_is(name, "music_once") or text_is(name, "music_playing") or text_is(name, "music_stop") then
         if fail_node(e) then
             msg("`")
             msg_text(name)
-            msg("` is not available on the Agon (yet)")
+            msg("` is not available on the Agon")
         end
         return true
     end
@@ -5139,6 +5378,19 @@ function asset_data_agon()
             os("_px\n    dl ")
             odec32(long(tabw[W_AS_W + a]) * tabw[W_AS_H + a])
             onl()
+        elseif k == AK_SMP then
+            -- loaded, the VDP buffer, rate, the PCM, its length, frames
+            os("    db 0\n    dw ")
+            odec(0x6000 + a)
+            ob(',')
+            odec(tabw[W_AS_W + a])
+            os("\n    dl ")
+            o_asset(a)
+            os("_pcm\n    dl ")
+            odec32(long(tabw[W_AS_LENH + a]) << 16 | tabw[W_AS_LENL + a])
+            os("\n    dw ")
+            odec(tabw[W_AS_H + a])
+            onl()
         else
             os("    incbin \"")
             if k == AK_PAT or tabw[W_AS_N + a] ~= 0 then
@@ -5153,17 +5405,144 @@ function asset_data_agon()
     end
 end
 
--- the Agon: the pixels of the pictures, after the code
+-- the Agon: the pixels of the pictures and the samples' PCM, after the code
 function asset_pixels()
     byte a = 0
     while a < nassets do
-        if tabb[B_AS_KIND + a] == AK_IMG then
+        if tabb[B_AS_KIND + a] == AK_IMG or tabb[B_AS_KIND + a] == AK_SMP then
             o_asset(a)
-            os("_px:\n    incbin \"")
+            if tabb[B_AS_KIND + a] == AK_IMG then os("_px:\n") else os("_pcm:\n") end
+            os("    incbin \"")
             o_asset(a)
             os(".bin\"\n")
         end
         a += 1
+    end
+end
+
+-- one number of far data: the constant item, else the default (lo, hi) if
+-- `def`, else 0
+function far_value(byte t, word item, bool def, word lo, word hi)
+    if t == TY_STR then
+        far_str(item)
+        return
+    end
+    long v = 0
+    if item ~= 0 then
+        bool okc = false
+        if t == TY_FIXED then
+            okc = fixed_const(item)
+        elseif t == TY_FIXED16 then
+            okc = fixed16_const(item)
+        else
+            okc = const_eval(item)
+        end
+        if not okc then
+            if fail_node(item) then msg("an array initializer must be constant") end
+            return
+        end
+        v = cv
+    elseif def then
+        v = long(lo) | (long(hi) << 16)
+    end
+    byte b = 0
+    while b < tsize(t) do
+        fd_byte(byte(v >> (b * 8)))
+        b += 1
+    end
+end
+
+-- a string of far data (65 bytes): the constant item, or empty
+function far_str(word item)
+    word tk = 0
+    if item ~= 0 then
+        if nk[item] == E_STR then
+            tk = n1[item]
+        elseif nk[item] == E_NAME then
+            word sc = lookup(n1[item])
+            if sc ~= 0 and sk[sc] == SK_CONST and sty[sc] == TY_STR then tk = sid[sc] end
+        end
+        if tk == 0 then
+            if fail_node(item) then msg("string values here must be string constants") end
+            return
+        end
+    end
+    word n = 0
+    if tk ~= 0 then n = tlen_(tk) end
+    if n > 64 then n = 64 end
+    fd_byte(byte(n))
+    word j = 0
+    while j < 64 do
+        if j < n then fd_byte(tpool[toff_(tk) + j]) else fd_byte(0) end
+        j += 1
+    end
+end
+
+-- a struct of far data: the values of list `lst` (0: none) in field order,
+-- missing ones their defaults
+function far_struct(byte k, word lst)
+    word it = 0
+    if lst ~= 0 then it = n1[lst] end
+    word f = tabw[W_ST_FF + k]
+    word n = 0
+    while n < tabw[W_ST_NF + k] and not failed do
+        word x = f + n
+        byte t = tabb[B_FD_TY + x]
+        word cnt = fd_total(x)
+        if tabw[W_FD_LEN + x] == 0 then
+            if is_struct(t) then
+                if it ~= 0 and nk[it] ~= E_LIST then
+                    if fail_node(it) then msg("write a struct field's value as a `{...}` list") end
+                    return
+                end
+                far_struct(t - TY_STRUCT, it)
+            else
+                far_value(t, it, tabb[B_FD_HASDEF + x] ~= 0, tabw[W_FD_DEFL + x], tabw[W_FD_DEFH + x])
+            end
+        else
+            -- an array field: its values as a list
+            word el = 0
+            if it ~= 0 then
+                if nk[it] ~= E_LIST then
+                    if fail_node(it) then
+                        msg("field `")
+                        msg_text(tabw[W_FD_NAME + x])
+                        msg("` is an array: give it a `{...}` list")
+                    end
+                    return
+                end
+                el = n1[it]
+            end
+            word j = 0
+            while j < cnt and not failed do
+                if is_struct(t) then
+                    if el ~= 0 and nk[el] ~= E_LIST then
+                        if fail_node(el) then msg("write a struct field's value as a `{...}` list") end
+                        return
+                    end
+                    far_struct(t - TY_STRUCT, el)
+                else
+                    far_value(t, el, false, 0, 0)
+                end
+                if el ~= 0 then el = nx[el] end
+                j += 1
+            end
+            if el ~= 0 then
+                if fail_node(el) then msg("too many values for this array field") end
+                return
+            end
+        end
+        if it ~= 0 then it = nx[it] end
+        n += 1
+    end
+    if it ~= 0 then
+        if fail_node(it) then
+            msg("`")
+            msg_text(tabw[W_ST_NAME + k])
+            msg("` has ")
+            msg_dec(0, tabw[W_ST_NF + k])
+            msg(" fields")
+        end
     end
 end
 
@@ -5301,10 +5680,12 @@ function generate_agon()
     bool uses_spr = asm_has("rt_spr_") or has_ident("s|prite_load")
     bool pictures = has_ident("d|raw_image") or has_ident("d|raw_image_part")
     bool sound = has_ident("ay_write")
+    bool samples = has_ident("sample_play") or has_ident("sample_loop") or has_ident("sample_stop") or has_ident("sample_playing")
     os("RT_L2_DBL equ ")
     if flips then os("1\n") else os("0\n") end
-    ocopy("lib/rt_start.asm")
-    ocopy("lib/rt_lib.asm")
+    -- the core of the runtime (assembled once), then its links
+    ocopy("lib/rt_core.asm")
+    ocopy("lib/rt_link.asm")
     if uses_spr then
         ocopy("lib/rt_spr.asm")
         os("rt_spr_hook:\n    jp rt_spr_remode\n")
@@ -5313,6 +5694,7 @@ function generate_agon()
     end
     if pictures then ocopy("lib/rt_img.asm") end
     if sound then ocopy("lib/rt_snd.asm") end
+    if samples then ocopy("lib/rt_smp.asm") end
     -- the sound module's driver runs from vsync
     word drv = 0
     word df = 1
@@ -5337,10 +5719,10 @@ function generate_agon()
     if uses_long then ocopy("lib/rt_long.asm") end
     if uses_notes then ocopy("lib/rt_notes.asm") end
     if uses_trig then ocopy("lib/rt_trig.asm") end
-    ocopy("lib/rt_data.asm")
     if flips then ocopy("lib/rt_tsh.asm") else ocopy("lib/rt_tshn.asm") end
     if uses_spr then ocopy("lib/rt_sprd.asm") end
     if sound then ocopy("lib/rt_sndd.asm") end
+    if samples then ocopy("lib/rt_smpd.asm") end
     if pictures then ocopy("lib/rt_imgd.asm") end
     data_part()
     ocopy("lib/rt_stack.asm")

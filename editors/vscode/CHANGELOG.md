@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+* For LZ80N for the Agon 1.2.0: the sample functions take a voice (0–2)
+  in their hover and completion text.
+
+## 1.1.0
+
+* For LZ80N for the Agon 1.1.0: hover and completion for `layer2_scroll`,
+  `L2_200`, `sample_play`, `sample_loop`, `sample_stop` and
+  `sample_playing`; they are highlighted too.
+
 ## 1.0.0
 
 * First version, for LZ80N for the Agon 1.0.0: syntax highlighting (with

@@ -6,6 +6,8 @@
 //!   alpha < 128 become the transparency index $E3; opaque pixels that would
 //!   map to $E3 are nudged to $E2 so they stay visible.
 //! * `.spr` -> 256-byte RRRGGGBB patterns, converted the same way.
+//! * `.wav` -> a sample: 8-bit unsigned mono PCM at the file's rate
+//!   (`load_wav`).
 //! * `.bin` and anything else -> raw bytes, embedded unchanged.
 
 use std::path::Path;
@@ -143,3 +145,80 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
+
+/// A sample: 8-bit unsigned mono PCM, played by the VDP at `rate` Hz.
+pub struct Sample {
+    pub rate: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// Load an uncompressed PCM .wav file (8 or 16 bit, mono or stereo, up to
+/// 65535 Hz): the channels are mixed, 16-bit values keep their high byte.
+pub fn load_wav(path: &Path) -> Result<Sample, String> {
+    let data = std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    wav_to_sample(&data).map_err(|e| format!("`{}`: {e}", path.display()))
+}
+
+pub fn wav_to_sample(data: &[u8]) -> Result<Sample, String> {
+    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("not a .wav file".into());
+    }
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let (mut fmt, mut pcm): (Option<(u16, u16, u32, u16)>, Option<&[u8]>) = (None, None);
+    let mut o = 12;
+    while o + 8 <= data.len() {
+        let size = u32_at(data, o + 4) as usize;
+        let body = &data[o + 8..(o + 8 + size).min(data.len())];
+        match &data[o..o + 4] {
+            b"fmt " if body.len() >= 16 => {
+                fmt = Some((u16_at(body, 0), u16_at(body, 2), u32_at(body, 4), u16_at(body, 14)))
+            }
+            b"data" => pcm = Some(body),
+            _ => {}
+        }
+        o += 8 + size + (size & 1);
+    }
+    let (format, channels, rate, bits) = fmt.ok_or("no `fmt ` chunk")?;
+    let pcm = pcm.ok_or("no `data` chunk")?;
+    if format != 1 || !(bits == 8 || bits == 16) || channels == 0 {
+        return Err(format!("only uncompressed 8 or 16 bit PCM is supported (format {format}, {bits} bits)"));
+    }
+    if rate == 0 || rate > 65535 {
+        return Err(format!("the sample rate is {rate} Hz; at most 65535 Hz"));
+    }
+    let frame = channels as usize * bits as usize / 8;
+    let bytes: Vec<u8> = pcm
+        .chunks_exact(frame)
+        .map(|f| {
+            let sum: i32 = (0..channels as usize)
+                .map(|c| if bits == 8 { f[c] as i32 - 128 } else { f[2 * c + 1] as i8 as i32 })
+                .sum();
+            (sum / channels as i32 + 128) as u8
+        })
+        .collect();
+    if bytes.is_empty() {
+        return Err("the sample is empty".into());
+    }
+    Ok(Sample { rate, bytes })
+}
+
+/// A .wav file (8-bit mono PCM) for tests.
+#[cfg(test)]
+pub fn encode_wav(rate: u32, channels: u16, bits: u16, pcm: &[u8]) -> Vec<u8> {
+    let mut w = Vec::new();
+    w.extend(b"RIFF");
+    w.extend(&(36 + pcm.len() as u32).to_le_bytes());
+    w.extend(b"WAVEfmt ");
+    w.extend(&16u32.to_le_bytes());
+    w.extend(&1u16.to_le_bytes());
+    w.extend(&channels.to_le_bytes());
+    w.extend(&rate.to_le_bytes());
+    w.extend(&(rate * (channels * bits / 8) as u32).to_le_bytes());
+    w.extend(&(channels * bits / 8).to_le_bytes());
+    w.extend(&bits.to_le_bytes());
+    w.extend(b"data");
+    w.extend(&(pcm.len() as u32).to_le_bytes());
+    w.extend(pcm);
+    w
+}

@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
 
 <p align="center">
-  <img alt="version: 1.0.1" src="https://img.shields.io/badge/version-1.0.1-brightgreen">
+  <img alt="version: 1.2.0" src="https://img.shields.io/badge/version-1.2.0-brightgreen">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -32,13 +32,13 @@ VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
 that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
 64 KB.
 
-Status: **1.0.1** — a complete command-line compiler, and the same compiler
+Status: **1.2.0** — a complete command-line compiler, and the same compiler
 with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
 variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics
 through the VDP (lines, circles, ellipses, triangles, PNG pictures,
-double buffering), palettes, VDP sprites, sound on 9 VDP audio channels with
-background music, a frame interrupt, `far` arrays in the Agon's 512 KB,
+double buffering, hardware scrolling), palettes, VDP sprites, sound on 9 VDP
+audio channels with background music, `.wav` samples, a frame interrupt, `far` arrays in the Agon's 512 KB,
 files on the SD card, inline eZ80 `asm`, a peephole optimizer, a built-in
 eZ80 assembler, and a test suite that runs the compiled programs in a
 built-in Agon emulator (eZ80, MOS and VDP). See the
@@ -97,6 +97,8 @@ Examples:
 | `life.lz80n` | Game of Life on 2-D arrays |
 | `shapes.lz80n` | circles, ellipses, clipping, double buffering |
 | `hires.lz80n` | the 320 × 240 and 640 × 240 screens, palette changes |
+| `scroll.lz80n` | the 320 × 200 screen, `layer2_scroll`, `.wav` samples on two voices |
+| `fireworks.lz80n` | 3000 sparks in a `far` array of structs |
 | `inherit.lz80n` | struct values, constructors, `class B extends A` |
 | `bignum.lz80n` | `long` and `fixed16`: scores, factorials, a cannonball arc |
 | `images.lz80n` | PNG pictures with transparency |

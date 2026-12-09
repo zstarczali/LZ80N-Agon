@@ -35,9 +35,14 @@ the next (`file_run`):
    (all five filters), every colour type and bit depth, `PLTE` and `tRNS`;
    not interlaced files. Errors: `assets.err`.
 3. `codegen.bin`: parses `tokens.bin` (`parser_core.lz80n`) and writes the
-   eZ80 assembly to `out.asm`. The runtime comes from the files in `lib/`
-   (`rt_start.asm`, `rt_lib.asm`, `rt_long.asm`, `rt_spr.asm`, ...: the
-   texts of `compiler/src/runtime_agon.rs` and `runtime.rs`), the modules
+   eZ80 assembly to `out.asm`. The runtime comes from the files in `lib/`:
+   its core (the startup code, the routines and their variables, the same
+   at `$040000` in every program) assembled once by `lz80nc` as
+   `rt_core.bin`, with `rt_core.asm` that takes it in and gives the
+   addresses of its names, and `rt_link.asm`, the table through which the
+   core reaches the program (`__main`, the stack, the hooks); the optional
+   parts as text (`rt_long.asm`, `rt_spr.asm`, ...: from
+   `compiler/src/runtime_agon.rs` and `runtime.rs`). The modules come
    from `lib/lib_*.lz80n`. Only the functions the program can call are
    compiled. Errors: `codegen.err` (`error LINE:COL message`).
 4. `asm.bin`: assembles `out.asm` into `out.bin` (errors: `asm.err`,
@@ -120,10 +125,9 @@ and Build -> Compile from there; or without the IDE: save the program as
 ## Speed
 
 In the built-in emulator (18.432 MHz, files at no cost) a small program
-(`examples/strings.lz80n`) takes: lexer 0.14 s, code generator 0.44 s,
-assembler 2.2 s. About three quarters of the assembler's time goes into the
-runtime, which is assembled with every program; a pre-assembled runtime is
-the next step. `cargo test --release ez80_bench_selfhost -- --ignored
+(`examples/strings.lz80n`) takes: lexer 0.14 s, code generator 0.43 s,
+assembler 0.93 s (2.2 s while the whole runtime was assembled with every
+program). `cargo test --release ez80_bench_selfhost -- --ignored
 --nocapture` prints the cycles of each stage, `selfhost_profile` where a
 stage spends them.
 

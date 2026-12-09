@@ -558,6 +558,78 @@ fn run_write() {
     expect("r_write", "write(\"a\", 1, true)\nwrite(-2)\nprint()\nprint(\"b\")", "a1true-2\nb\n");
 }
 
+/// A 16-bit stereo .wav file of `n` frames at 8000 Hz (left k, right -k).
+fn write_test_wav(name: &str, n: usize) -> (PathBuf, Vec<u8>) {
+    let mut pcm = Vec::new();
+    let mut want = Vec::new();
+    for i in 0..n {
+        let k = ((i * 37) % 200) as i16 * 100 - 10000;
+        pcm.extend(k.to_le_bytes());
+        pcm.extend((k / 2).to_le_bytes());
+        let (l, r) = ((k >> 8) as i32, ((k / 2) >> 8) as i32);
+        want.push(((l + r) / 2 + 128) as u8);
+    }
+    let dir = std::env::temp_dir().join("lz80nc_assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, crate::assets::encode_wav(8000, 2, 16, &pcm)).unwrap();
+    (path, want)
+}
+
+#[test]
+fn run_samples() {
+    let (path, want) = write_test_wav("boom.wav", 40000);
+    let src = format!(
+        r#"
+asset boom = "{}"
+write(sample_playing(), " ")
+sample_play(boom)
+write(sample_playing(), " ")
+pause(240)
+write(sample_playing(), " ")
+pause(20)
+print(sample_playing())
+sample_loop(boom)
+pause(300)
+write(sample_playing(), " ")
+sample_stop()
+print(sample_playing())
+sample_play(boom, 1)
+byte v = 2
+sample_loop(boom, v)
+write(sample_playing(0), sample_playing(1), sample_playing(v), " ")
+sample_stop(2)
+pause(300)
+print(sample_playing(1), sample_playing(2), sample_playing())
+"#,
+        path.display()
+    );
+    let (out, m) = run_with("r_samples", &src, |_| {}).unwrap();
+    assert_eq!(out, "false true true false\ntrue false\nfalsetruetrue false false false\n");
+    assert_eq!(m.vdp.buffers.get(&0x6000), Some(&want), "the sample's bytes in buffer $6000");
+    let cmds: Vec<&Vec<u8>> = m.vdp.audio.iter().map(|(_, c)| c).collect();
+    // made a sample once: channel 9, 5,2, buffer $6000, format 9, 8000 Hz
+    assert_eq!(cmds.iter().filter(|c| c[..2] == [9, 5]).count(), 1, "{cmds:?}");
+    assert!(cmds.contains(&&vec![9, 5, 2, 0x00, 0x60, 9, 0x40, 0x1F]), "{cmds:?}");
+    assert!(cmds.contains(&&vec![9, 4, 8, 0x00, 0x60]), "{cmds:?}");
+    assert!(cmds.contains(&&vec![9, 0, 127, 0x0B, 0x02, 0, 0]), "played once: {cmds:?}");
+    assert!(cmds.contains(&&vec![9, 0, 127, 0x0B, 0x02, 0xFF, 0xFF]), "looped: {cmds:?}");
+    // sample_stop(): all three voices
+    let w = cmds.windows(3).any(|w| w[0][..] == [9, 2, 0] && w[1][..] == [10, 2, 0] && w[2][..] == [11, 2, 0]);
+    assert!(w, "stopped: {cmds:?}");
+    // the three channels enabled once; voices 1 and 2 on channels 10 and 11
+    for c in [9u8, 10, 11] {
+        assert_eq!(cmds.iter().filter(|x| x[..] == [c, 8]).count(), 1, "{cmds:?}");
+    }
+    assert!(cmds.contains(&&vec![10, 0, 127, 0x0B, 0x02, 0, 0]), "{cmds:?}");
+    assert!(cmds.contains(&&vec![11, 0, 127, 0x0B, 0x02, 0xFF, 0xFF]), "{cmds:?}");
+    assert_eq!(cmds.last().unwrap()[..], [11, 2, 0], "{cmds:?}");
+    assert!(err("asset b = \"x.wav\"\nsample_play(b, 3)").contains("voice") || err("asset b = \"x.wav\"\nsample_play(b, 3)").contains("cannot read"));
+    assert!(err("sample_stop(1, 2)").contains("voice"));
+    assert!(err("asset b = \"x.bin\"\nsample_play(b)").contains("sample asset") || err("asset b = \"x.bin\"\nsample_play(b)").contains("cannot read"));
+    assert!(err("sample_play(3)").contains("sample asset"));
+}
+
 #[test]
 fn png_conversion() {
     let path = write_test_png("conv.png");
@@ -1236,9 +1308,169 @@ fn long_multiplication_matches_rust() {
 }
 
 #[test]
+fn far_long_fixed16_and_long_for() {
+    expect(
+        "far_long",
+        r#"
+far long big[3000]
+far fixed16 f16[] = {1.5, -2.25, 30000.5}
+far long init[] = {-1, 100000, 0x7FFFFFFF}
+for i = 0, 2999 do big[i] = long(i) * 1000 end
+long s = 0
+for i = 0, 2999, 7 do s += big[i] end
+big[2999] = -5
+print(s, big[1], big[2998], big[2999], init[0], init[1], init[2])
+f16[1] = f16[0] + f16[2]
+print(f16[0], f16[1], f16[2])
+long n = 0
+for k = 65530, 65545 do n += 1 end
+print(n)
+for k = 100000, -100000, -40000 do write(k, " ") end
+print()
+for k = 2147483640, 2147483647 do n += 1 end
+print(n)
+for k = -2147483648, -2147483646 do write(k, " ") end
+print()
+long lo = 70000
+long hi = 69999
+for k = lo, hi do print("never") end
+for k = 0, 1000000, 300000 do write(k, " ") end
+print()
+"#,
+        "642642000 1000 2998000 -5 -1 100000 2147483647\n1.5 30002 30000.5\n16\n100000 60000 20000 -20000 -60000 -100000 \n24\n-2147483648 -2147483647 -2147483646 \n0 300000 600000 900000 \n",
+    );
+}
+
+#[test]
+fn far_struct_arrays() {
+    expect(
+        "far_struct",
+        r#"
+struct Vec2
+    sword x
+    sword y
+end
+struct Enemy
+    Vec2 pos
+    byte hp = 3
+    long score
+    bool alive
+    byte hist[4]
+end
+far Enemy e[2000]
+far Enemy boss[2][3] = {{{{1, 2}, 9, 100000, true}}, {{{0, 0}}, {{-5, 6}, 7}}}
+for i = 0, 1999 do
+    e[i].pos.x = sword(i) - 1000
+    e[i].pos.y = sword(i % 7)
+    e[i].score = long(i) * 1000
+    e[i].alive = i % 3 == 0
+    e[i].hist[i % 4] = byte(i)
+end
+long sum = 0
+word n = 0
+for i = 0, 1999 do
+    if e[i].alive then
+        sum += e[i].score
+        n += 1
+    end
+end
+print(sum, n)
+print(e[1999].pos.x, e[1999].pos.y, e[5].hp, e[1999].hist[3], e[1998].hist[3])
+e[7].hp -= 1
+e[7].pos.x += 30
+print(e[7].hp, e[7].pos.x)
+byte j = 1
+print(boss[0][0].pos.x, boss[0][0].pos.y, boss[0][0].hp, boss[0][0].score, boss[0][0].alive)
+print(boss[j][1].pos.x, boss[j][1].pos.y, boss[j][1].hp, boss[j][0].hp, boss[j][2].alive)
+"#,
+        "666333000 667\n999 4 3 207 0\n2 -963\n1 2 9 100000 true\n-5 6 7 3 false\n",
+    );
+}
+
+#[test]
+fn far_struct_copies() {
+    expect(
+        "far_struct_copy",
+        r#"
+struct V
+    sword x
+    sword y
+end
+struct Ship
+    V pos
+    byte hp = 5
+    long score
+end
+function make(sword x) -> Ship
+    Ship s = {{x, x * 2}, 9, 70000}
+    return s
+end
+far Ship fleet[1000]
+far noinit Ship spare[4]
+Ship a = {{1, 2}, 3, 123456}
+word i = 999
+fleet[i] = a                    -- in
+Ship b = fleet[i]               -- out (a declaration)
+print(b.pos.x, b.pos.y, b.hp, b.score)
+spare[2] = fleet[999]           -- far to far
+fleet[0] = {{-7, 8}}            -- a constant list (hp: its default)
+fleet[1] = make(40)             -- a function's value
+V v = {11, 12}
+fleet[2].pos = v                -- a struct field
+v = fleet[0].pos
+function show(Ship s)
+    print(s.pos.x, s.pos.y, s.hp, s.score)
+end
+Ship c
+c = spare[2]
+show(c)
+c = fleet[0]
+show(c)
+c = fleet[1]
+show(c)
+print(v.x, v.y, fleet[2].pos.x, fleet[2].pos.y, fleet[2].hp, fleet[3].hp)
+"#,
+        "1 2 3 123456\n1 2 3 123456\n-7 8 5 0\n40 80 9 70000\n-7 8 11 12 5 5\n",
+    );
+}
+
+#[test]
+fn far_strings() {
+    expect(
+        "far_strings",
+        r#"
+far string rooms[] = {"Hall", "Kitchen", "a very long room name that goes on and on past the sixty four limit!"}
+far string notes[1000]
+struct Item
+    string name
+    byte weight = 2
+end
+far Item items[500]
+far Item start[] = {{"lamp", 3}, {"key"}}
+word i = 999
+notes[i] = "note " .. i
+notes[0] = rooms[1] .. "!"
+items[499].name = upper(start[0].name)
+Item it = start[1]
+items[7] = it
+string s = notes[i]
+print(rooms[0], len(rooms[2]), notes[999], notes[0], s == notes[i])
+print(items[499].name, items[499].weight, items[7].name, items[7].weight, len(notes[5]))
+print(sub(rooms[1], 0, 3), find(notes[0], "!"), notes[0] < rooms[0])
+"#,
+        "Hall 64 note 999 Kitchen! true\nLAMP 2 key 2 0\nKit 7 false\n",
+    );
+}
+
+#[test]
 fn far_array_errors() {
     assert!(err("far byte a[10]\nprint(addr(a[1]))").contains("only be read or assigned"));
-    assert!(err("far string s[3]").contains("numbers or `bool`"));
+    assert!(err("far string s[1100]").contains("64 KB"));
+    assert!(err("far string s[3]\nprint(addr(s[1]))").contains("only be read or assigned"));
+    assert!(err("struct P\n byte x\nend\nfar P a[3]\nfunction f(P p)\nend\nf(a[1])").contains("only be read or assigned"));
+    assert!(err("class P\n byte x\n function m()\n end\nend\nfar P a[3]\na[1].m()").contains("only be read or assigned"));
+    assert!(err("struct P\n byte x\nend\nfar P a[3]\nprint(a[1])").contains("cannot be used as a value"));
+    assert!(err("struct P\n byte x\nend\nfar P a[3]\na[3].x = 1").contains("out of bounds"));
     assert!(err("far byte a[70000]").contains("64 KB") || err("far byte a[70000]").contains("array"));
     assert!(err("far byte x = 3").contains("array declaration"));
     assert!(err("function f()\n far byte a[3]\nend").contains("top level"));
@@ -1424,8 +1656,7 @@ fn long_errors() {
     assert!(err("fixed16 f = 1.5\nfixed16 g = f & 1").contains("bitwise"));
     assert!(err("long a = 5\nlong b = a / 0").contains("division by zero"));
     assert!(err("long a = 5000000000").contains("invalid number"));
-    assert!(err("for i = 0, 100000 do\nend").contains("`while`"));
-    assert!(err("far long x[10]").contains("not supported"));
+    assert!(err("fixed16 a = 1.5\nfor i = a, a do\nend").contains("`while`"));
     assert!(err("fixed f = 200.5").contains("does not fit"));
 }
 
@@ -1791,6 +2022,32 @@ print(bad)
 }
 
 #[test]
+fn run_mode_200_and_scroll() {
+    let src = r#"
+layer2_mode(L2_200)
+print(layer2_width(), layer2_height())
+plot(10, 199, 0xE0)
+plot(319, 5, 0x1C)
+write(point(10, 199), " ", point(319, 5), " ")
+layer2_clear(1)
+plot(50, 60, 3)
+layer2_scroll(3, -2)
+write(point(53, 58), " ", point(50, 60), " ")
+layer2_scroll(-3, 2)
+print(point(50, 60), point(53, 58))
+layer2_clear(3)
+fill_rect(0, 0, 320, 200, 0xE0)
+layer2_scroll(0, 5)
+print(point(10, 2), point(10, 7))
+layer2_mode(L2_256)
+plot(0, 0, 0xE0)
+layer2_scroll(0, 1)
+print(point(0, 1), point(0, 0), layer2_height())
+"#;
+    expect("r_mode200", src, "320 200\n224 28 3 1 3 1\n3 224\n224 0 192\n");
+}
+
+#[test]
 fn run_hline_matches_plots() {
     let src = r#"
 word bad = 0
@@ -1984,6 +2241,18 @@ print(point(0, 0))
     assert_eq!(out, "255 28\n224\n");
     assert!(m.vdp.swaps >= 2);
     assert_eq!(m.vdp.shown_pixel(5 + 32, 5 + 24), 63, "the drawn buffer is now shown");
+}
+
+#[test]
+fn run_double_buffered_text_200() {
+    // 320x200 has 25 text rows: the kept text scrolls at the 25th
+    let src = "layer2_mode(L2_200)\nfor i = 1, 30 do print(i) end\nlayer2_flip()\nat(40, 3)\nwrite(\"z\")\nlayer2_flip()";
+    let (_, m) = run_with("r_dbl200", src, |_| {}).unwrap();
+    let t = m.vdp.text();
+    let rows: Vec<&str> = t.lines().collect();
+    assert_eq!(rows[0].trim(), "7", "{t}");
+    assert_eq!(rows[23].trim(), "30", "{t}");
+    assert!(rows.len() > 24 && rows[24].get(3..4) == Some("z"), "{t:?}");
 }
 
 #[test]
