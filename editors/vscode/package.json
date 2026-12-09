@@ -2,7 +2,7 @@
   "name": "lz80n",
   "displayName": "LZ80N",
   "description": "LZ80N language support for the Agon Light and Console8: syntax highlighting, diagnostics, build and run in an Agon emulator.",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "publisher": "zsolt-tarczali",
   "author": {
     "name": "Zsolt Tarczali"

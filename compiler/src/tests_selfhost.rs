@@ -1026,6 +1026,113 @@ end
 file_close(h)
 print(got, file_delete("t.txt"), file_open("t.txt", FILE_READ) == FILE_ERROR)
 "#,
+        r#"
+struct Vec2
+    sword x
+    sword y
+end
+struct Enemy
+    Vec2 pos
+    byte hp = 3
+    long score
+    bool alive
+    byte hist[4]
+end
+far Enemy e[2000]
+far Enemy boss[2][3] = {{{{1, 2}, 9, 100000, true}}, {{{0, 0}}, {{-5, 6}, 7}}}
+for i = 0, 1999 do
+    e[i].pos.x = sword(i) - 1000
+    e[i].pos.y = sword(i % 7)
+    e[i].score = long(i) * 1000
+    e[i].alive = i % 3 == 0
+    e[i].hist[i % 4] = byte(i)
+end
+long sum = 0
+word n = 0
+for i = 0, 1999 do
+    if e[i].alive then
+        sum += e[i].score
+        n += 1
+    end
+end
+print(sum, n)
+print(e[1999].pos.x, e[1999].pos.y, e[5].hp, e[1999].hist[3], e[1998].hist[3])
+e[7].hp -= 1
+e[7].pos.x += 30
+print(e[7].hp, e[7].pos.x)
+byte j = 1
+print(boss[0][0].pos.x, boss[0][0].pos.y, boss[0][0].hp, boss[0][0].score, boss[0][0].alive)
+print(boss[j][1].pos.x, boss[j][1].pos.y, boss[j][1].hp, boss[j][0].hp, boss[j][2].alive)
+struct Cell
+    byte a
+    word b
+end
+far Cell c[3][4] = {{{1, 2}, {3, 4}}, {{5, 600}}}
+far noinit Cell z[10]
+byte k = 2
+c[k][3].b = 999
+z[k].b = 7
+print(c[0][1].a, c[0][1].b, c[1][0].b, c[2][3].b, c[1][1].a, z[2].b)
+"#,
+        r#"
+far string rooms[] = {"Hall", "Kitchen", "a very long room name that goes on and on past the sixty four limit!"}
+far string notes[1000]
+struct Item
+    string name
+    byte weight = 2
+end
+far Item items[500]
+far Item start[] = {{"lamp", 3}, {"key"}}
+word i = 999
+notes[i] = "note " .. i
+notes[0] = rooms[1] .. "!"
+items[499].name = upper(start[0].name)
+Item it = start[1]
+items[7] = it
+string s = notes[i]
+print(rooms[0], len(rooms[2]), notes[999], notes[0], s == notes[i])
+print(items[499].name, items[499].weight, items[7].name, items[7].weight, len(notes[5]))
+print(sub(rooms[1], 0, 3), find(notes[0], "!"), notes[0] < rooms[0])
+"#,
+        r#"
+struct V
+    sword x
+    sword y
+end
+struct Ship
+    V pos
+    byte hp = 5
+    long score
+end
+function make(sword x) -> Ship
+    Ship s = {{x, x * 2}, 9, 70000}
+    return s
+end
+far Ship fleet[1000]
+far noinit Ship spare[4]
+Ship a = {{1, 2}, 3, 123456}
+word i = 999
+fleet[i] = a                    -- in
+Ship b = fleet[i]               -- out (a declaration)
+print(b.pos.x, b.pos.y, b.hp, b.score)
+spare[2] = fleet[999]           -- far to far
+fleet[0] = {{-7, 8}}            -- a constant list (hp: its default)
+fleet[1] = make(40)             -- a function's value
+V v = {11, 12}
+fleet[2].pos = v                -- a struct field
+v = fleet[0].pos
+function show(Ship s)
+    print(s.pos.x, s.pos.y, s.hp, s.score)
+end
+Ship c
+c = spare[2]
+show(c)
+c = fleet[0]
+show(c)
+c = fleet[1]
+show(c)
+print(v.x, v.y, fleet[2].pos.x, fleet[2].pos.y, fleet[2].hp, fleet[3].hp)
+"#,
     ];
     for (i, src) in programs.iter().enumerate() {
         let (want, _) = run_sd(&format!("sh_cg2_{i}"), src, &[]);
@@ -1682,6 +1789,13 @@ pause(100)
 write(sample_playing(), " ")
 sample_stop()
 print(sample_playing())
+sample_play(boom, 1)
+byte vv = 2
+sample_loop(hum, vv)
+write(sample_playing(0), sample_playing(1), sample_playing(vv), " ")
+sample_stop(2)
+pause(120)
+print(sample_playing(1), sample_playing(2), sample_playing())
 layer2_mode(L2_200)
 plot(5, 190, 0xE0)
 layer2_scroll(4, -10)

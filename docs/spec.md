@@ -147,7 +147,8 @@ asm ... end             -- raw eZ80 assembly lines
   draws the w x h rectangle at (sx, sy) of the picture (x, y: sword; the
   rest word; clipped to the picture, then like a whole picture);
   `image_width` / `image_height` are compile-time constants.
-* `far` arrays (top level, numeric/bool elements incl. `long`/`fixed16`, <= 64 KB): after the code
+* `far` arrays (top level, numeric/bool elements incl. `long`/`fixed16`, strings or structs,
+  <= 64 KB): after the code
   and the pictures. Arrays with an initialiser are part of the image;
   the others are `far_NAME equ __program_end + offset` and are cleared at
   startup, except `far noinit` arrays (no initialiser; they hold garbage
@@ -156,7 +157,12 @@ asm ... end             -- raw eZ80 assembly lines
   16-bit byte offset is widened to 24 bits and added to the base
   (`ld.lil hl,far_NAME / add.lil hl,de`, a constant index folds into one
   `ld.lil hl,far_NAME+off`), then `.lil` loads / stores. Values are
-  evaluated before the address. No place()/by-ref/addr() for far elements.
+  evaluated before the address. No place()/by-ref/addr() for far elements. A whole far struct is copied
+  with `ldir.lil` (`copy_hl24_to`: a 16-bit data address is made 24-bit
+  with `rt_far_addr` and base `$040000`); a value that is built (a list, a
+  constructor, a function) is built aside first. A far string is read by
+  copying its 65 bytes into a statement temporary (`ld.lil de,t / ldir.lil`),
+  and written from a temporary (`rt_scopy` cuts it to 64 characters).
 * Reserved names: keywords, type names, `self`, built-in functions, built-in
   constants, and the public names of the standard modules (always, even
   when the module is not used) plus the `snd_` prefix
@@ -319,9 +325,9 @@ address (dl), length (dl), length in frames of 1/50 s (dw, at most 32767).
 
 | Call | |
 |------|---|
-| `sample_play(s)` / `sample_loop(s)` | upload on first use (`VDU 23,0,&A0` blocks of 32K, then `VDU 23,0,&85,9,5,2,buf;9,rate;` and channel 9 enabled), select it (`4,8,buf;`), play at volume 127 for duration 0 (once) / -1 (until stopped) |
-| `sample_stop()` | volume 0 on channel 9 |
-| `sample_playing()` → bool | after `sample_loop`: true until `sample_stop`; after `sample_play`: `frames()` has not reached the start + its length in frames |
+| `sample_play(s[, v])` / `sample_loop(s[, v])` | voice `v` 0..2 (default 0; a constant is checked, a larger value is 2) = channel 9 + v; channels 9..11 are enabled at the first play; upload on first use (`VDU 23,0,&A0` blocks of 32K, then `VDU 23,0,&85,ch,5,2,buf;9,rate;`), select it (`4,8,buf;`), play at volume 127 for duration 0 (once) / -1 (until stopped) |
+| `sample_stop([v])` | volume 0 on the voice's channel; no argument: all three |
+| `sample_playing([v])` → bool | after `sample_loop`: true until `sample_stop`; after `sample_play`: `frames()` has not reached the start + its length in frames; no argument: any voice |
 
 Runtime: `SMP` / `SMP_DATA` (`rt_smp_*`), compiled in when one of the
 four is used. Tracker music (`music_*`, `.pt3`) is an error on the Agon.
@@ -526,6 +532,14 @@ Built-in constants: `KEY_A`..`KEY_Z`, `KEY_0`..`KEY_9`, `KEY_SPACE`,
 A peephole pass (`compiler/src/peephole.rs`, disable with `-O0`) runs over
 the generated code: redundant reloads after stores, jumps to a label
 that directly follows, dead code after `jp`/`ret`, unused labels, `add a,1` → `inc a`.
+A register cache (`reg_cache`) follows what A, HL and DE hold (a constant
+or a labelled memory cell) and drops an `ld` that would not change the
+register, or a store of the value already in the cell; only `ld`s are
+dropped, so the flags never change. A store to memory forgets every
+register's memory cell; calls, unknown instructions, inline `asm` and
+labels forget everything, except a compiler label (`__L`) that is reached
+only by forward `jp`/`jr` (and maybe by falling through): it keeps what all
+the ways in agree on.
 Finally `jp`/`jp z|nz|c|nc` are relaxed to `jr` when the target is
 provably within range (size upper bounds; never across inline `asm`).
 Unreferenced functions are dropped. Inline `asm` blocks are never modified.

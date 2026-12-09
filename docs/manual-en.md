@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.0.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.2.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1315,6 +1315,11 @@ sample_play(boom)            -- once
 sample_loop(engine)          -- over and over
 if sample_playing() then ... end
 sample_stop()
+
+sample_loop(engine, 0)       -- three voices: 0, 1 and 2
+sample_play(boom, 1)         -- the engine goes on
+if sample_playing(1) then ... end
+sample_stop(0)               -- only the engine
 ```
 
 * A sample is a `.wav` file: uncompressed PCM, 8 or 16 bit, mono or stereo,
@@ -1323,12 +1328,14 @@ sample_stop()
 * Its bytes are stored after the program code, not in the data segment.
   The first `sample_play` or `sample_loop` sends it to the VDP (a long
   sample takes a moment); after that starting it is a few VDP commands.
-* One sample sounds at a time; a new `sample_play` or `sample_loop`
-  replaces the current one. Samples play on audio channel 9, so the
-  sound effects and tunes of 17.1 and 17.2 play alongside them.
-* `sample_playing()` is true while a sample started by `sample_play` has
-  not reached its end (counted in frames), and after `sample_loop` until
-  `sample_stop()`.
+* Three samples can sound at once, one on each **voice** (0, 1, 2; the
+  last argument, 0 if it is left out). A new sample on a voice replaces
+  the one playing there. The voices are audio channels 9, 10 and 11, so
+  the sound effects and tunes of 17.1 and 17.2 play alongside them.
+* `sample_playing(v)` is true while the sample started by `sample_play` on
+  voice `v` has not reached its end (counted in frames), and after
+  `sample_loop` until `sample_stop(v)`. Without a voice, `sample_playing()`
+  asks about all three and `sample_stop()` stops all three.
 * Memory: a second at 8000 Hz takes 8000 bytes. 8000–16000 Hz is plenty
   for effects.
 
@@ -1389,8 +1396,9 @@ scores[i] = scores[i - 1] + 10
 ```
 
 * Element types: `byte`, `sbyte`, `word`, `sword`, `fixed`, `long`,
-  `fixed16`, `bool`; one or more dimensions; at most 64 KB per array.
-  Declared at the top level.
+  `fixed16`, `bool`, `string` and structs (see below); one or more
+  dimensions; at most 64 KB per array (a string takes 65 bytes, so at most
+  1008 of them). Declared at the top level.
 * The arrays follow the program in memory, up to `$0AF000` (the end of the
   Agon's memory is kept for MOS and for `file_run`). The values of an
   initialiser are part of the `.bin` file; arrays without one are cleared
@@ -1404,6 +1412,47 @@ scores[i] = scores[i - 1] + 10
   frame interrupt's handler may use `far` arrays too.
 * A `far` element cannot be passed by reference or used with `addr()`; a
   whole row (`level[y]`) cannot be used on its own.
+
+**Strings.** A `far` string is used like any string; reading it copies it
+into a temporary first, so it costs a 65-byte copy:
+
+```lua
+far string lines[] = {"You are in a hall.", "A door leads north."}
+far string log[1000]
+
+log[n] = "turn " .. n
+print(lines[room])
+if find(log[k], "door") ~= NOT_FOUND then ... end
+```
+
+**Arrays of structs.** Any struct can be a `far` element:
+
+```lua
+struct Enemy
+    sword x
+    sword y
+    byte hp = 3
+    byte path[8]
+end
+
+far Enemy enemies[2000]                  -- 2000 * 13 bytes
+far Enemy bosses[] = {{100, 50, 20}, {200, 50, 30}}
+
+enemies[i].x += 2
+enemies[i].path[k] = dir
+if enemies[i].hp == 0 then ... end
+```
+
+* The fields are read and assigned one at a time (`enemies[i].x`), or a
+  whole element is copied: `Enemy e = enemies[i]`, `enemies[i] = e`,
+  `enemies[i] = {10, 20}`, `enemies[j] = enemies[i]`. When a loop changes
+  several fields, copying the element out and back is faster than a 24-bit
+  address for every field (see `examples/fireworks.lz80n`).
+* An element cannot be passed to a function or given a method call: copy it
+  into an ordinary variable first.
+* Field defaults (`byte hp = 3`) are the starting values, so such an array
+  is part of the `.bin` file like one with an initialiser (unless it is
+  `far noinit`).
 
 ### 19.2 Files on the SD card
 
@@ -1570,11 +1619,13 @@ and checks the output, the screen and the VDP commands sent.
 
 Not supported yet:
 
-* more than 64 KB of variables, strings and the stack together (big tables
-  belong in `far` arrays, 19.1)
+* more than 64 KB of variables, strings and the stack together (big tables,
+  strings and arrays of structs belong in `far` arrays, 19.1)
 * tracker music (`.pt3`)
 
-Planned: register allocation in the code generator.
+Planned: an intermediate representation and register allocation in the
+code generator (a register cache in the optimiser already drops the loads
+of values that are still in a register).
 
 ---
 
@@ -1625,7 +1676,8 @@ Planned: register allocation in the code generator.
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, double buffering |
 | `palette.lz80n` | colour cycling |
 | `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
-| `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples |
+| `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
+| `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
@@ -1771,8 +1823,8 @@ the word under the cursor.
 ### 25.2 The stages
 
 The compiler runs as stages, each a MOS program that starts the next one:
-`lexer.bin` (tokens, includes and modules) -> `assets.bin` (pictures and
-sprite patterns; only when the program has assets) -> `codegen.bin` (the
+`lexer.bin` (tokens, includes and modules) -> `assets.bin` (pictures,
+sprite patterns and samples; only when the program has assets) -> `codegen.bin` (the
 assembly, `out.asm`) -> `asm.bin` (`out.bin`). By hand, without the IDE:
 save the program as `in.lz80n`, then
 

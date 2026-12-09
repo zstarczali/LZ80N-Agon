@@ -3,8 +3,8 @@
 --  * layer2_mode(L2_200): 320x200 pixels, 64 colours, 25 text rows
 --  * layer2_scroll(dx, dy): the VDP moves the picture, so each frame only
 --    the new strip on the right is drawn
---  * asset x = "file.wav", sample_play / sample_loop / sample_stop /
---    sample_playing: digital samples
+--  * asset x = "file.wav", sample_play / sample_loop / sample_stop:
+--    digital samples, the engine and the explosions on their own voices
 --  * a `long` distance
 --
 -- Keys: SPACE = an explosion, M = the engine on / off, Q = quit
@@ -41,7 +41,9 @@ bool engine = true
 bool was_space = false
 bool was_m = false
 long travelled = 0
-sample_loop(hum)
+const ENGINE = 0                -- voices: the engine hums on 0,
+const BLAST = 1                 -- explosions on 1 (they do not cut it)
+sample_loop(hum, ENGINE)
 
 while not key(KEY_Q) do
     vsync()
@@ -54,15 +56,13 @@ while not key(KEY_Q) do
     write("SPACE boom  M engine  Q quit ")
 
     bool space = key(KEY_SPACE)
-    if space and not was_space then sample_play(boom) end
+    if space and not was_space then sample_play(boom, BLAST) end
     was_space = space
     bool m = key(KEY_M)
     if m and not was_m then
         engine = not engine
-        if engine then sample_loop(hum) else sample_stop() end
+        if engine then sample_loop(hum, ENGINE) else sample_stop(ENGINE) end
     end
     was_m = m
-    -- the explosion over: the engine again
-    if engine and not sample_playing() then sample_loop(hum) end
 end
 sample_stop()

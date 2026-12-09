@@ -889,9 +889,6 @@ impl Gen {
         let StmtKind::VarDecl { ty: Some(tr), name, array, init, .. } = &s.kind else { unreachable!() };
         self.check_new_name(name, s.pos)?;
         let lay = self.resolve_type(tr, s.pos)?;
-        if self.has_str(lay) {
-            return Err(Diag::new(s.pos, "`far` arrays hold numbers, `bool` or structs of them (not strings)"));
-        }
         let (len, sub) = self.decl_dims(array, init)?.unwrap();
         let total = Self::mk_obj(lay, Some((len, sub))).total().unwrap();
         let esz = self.lay_size(lay) as usize;
@@ -918,6 +915,17 @@ impl Gen {
                     }
                 }
             }
+            Lay::Str => {
+                if flat.len() as u32 > total {
+                    return Err(Diag::new(s.pos, format!("{} values for an array of {total}", flat.len())));
+                }
+                for (k, e) in flat.iter().enumerate() {
+                    let text = self.str_const(e)?;
+                    let b: Vec<u8> = text.bytes().take(STR_CAP).collect();
+                    bytes[k * esz] = b.len() as u8;
+                    bytes[k * esz + 1..k * esz + 1 + b.len()].copy_from_slice(&b);
+                }
+            }
             Lay::Struct(id) => {
                 if flat.len() as u32 > total {
                     return Err(Diag::new(s.pos, format!("{} values for an array of {total}", flat.len())));
@@ -932,7 +940,6 @@ impl Gen {
                     bytes[k * esz..(k + 1) * esz].copy_from_slice(&one);
                 }
             }
-            _ => unreachable!(),
         }
         // 24-bit memory: an array with data is in the program, the others
         // follow it (cleared at the start unless `noinit`)
@@ -946,15 +953,6 @@ impl Gen {
         self.agon_far_arrays.push(label);
         self.globals.insert(name.clone(), Sym::Far { lay, len, sub, page: index });
         Ok(())
-    }
-
-    /// Does a layout hold a string (directly or in a field)?
-    fn has_str(&self, lay: Lay) -> bool {
-        match lay {
-            Lay::Str => true,
-            Lay::Struct(id) => self.structs[id].fields.iter().any(|f| self.has_str(f.obj.lay)),
-            _ => false,
-        }
     }
 
     /// The `far` array an element, field or part expression belongs to (its `page`).
@@ -1008,19 +1006,25 @@ impl Gen {
 
     /// HL = the 24-bit address of a `far` number (an element, or a field of one).
     fn far_element(&mut self, e: &Expr) -> R<Ty> {
-        let page = self.far_root(e).unwrap();
         let ty = match self.obj_of(e)? {
             Obj { lay: Lay::Prim(t), len: None, .. } => t,
             Obj { len: Some(_), .. } => {
                 return Err(Diag::new(e.pos, "use every index of a `far` array: one element at a time"))
             }
-            _ => return Err(Diag::new(e.pos, "a `far` struct is used one field at a time: `a[i].x`")),
+            _ => return Err(Diag::new(e.pos, "a `far` struct is copied whole or used a field at a time: `a[i].x`")),
         };
+        self.far_addr(e)?;
+        Ok(ty)
+    }
+
+    /// HL = the 24-bit address of a `far` part (an element, a field, a struct).
+    fn far_addr(&mut self, e: &Expr) -> R<()> {
+        let page = self.far_root(e).unwrap();
         let base = self.agon_far_arrays[page as usize].clone();
         let (d, c) = self.far_offset(e)?;
         if !d {
             self.e(&format!("ld.lil hl,{base}+{c}"));
-            return Ok(ty);
+            return Ok(());
         }
         // HL = the 24-bit address: base + the offset (zero-extended in DE)
         self.e("ld.lil de,0");
@@ -1028,7 +1032,26 @@ impl Gen {
         self.e("ld d,h");
         self.e(&format!("ld.lil hl,{base}+{c}"));
         self.e("add.lil hl,de");
-        Ok(ty)
+        Ok(())
+    }
+
+    /// Copy `size` bytes from the 24-bit address in HL to `dest` (a `far`
+    /// struct or a 16-bit place in the data segment).
+    fn copy_hl24_to(&mut self, dest: &Expr, size: u32) -> R<()> {
+        self.e("push hl");
+        if self.far_root(dest).is_some() {
+            self.far_addr(dest)?;
+        } else {
+            self.place_hl(dest)?;
+            self.e("ld.lil de,$040000");
+            self.e("call rt_far_addr");
+        }
+        self.e("push hl");
+        self.e("pop de");
+        self.e("pop hl");
+        self.e(&format!("ld.lil bc,{size}"));
+        self.e("ldir.lil");
+        Ok(())
     }
 
     /// The sample asset named by an argument: its label.
@@ -1041,6 +1064,22 @@ impl Gen {
             }
         }
         Err(Diag::new(e.pos, "expected a sample asset: `asset name = \"file.wav\"`"))
+    }
+
+    /// The voice of a sample call (none: 0): `call rt_smp_voice`.
+    fn smp_voice(&mut self, v: Option<&Expr>) -> R<()> {
+        match v {
+            None => self.e("xor a"),
+            Some(e) => match self.const_eval(e) {
+                Some(k) if (0..=2).contains(&k) => self.e(&format!("ld a,{k}")),
+                Some(_) => return Err(Diag::new(e.pos, "a sample voice is 0, 1 or 2")),
+                None => {
+                    self.gen_expr(e, Ty::Byte)?;
+                }
+            },
+        }
+        self.e("call rt_smp_voice");
+        Ok(())
     }
 
     /// The image asset named by an argument: (label, width, height).
@@ -1200,6 +1239,12 @@ impl Gen {
 
     /// Copy `size` bytes from the address in HL to `dest`.
     fn copy_hl_to(&mut self, dest: &Expr, size: u32) -> R<()> {
+        if self.far_root(dest).is_some() {
+            // the source to 24 bits, then a 24-bit copy
+            self.e("ld.lil de,$040000");
+            self.e("call rt_far_addr");
+            return self.copy_hl24_to(dest, size);
+        }
         if let Some(a) = self.static_addr(dest)? {
             self.e(&format!("ld de,{a}"));
         } else {
@@ -1370,6 +1415,8 @@ impl Gen {
     fn struct_into(&mut self, dest: &Expr, id: usize, value: &Expr, direct: bool) -> R<()> {
         let size = self.structs[id].size;
         let tname = self.structs[id].name.clone();
+        // a `far` struct is filled in place by copying only
+        let direct = direct && self.far_root(dest).is_none();
         let not_a = |me: &Self, other: usize| {
             Diag::new(value.pos, format!("a `{}` is not a `{tname}`", me.structs[other].name))
         };
@@ -1429,6 +1476,10 @@ impl Gen {
                         }
                     }
                     _ => return Err(Diag::new(value.pos, format!("expected a `{tname}` value"))),
+                }
+                if self.far_root(value).is_some() {
+                    self.far_addr(value)?;
+                    return self.copy_hl24_to(dest, size);
                 }
                 self.place_hl(value)?;
                 self.copy_hl_to(dest, size)
@@ -2552,6 +2603,18 @@ impl Gen {
         if obj.len.is_some() && self.far_root(target).is_none() {
             return Err(Diag::new(target.pos, "cannot assign to a whole array"));
         }
+        if let (true, Obj { lay: Lay::Struct(id), len: None, .. }) = (self.far_root(target).is_some(), obj) {
+            return self.struct_into(target, id, value, false);
+        }
+        if let (true, Obj { lay: Lay::Str, len: None, .. }) = (self.far_root(target).is_some(), obj) {
+            // a `far` string: the value in a temporary (cut to its size), then copied
+            let t = self.str_temp();
+            self.gen_str(value)?;
+            self.e(&format!("ld de,{t}"));
+            self.e("call rt_scopy");
+            self.e(&format!("ld hl,{t}"));
+            return self.copy_hl_to(target, STR_SIZE);
+        }
         if self.far_root(target).is_some() {
             let Obj { lay: Lay::Prim(ty), len: None, .. } = obj else {
                 // the error message
@@ -3337,6 +3400,18 @@ impl Gen {
                 let Some(Sym::SConst(t)) = self.lookup(n) else { unreachable!() };
                 let l = self.pstring_label(&t, e.pos)?;
                 self.e(&format!("ld hl,{l}"));
+            }
+            ExprKind::Index(..) | ExprKind::Field(..) if self.is_str(e) && self.far_root(e).is_some() => {
+                // a `far` string: copied into a temporary first
+                if self.obj_of(e)?.len.is_some() {
+                    return Err(Diag::new(e.pos, "use every index of a `far` array: one element at a time"));
+                }
+                let t = self.str_temp();
+                self.far_addr(e)?;
+                self.e(&format!("ld.lil de,{t}"));
+                self.e(&format!("ld.lil bc,{STR_SIZE}"));
+                self.e("ldir.lil");
+                self.e(&format!("ld hl,{t}"));
             }
             ExprKind::Name(_) | ExprKind::Index(..) | ExprKind::Field(..) if self.is_str(e) => self.place_hl(e)?,
             ExprKind::Binary(BinOp::Concat, ..) => {
@@ -5235,22 +5310,28 @@ impl Gen {
                 return Ok(None);
             }
             "sample_play" | "sample_loop" => {
-                argc(1)?;
+                if args.is_empty() || args.len() > 2 {
+                    return Err(Diag::new(pos, format!("`{name}` takes a sample and maybe a voice (0-2)")));
+                }
                 let label = self.sample_arg(&args[0])?;
+                self.smp_voice(args.get(1))?;
                 self.e(&format!("ld hl,{label}"));
                 self.e(if name == "sample_loop" { "ld a,1" } else { "xor a" });
                 self.e("call rt_smp_play");
                 return Ok(None);
             }
-            "sample_stop" => {
-                argc(0)?;
-                self.e("call rt_smp_stop");
-                return Ok(None);
-            }
-            "sample_playing" => {
-                argc(0)?;
-                self.e("call rt_smp_playing");
-                return Ok(Some(Ty::Bool));
+            "sample_stop" | "sample_playing" => {
+                if args.len() > 1 {
+                    return Err(Diag::new(pos, format!("`{name}` takes a voice (0-2), or nothing for all")));
+                }
+                let stop = name == "sample_stop";
+                if args.is_empty() {
+                    self.e(if stop { "call rt_smp_stopall" } else { "call rt_smp_any" });
+                } else {
+                    self.smp_voice(args.first())?;
+                    self.e(if stop { "call rt_smp_stop" } else { "call rt_smp_playing" });
+                }
+                return Ok(if stop { None } else { Some(Ty::Bool) });
             }
             "image_width" | "image_height" => {
                 argc(1)?;

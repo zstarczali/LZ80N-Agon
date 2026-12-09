@@ -87,8 +87,9 @@ Agon in stages, with an IDE.
 
 - Constant folding, dead code elimination (unused functions and modules
   are left out).
-- Peephole optimisation, cheap calling conventions (static frames, the
-  stack only for recursion).
+- Peephole optimisation with a register cache (loads of values still in A,
+  HL or DE are dropped, across forward branches too), cheap calling
+  conventions (static frames, the stack only for recursion).
 - Multiplication and division by constants without loops; the eZ80's `MLT`
   for multiplication.
 - Compact struct layout.

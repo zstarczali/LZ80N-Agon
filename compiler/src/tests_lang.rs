@@ -594,11 +594,18 @@ pause(300)
 write(sample_playing(), " ")
 sample_stop()
 print(sample_playing())
+sample_play(boom, 1)
+byte v = 2
+sample_loop(boom, v)
+write(sample_playing(0), sample_playing(1), sample_playing(v), " ")
+sample_stop(2)
+pause(300)
+print(sample_playing(1), sample_playing(2), sample_playing())
 "#,
         path.display()
     );
     let (out, m) = run_with("r_samples", &src, |_| {}).unwrap();
-    assert_eq!(out, "false true true false\ntrue false\n");
+    assert_eq!(out, "false true true false\ntrue false\nfalsetruetrue false false false\n");
     assert_eq!(m.vdp.buffers.get(&0x6000), Some(&want), "the sample's bytes in buffer $6000");
     let cmds: Vec<&Vec<u8>> = m.vdp.audio.iter().map(|(_, c)| c).collect();
     // made a sample once: channel 9, 5,2, buffer $6000, format 9, 8000 Hz
@@ -607,7 +614,18 @@ print(sample_playing())
     assert!(cmds.contains(&&vec![9, 4, 8, 0x00, 0x60]), "{cmds:?}");
     assert!(cmds.contains(&&vec![9, 0, 127, 0x0B, 0x02, 0, 0]), "played once: {cmds:?}");
     assert!(cmds.contains(&&vec![9, 0, 127, 0x0B, 0x02, 0xFF, 0xFF]), "looped: {cmds:?}");
-    assert_eq!(cmds.last().unwrap()[..3], [9, 2, 0], "stopped: {cmds:?}");
+    // sample_stop(): all three voices
+    let w = cmds.windows(3).any(|w| w[0][..] == [9, 2, 0] && w[1][..] == [10, 2, 0] && w[2][..] == [11, 2, 0]);
+    assert!(w, "stopped: {cmds:?}");
+    // the three channels enabled once; voices 1 and 2 on channels 10 and 11
+    for c in [9u8, 10, 11] {
+        assert_eq!(cmds.iter().filter(|x| x[..] == [c, 8]).count(), 1, "{cmds:?}");
+    }
+    assert!(cmds.contains(&&vec![10, 0, 127, 0x0B, 0x02, 0, 0]), "{cmds:?}");
+    assert!(cmds.contains(&&vec![11, 0, 127, 0x0B, 0x02, 0xFF, 0xFF]), "{cmds:?}");
+    assert_eq!(cmds.last().unwrap()[..], [11, 2, 0], "{cmds:?}");
+    assert!(err("asset b = \"x.wav\"\nsample_play(b, 3)").contains("voice") || err("asset b = \"x.wav\"\nsample_play(b, 3)").contains("cannot read"));
+    assert!(err("sample_stop(1, 2)").contains("voice"));
     assert!(err("asset b = \"x.bin\"\nsample_play(b)").contains("sample asset") || err("asset b = \"x.bin\"\nsample_play(b)").contains("cannot read"));
     assert!(err("sample_play(3)").contains("sample asset"));
 }
@@ -1370,11 +1388,87 @@ print(boss[j][1].pos.x, boss[j][1].pos.y, boss[j][1].hp, boss[j][0].hp, boss[j][
 }
 
 #[test]
+fn far_struct_copies() {
+    expect(
+        "far_struct_copy",
+        r#"
+struct V
+    sword x
+    sword y
+end
+struct Ship
+    V pos
+    byte hp = 5
+    long score
+end
+function make(sword x) -> Ship
+    Ship s = {{x, x * 2}, 9, 70000}
+    return s
+end
+far Ship fleet[1000]
+far noinit Ship spare[4]
+Ship a = {{1, 2}, 3, 123456}
+word i = 999
+fleet[i] = a                    -- in
+Ship b = fleet[i]               -- out (a declaration)
+print(b.pos.x, b.pos.y, b.hp, b.score)
+spare[2] = fleet[999]           -- far to far
+fleet[0] = {{-7, 8}}            -- a constant list (hp: its default)
+fleet[1] = make(40)             -- a function's value
+V v = {11, 12}
+fleet[2].pos = v                -- a struct field
+v = fleet[0].pos
+function show(Ship s)
+    print(s.pos.x, s.pos.y, s.hp, s.score)
+end
+Ship c
+c = spare[2]
+show(c)
+c = fleet[0]
+show(c)
+c = fleet[1]
+show(c)
+print(v.x, v.y, fleet[2].pos.x, fleet[2].pos.y, fleet[2].hp, fleet[3].hp)
+"#,
+        "1 2 3 123456\n1 2 3 123456\n-7 8 5 0\n40 80 9 70000\n-7 8 11 12 5 5\n",
+    );
+}
+
+#[test]
+fn far_strings() {
+    expect(
+        "far_strings",
+        r#"
+far string rooms[] = {"Hall", "Kitchen", "a very long room name that goes on and on past the sixty four limit!"}
+far string notes[1000]
+struct Item
+    string name
+    byte weight = 2
+end
+far Item items[500]
+far Item start[] = {{"lamp", 3}, {"key"}}
+word i = 999
+notes[i] = "note " .. i
+notes[0] = rooms[1] .. "!"
+items[499].name = upper(start[0].name)
+Item it = start[1]
+items[7] = it
+string s = notes[i]
+print(rooms[0], len(rooms[2]), notes[999], notes[0], s == notes[i])
+print(items[499].name, items[499].weight, items[7].name, items[7].weight, len(notes[5]))
+print(sub(rooms[1], 0, 3), find(notes[0], "!"), notes[0] < rooms[0])
+"#,
+        "Hall 64 note 999 Kitchen! true\nLAMP 2 key 2 0\nKit 7 false\n",
+    );
+}
+
+#[test]
 fn far_array_errors() {
     assert!(err("far byte a[10]\nprint(addr(a[1]))").contains("only be read or assigned"));
-    assert!(err("far string s[3]").contains("not strings"));
-    assert!(err("struct P\n byte x\n string s\nend\nfar P a[3]").contains("not strings"));
-    assert!(err("struct P\n byte x\nend\nfar P a[3]\nP q = a[1]").contains("only be read or assigned"));
+    assert!(err("far string s[1100]").contains("64 KB"));
+    assert!(err("far string s[3]\nprint(addr(s[1]))").contains("only be read or assigned"));
+    assert!(err("struct P\n byte x\nend\nfar P a[3]\nfunction f(P p)\nend\nf(a[1])").contains("only be read or assigned"));
+    assert!(err("class P\n byte x\n function m()\n end\nend\nfar P a[3]\na[1].m()").contains("only be read or assigned"));
     assert!(err("struct P\n byte x\nend\nfar P a[3]\nprint(a[1])").contains("cannot be used as a value"));
     assert!(err("struct P\n byte x\nend\nfar P a[3]\na[3].x = 1").contains("out of bounds"));
     assert!(err("far byte a[70000]").contains("64 KB") || err("far byte a[70000]").contains("array"));

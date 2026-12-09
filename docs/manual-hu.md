@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.0.1-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.2.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1329,6 +1329,11 @@ sample_play(boom)            -- egyszer
 sample_loop(engine)          -- újra meg újra
 if sample_playing() then ... end
 sample_stop()
+
+sample_loop(engine, 0)       -- három hang: 0, 1 és 2
+sample_play(boom, 1)         -- a motor szól tovább
+if sample_playing(1) then ... end
+sample_stop(0)               -- csak a motor
 ```
 
 * A minta egy `.wav` fájl: tömörítetlen PCM, 8 vagy 16 bites, mono vagy
@@ -1338,12 +1343,14 @@ sample_stop()
 * A bájtjai a programkód után kerülnek, nem az adatszegmensbe. Az első
   `sample_play` vagy `sample_loop` átküldi a VDP-nek (egy hosszú mintánál
   ez eltart egy pillanatig); utána az indítás néhány VDP-parancs.
-* Egyszerre egy minta szól; egy új `sample_play` vagy `sample_loop`
-  felváltja az előzőt. A minták a 9. hangcsatornán szólnak, így a 17.1 és
-  a 17.2 hangeffektjei és dallamai mellettük is megszólalnak.
-* A `sample_playing()` igaz, amíg a `sample_play`-jel indított minta nem
-  ért a végére (képkockákban számolva), illetve `sample_loop` után a
-  `sample_stop()`-ig.
+* Egyszerre három minta szólhat, mindegyik a saját **hangján** (0, 1, 2;
+  ez az utolsó argumentum, és ha elmarad, 0). Egy hangon az új minta
+  felváltja az ott szólót. A hangok a 9., 10. és 11. hangcsatorna, így a
+  17.1 és a 17.2 hangeffektjei és dallamai mellettük is megszólalnak.
+* A `sample_playing(v)` igaz, amíg a `v` hangon `sample_play`-jel indított
+  minta nem ért a végére (képkockákban számolva), illetve `sample_loop`
+  után a `sample_stop(v)`-ig. Hang nélkül a `sample_playing()` mindhármat
+  nézi, a `sample_stop()` pedig mindhármat leállítja.
 * Memória: egy másodperc 8000 Hz-en 8000 bájt. Effektekhez 8000–16000 Hz
   bőven elég.
 
@@ -1404,8 +1411,9 @@ scores[i] = scores[i - 1] + 10
 ```
 
 * Elemtípus: `byte`, `sbyte`, `word`, `sword`, `fixed`, `long`,
-  `fixed16`, `bool`; egy vagy több dimenzió; tömbönként legfeljebb 64 KB.
-  A legfelső szinten deklarálható.
+  `fixed16`, `bool`, `string` és struktúrák (lásd lent); egy vagy több
+  dimenzió; tömbönként legfeljebb 64 KB (egy sztring 65 bájt, így
+  legfeljebb 1008 fér el). A legfelső szinten deklarálható.
 * A tömbök a program után következnek a memóriában, `$0AF000`-ig (az Agon
   memóriájának vége a MOS-é és a `file_run`-é). A kezdőértékek a `.bin`
   fájl részei; a kezdőérték nélküli tömbök a program indulásakor
@@ -1419,6 +1427,47 @@ scores[i] = scores[i - 1] + 10
   tömb. A képkocka-megszakítás kezelője is használhat `far` tömböt.
 * `far` elem nem adható át referenciaként és nem használható `addr()`-ral;
   egy egész sor (`level[y]`) önmagában nem használható.
+
+**Sztringek.** Egy `far` sztring ugyanúgy használható, mint bármely
+sztring; olvasáskor előbb egy ideiglenes helyre másolódik, ez egy 65 bájtos
+másolásba kerül:
+
+```lua
+far string lines[] = {"Egy teremben vagy.", "Egy kapu vezet nyugatra."}
+far string log[1000]
+
+log[n] = "lepes " .. n
+print(lines[room])
+if find(log[k], "kapu") ~= NOT_FOUND then ... end
+```
+
+**Struktúratömbök.** Bármely struktúra lehet `far` elem:
+
+```lua
+struct Enemy
+    sword x
+    sword y
+    byte hp = 3
+    byte path[8]
+end
+
+far Enemy enemies[2000]                  -- 2000 * 13 bájt
+far Enemy bosses[] = {{100, 50, 20}, {200, 50, 30}}
+
+enemies[i].x += 2
+enemies[i].path[k] = dir
+if enemies[i].hp == 0 then ... end
+```
+
+* A mezők egyenként olvashatók és írhatók (`enemies[i].x`), vagy egy egész
+  elem másolható: `Enemy e = enemies[i]`, `enemies[i] = e`,
+  `enemies[i] = {10, 20}`, `enemies[j] = enemies[i]`. Ha egy ciklus több
+  mezőt is módosít, gyorsabb kimásolni és visszamásolni az elemet, mint
+  minden mezőhöz 24 bites címet számolni (lásd `examples/fireworks.lz80n`).
+* Egy elem nem adható át függvénynek, és metódus sem hívható rajta: előbb
+  másold egy közönséges változóba.
+* A mezők alapértékei (`byte hp = 3`) a kezdőértékek, így egy ilyen tömb a
+  `.bin` fájl része, mint a kezdőértékes tömbök (hacsak nem `far noinit`).
 
 ### 19.2 Fájlok az SD kártyán
 
@@ -1588,10 +1637,12 @@ küldött parancsokat.
 Még nem támogatott:
 
 * a változók, a stringek és a verem együtt több mint 64 KB-ja (a nagy
-  táblák helye a `far` tömb, 19.1)
+  táblák, a sztringek és a struktúratömbök `far` tömbbe valók, 19.1)
 * tracker-zene (`.pt3`)
 
-Tervben: regiszterallokáció a kódgenerátorban.
+Tervben: köztes reprezentáció és regiszterallokáció a kódgenerátorban (az
+optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
+értékeknek a betöltését, amelyek még egy regiszterben vannak).
 
 ---
 
@@ -1642,7 +1693,8 @@ Tervben: regiszterallokáció a kódgenerátorban.
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, kettős pufferelés |
 | `palette.lz80n` | színciklus |
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
-| `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták |
+| `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
+| `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |
@@ -1791,7 +1843,7 @@ során az ENTER megnyitja a fejezetét, F szöveget keres, N újra keresi. Az F1
 
 A fordító lépésekben fut, mindegyik egy MOS-program, amely elindítja a
 következőt: `lexer.bin` (tokenek, include-ok és modulok) -> `assets.bin`
-(képek és sprite-minták; csak ha a programnak vannak erőforrásai) ->
+(képek, sprite-minták és hangminták; csak ha a programnak vannak erőforrásai) ->
 `codegen.bin` (az assembly, `out.asm`) -> `asm.bin` (`out.bin`). Kézzel, az
 IDE nélkül: mentsd a programot `in.lz80n` néven, aztán
 

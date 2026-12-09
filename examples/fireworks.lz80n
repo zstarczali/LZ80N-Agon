@@ -1,0 +1,101 @@
+-- fireworks.lz80n -- thousands of sparks in a `far` array of structs
+--
+--  * far Spark sparks[3000]: 30000 bytes outside the 64 KB data segment
+--  * a whole element copied out (`Spark s = sparks[i]`), worked on in an
+--    ordinary variable, and copied back (`sparks[i] = s`): two quick
+--    24-bit copies instead of a 24-bit address for every field
+--  * single fields used in place too (`sparks[i].life`)
+--  * the three sample voices: bangs never cut each other off
+--  * double buffering (layer2_flip) in 320 x 240
+--
+-- Keys: SPACE = a rocket now, Q = quit
+
+asset bang = "assets/boom.wav"
+
+struct Spark
+    sword x                 -- position, in 1/16 pixel
+    sword y
+    sword dx                -- speed, 1/16 pixel per frame
+    sword dy
+    byte life               -- frames left; 0: a free slot
+    byte colour
+end
+
+const MAX = 3000
+const GRAVITY = 1
+far Spark sparks[MAX]
+
+word next_slot = 0          -- where the search for a free slot starts
+word alive = 0
+byte voice = 0
+
+const COLOURS = 6
+byte palette_[] = {0xE0, 0xFC, 0x1C, 0x1F, 0xF3, 0xFF}
+
+-- a burst of n sparks at (cx, cy), in all directions
+function burst(word cx, word cy, byte n)
+    Spark s
+    s.colour = palette_[random(COLOURS)]
+    byte speed = byte(16 + random(24))
+    for k = 1, n do
+        -- a free slot (if every slot is taken, the spark is dropped)
+        word tries = 0
+        while sparks[next_slot].life ~= 0 and tries < 64 do
+            next_slot = (next_slot + 1) % MAX
+            tries += 1
+        end
+        if tries < 64 then
+            byte a = byte(random(256))
+            byte v = byte(random(speed)) + 4
+            s.x = sword(cx) * 16
+            s.y = sword(cy) * 16
+            s.dx = sword(cos(a) * v)
+            s.dy = sword(sin(a) * v) - 8
+            s.life = byte(40 + random(50))
+            sparks[next_slot] = s
+            next_slot = (next_slot + 1) % MAX
+        end
+    end
+    sample_play(bang, voice)
+    voice = (voice + 1) % 3
+end
+
+layer2_mode(L2_320)
+seed(frames())
+word timer = 0
+bool was_space = false
+while not key(KEY_Q) do
+    layer2_clear(0)
+    alive = 0
+    for i = 0, MAX - 1 do
+        if sparks[i].life ~= 0 then
+            Spark s = sparks[i]
+            s.x += s.dx
+            s.y += s.dy
+            s.dy += GRAVITY
+            s.life -= 1
+            if s.y >= 240 * 16 then s.life = 0 end
+            sparks[i] = s
+            if s.life ~= 0 and s.y >= 0 and s.x >= 0 and s.x < 320 * 16 then
+                byte c = s.colour
+                if s.life < 12 then c = 0x92 end      -- fading: grey
+                plot(word(s.x >> 4), byte(s.y >> 4), c)
+                alive += 1
+            end
+        end
+    end
+    at(0, 0)
+    write("sparks ", alive, "   ")
+    layer2_flip()
+
+    bool space = key(KEY_SPACE)
+    timer += 1
+    if timer >= 25 or (space and not was_space) then
+        burst(word(40 + random(240)), word(30 + random(100)), byte(60 + random(120)))
+        timer = 0
+    end
+    was_space = space
+end
+sample_stop()
+layer2_mode(L2_256)
+cls()

@@ -2358,10 +2358,33 @@ rt_spr_tmp: ds 256
 /// it a sample; it plays on audio channel SMP_CH, out of the sound
 /// module's way. `sample_playing` counts the frames (no VDP round trip).
 pub const SMP: &str = r#"
-; ---- samples ----
+; ---- samples: three voices on audio channels SMP_CH .. SMP_CH + 2 ----
 SMP_CH equ 9
 
-; A = command: VDU 23,0,&85,SMP_CH,A
+; A = voice 0..2 (more: 2): the channel of the next calls
+rt_smp_voice:
+    cp 3
+    jr c,.ok
+    ld a,2
+.ok:
+    ld (rt_smp_v),a
+    add a,SMP_CH
+    ld (rt_smp_ch),a
+    ret
+
+; HL = the state of the voice: loop flag (db), end (dw)
+rt_smp_st:
+    ld a,(rt_smp_v)
+    ld l,a
+    add a,a
+    add a,l
+    ld l,a
+    ld h,0
+    ld de,rt_smp_vs
+    add hl,de
+    ret
+
+; A = command: VDU 23,0,&85,channel,A
 rt_smp_cmd:
     push af
     ld a,23
@@ -2370,16 +2393,39 @@ rt_smp_cmd:
     rst.lis $10
     ld a,$85
     rst.lis $10
-    ld a,SMP_CH
+    ld a,(rt_smp_ch)
     rst.lis $10
     pop af
     rst.lis $10
     ret
 
-; HL = descriptor, A = 1: loop, 0: once
+; the first sample: enable the three channels
+rt_smp_enable:
+    ld a,1
+    ld (rt_smp_on),a
+    ld a,(rt_smp_ch)
+    push af
+    ld a,SMP_CH
+.e:
+    ld (rt_smp_ch),a
+    ld a,8
+    call rt_smp_cmd
+    ld a,(rt_smp_ch)
+    inc a
+    cp SMP_CH + 3
+    jr nz,.e
+    pop af
+    ld (rt_smp_ch),a
+    ret
+
+; HL = descriptor, A = 1: loop, 0: once (on the voice of rt_smp_voice)
 rt_smp_play:
-    ld (rt_smp_loop),a
+    ld (rt_smp_lf),a
     ld (rt_smp_d),hl
+    ld a,(rt_smp_on)
+    or a
+    call z,rt_smp_enable
+    ld hl,(rt_smp_d)
     ld a,(hl)
     or a
     call z,rt_smp_up
@@ -2402,7 +2448,7 @@ rt_smp_play:
     ld hl,523
     call rt_vdu16
     ld hl,0                 ; 0: the whole sample once
-    ld a,(rt_smp_loop)
+    ld a,(rt_smp_lf)
     or a
     jr z,.d
     dec hl                  ; -1: until stopped (it repeats)
@@ -2418,14 +2464,32 @@ rt_smp_play:
     call rt_frames_get
     pop de
     add hl,de
-    ld (rt_smp_end),hl
+    push hl
+    call rt_smp_st
+    pop de
+    ld a,(rt_smp_lf)
+    ld (hl),a
+    inc hl
+    ld (hl),e
+    inc hl
+    ld (hl),d
     ret
 
+; stop the voice
 rt_smp_stop:
-    xor a
-    ld (rt_smp_loop),a
+    call rt_smp_st
+    ld (hl),0
+    push hl
     call rt_frames_get
-    ld (rt_smp_end),hl
+    ex de,hl
+    pop hl
+    inc hl
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    ld a,(rt_smp_on)
+    or a
+    ret z
 rt_smp_silence:
     ld a,2                  ; volume 0: the channel stops
     call rt_smp_cmd
@@ -2433,17 +2497,36 @@ rt_smp_silence:
     rst.lis $10
     ret
 
-; A = 1 while a sample plays
+; stop all three
+rt_smp_stopall:
+    xor a
+.l:
+    push af
+    call rt_smp_voice
+    call rt_smp_stop
+    pop af
+    inc a
+    cp 3
+    jr nz,.l
+    ret
+
+; A = 1 while the voice plays
 rt_smp_playing:
-    ld a,(rt_smp_loop)
+    call rt_smp_st
+    ld a,(hl)
     or a
     jr z,.t
     ld a,1
     ret
 .t:
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    push de
     call rt_frames_get      ; end - now > 0 (signed: frames wrap)
     ex de,hl
-    ld hl,(rt_smp_end)
+    pop hl
     or a
     sbc hl,de
     ld a,0
@@ -2451,6 +2534,26 @@ rt_smp_playing:
     bit 7,h
     ret nz
     inc a
+    ret
+
+; A = 1 while any voice plays
+rt_smp_any:
+    xor a
+.l:
+    push af
+    call rt_smp_voice
+    call rt_smp_playing
+    or a
+    jr nz,.yes
+    pop af
+    inc a
+    cp 3
+    jr nz,.l
+    xor a
+    ret
+.yes:
+    pop af
+    ld a,1
     ret
 
 ; HL = descriptor of a sample not yet on the VDP: upload it
@@ -2519,16 +2622,17 @@ rt_smp_up:
     ld a,9
     rst.lis $10
     ld hl,(rt_smp_rate)
-    call rt_vdu16
-    ld a,8                  ; enable the channel
-    jp rt_smp_cmd
+    jp rt_vdu16
 "#;
 
 /// The sample player's variables.
 pub const SMP_DATA: &str = r#"
-rt_smp_d:    dw 0           ; the descriptor of the sample last played
-rt_smp_loop: db 0
-rt_smp_end:  dw 0           ; frames() when it ends
+rt_smp_d:    dw 0           ; the descriptor of the sample being started
+rt_smp_lf:   db 0           ; its loop flag
+rt_smp_v:    db 0           ; the voice (0..2) and its channel
+rt_smp_ch:   db SMP_CH
+rt_smp_on:   db 0           ; the channels are enabled
+rt_smp_vs:   ds 9           ; each voice: loop flag, frames() when it ends
 rt_smp_rate: dw 0
 rt_smp_p:    dl 0           ; uploading: the next bytes, how many are left
 rt_smp_n:    dl 0
