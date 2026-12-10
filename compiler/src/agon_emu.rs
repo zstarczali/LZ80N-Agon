@@ -558,7 +558,7 @@ impl Vdp {
                         }
                         match c[2] {
                             0x80 | 0x81 | 0x8A | 0xC0 | 0xC1 | 0xFE => 4,
-                            0x82 | 0x86 | 0xC3 | 0xFF => 3,
+                            0x82 | 0x86 | 0x91 | 0xC3 | 0xFF => 3,
                             0x83 | 0x84 => 7,
                             0x87 => {
                                 if c.len() < 4 {

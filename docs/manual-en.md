@@ -1738,6 +1738,7 @@ splash screen (Help -> About shows it again).
 | Tab / Shift + Tab | indent / unindent the lines |
 | F1 | the manual at the word under the cursor |
 | Ctrl + N O S Q | new, open (the file browser), save, close |
+| Ctrl + Shift + Q | exit to MOS |
 | Ctrl + W / Ctrl + 1 2 3 4 | the next open file / the file of that tab |
 | Ctrl + Z / Ctrl + Y | undo / redo |
 | Ctrl + M A C X V K | mark, select all, copy, cut, paste, delete the line |
@@ -1757,7 +1758,8 @@ next tab, Ctrl+1 to 4 to that tab, a click on a tab too. File -> Close
 (Ctrl+Q) closes the file. A file with changes asks first: **Save the
 changes?** Y saves it (a new file asks for a name), N drops the changes,
 Esc cancels. With four files open, New and Open replace the open file, with
-the same question. File -> Save all saves every file with a name. The first
+the same question. File -> Exit (Ctrl+Shift+Q) goes back to MOS, asking the
+same about every file with changes. File -> Save all saves every file with a name. The first
 save of a file in a run keeps the old file as `name.bak`. File -> Recent
 files lists the last 8 files opened (kept in `ide.rec`). The open files
 hold up to 640 lines together.

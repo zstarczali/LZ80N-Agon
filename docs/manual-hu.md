@@ -1755,6 +1755,7 @@ Nyitóképpel indul (Help -> About újra megmutatja).
 | Tab / Shift + Tab | a sorok beljebb / kijjebb húzása |
 | F1 | a kézikönyv a kurzor alatti szónál |
 | Ctrl + N O S Q | új, megnyitás (fájlböngésző), mentés, bezárás |
+| Ctrl + Shift + Q | kilépés az MOS-be |
 | Ctrl + W / Ctrl + 1 2 3 4 | a következő megnyitott fájl / az adott fül fájlja |
 | Ctrl + Z / Ctrl + Y | visszavonás / újra |
 | Ctrl + M A C X V K | jelölés, mindent kijelöl, másolás, kivágás, beillesztés, a sor törlése |
@@ -1774,7 +1775,8 @@ következő fülre, a Ctrl+1–4 az adott fülre lép, egy fülre kattintás is.
 File -> Close (Ctrl+Q) bezárja a fájlt. Egy változott fájl előbb kérdez:
 **Save the changes?** Y menti (egy új fájl nevet kér), N eldobja a
 változásokat, Esc mégse. Négy nyitott fájlnál a New és az Open a
-megnyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File -> Save all
+megnyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File -> Exit (Ctrl+Shift+Q)
+kilép az MOS-be, és minden változott fájlnál ugyanezt kérdezi. A File -> Save all
 minden névvel rendelkező fájlt ment. Egy fájl első mentése egy futásban a
 régit `név.bak` néven megtartja. A File -> Recent files az utolsó 8
 megnyitott fájlt sorolja fel (az `ide.rec`-ben). A megnyitott fájlok

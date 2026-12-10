@@ -3073,6 +3073,11 @@ else
     -- run the result when run.on exists
     if file_exists("run.on") then
         if file_exists("ide.on") then file_delete("ide.on") end
+        -- the IDE's mouse arrow off (VDU 23,0,&89,1)
+        lvdu(23)
+        lvdu(0)
+        lvdu(0x89)
+        lvdu(1)
         log_exec(name)
     elseif file_exists("ide.on") then
         log_exec(stage("ide"))
