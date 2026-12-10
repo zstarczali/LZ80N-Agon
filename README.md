@@ -23,7 +23,7 @@
   <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
   <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
   <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
-  <a href="examples/"><img alt="examples: 22 programs" src="https://img.shields.io/badge/examples-22%20programs-2ea44f"></a>
+  <a href="examples/"><img alt="examples: 24 programs" src="https://img.shields.io/badge/examples-24%20programs-2ea44f"></a>
 </p>
 
 A statically typed, Lua-inspired language that compiles to native eZ80
@@ -38,11 +38,30 @@ variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics
 through the VDP (lines, circles, ellipses, triangles, PNG pictures,
 double buffering, hardware scrolling), palettes, VDP sprites, sound on 9 VDP
-audio channels with background music, `.wav` samples, a frame interrupt, `far` arrays in the Agon's 512 KB,
-files on the SD card, inline eZ80 `asm`, a peephole optimizer, a built-in
-eZ80 assembler, and a test suite that runs the compiled programs in a
-built-in Agon emulator (eZ80, MOS and VDP). See the
+audio channels with background music, three `.wav` sample voices beside
+them, a frame interrupt, `far` arrays (of structs and strings too) in the
+Agon's 512 KB, files on the SD card, inline eZ80 `asm`, an optimizer, a
+built-in eZ80 assembler, and a test suite that runs the compiled programs in
+a built-in Agon emulator (eZ80, MOS and VDP). See the
 [changelog](CHANGELOG.md).
+
+## The IDE on the Agon
+
+<p align="center">
+  <img src="assets/lz80n-ide-logo.png" alt="LZ80N IDE logo with the Agon's figure" width="640">
+</p>
+
+Write, compile and run LZ80N programs on the Agon itself, without a PC: a
+full-screen editor with menus, tabs, the mouse, undo, find and replace,
+syntax highlighting and the manual built in. See
+[selfhost](selfhost/README.md).
+
+| | |
+|:---:|:---:|
+| ![The editor with a program open in tabs](docs/screenshots/02-ide-editor.png) | ![The build output under the editor](docs/screenshots/06-ide-build-output.png) |
+| The editor | Build output |
+| ![The manual open in the IDE](docs/screenshots/07-ide-manual.png) | ![The scrolling landscape of scroll.lz80n](docs/screenshots/09-scroll.png) |
+| The built-in manual | The `scroll.lz80n` example |
 
 ## Layout
 
@@ -52,6 +71,7 @@ docs/spec.md     what 1.0 implements and the decisions behind it
 examples/        sample .lz80n programs
 benchmarks/      typical tasks timed on the Agon
 editors/vscode   VS Code extension: highlighting, errors on save, build + run in an emulator
+assets/          logos and icons
 selfhost/        the compiler written in LZ80N and the LZ80N IDE, for the Agon itself
 ```
 
