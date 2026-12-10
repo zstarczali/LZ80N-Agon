@@ -235,3 +235,29 @@ fn ez80_benchmark_program() {
     eprintln!("{}", screen(&m));
     assert!(screen(&m).contains("arith 500  primes 303  sqrt 20615"), "{}", screen(&m));
 }
+
+/// Pictures and samples whose data starts above $050000 (outside the bank
+/// MB selects) reach the VDP whole.
+#[test]
+fn ez80_assets_above_64k() {
+    let ex = dir().join("../examples");
+    let src = r#"
+asset big = image("assets/winter.png")
+asset small = image("assets/sleigh.png")
+asset snd = "assets/boom.wav"
+draw_image(big, 0, 0)
+draw_image(small, 0, 0)
+sample_play(snd)
+"#;
+    let asm = crate::compile_for(src, Some(&ex.join("x.lz80n")), true, &ex).unwrap();
+    let out = crate::asm::assemble(&asm, &ex).unwrap();
+    let bin = out.bin.unwrap();
+    let mut m = Agon::new(&bin, Mos::with_files(&[]));
+    m.run(2_000_000_000).unwrap();
+    for (id, data) in &m.vdp.buffers {
+        // every buffer is a run of the program's bytes, as it was loaded
+        assert!(bin.windows(data.len()).any(|w| w == &data[..]), "buffer {id:#x}: not the program's data");
+    }
+    assert!(m.vdp.buffers.values().any(|v| v.len() == 96 * 128), "the small picture");
+    assert!(m.vdp.buffers.contains_key(&0x6000), "the sample");
+}

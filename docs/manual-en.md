@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.2.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.3.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1678,6 +1678,7 @@ of values that are still in a register).
 | `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
+| `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |

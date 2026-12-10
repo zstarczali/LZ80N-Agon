@@ -1,0 +1,184 @@
+-- christmas.lz80n -- a Christmas demo: Santa's sleigh over a snowy
+-- landscape in five layers, with snow and music
+--
+--  * parallax scrolling: the nearer a layer is, the faster it moves. One
+--    camera position drives them all: the ground moves with it, the trees
+--    at 1/2 of its speed, the hills at 1/4, the mountains at 1/8, the
+--    clouds at 1/16
+--  * every layer is a strip of one picture, 256 pixels wide; its left and
+--    right edges match, so it repeats without a seam
+--  * draw_image_part cuts the strips out, the transparent pixels let the
+--    layers behind show through
+--  * double buffering (layer2_flip) in 320 x 240
+--  * "Jingle Bells" (J. L. Pierpont, 1857) on three channels
+--
+-- Keys: O / P or the joystick = slower / faster (and backwards),
+-- M = the music on / off, Q = quit
+
+asset sleigh = image("assets/sleigh.png")   -- four 96x32 pictures
+asset strips = image("assets/winter.png")
+
+const STRIP_W = 256         -- the width of the strips
+const SCREEN_W = 320
+const MAX_SPEED = 12        -- pixels a frame
+
+struct Layer
+    word top                -- where the strip is in the picture
+    word height
+    sword y                 -- where it goes on the screen
+    byte shift              -- speed: the camera's / 2^shift
+end
+
+-- from the back to the front
+const LAYERS = 5
+Layer layers[LAYERS] = {
+    {0, 20, 40, 4},         -- clouds
+    {20, 72, 102, 3},       -- mountains
+    {92, 56, 138, 2},       -- hills with houses
+    {148, 64, 146, 1},      -- Christmas trees
+    {212, 40, 200, 0}       -- the snowy ground
+}
+
+-- the night sky, in bands of 24 lines
+const BANDS = 8
+const BAND_H = 24
+byte sky[BANDS] = {0x00, 0x00, 0x01, 0x01, 0x41, 0x42, 0x42, 0x42}
+
+const STARS = 24
+struct Star
+    word x
+    byte y
+end
+Star stars[STARS]
+
+const FLAKES = 48
+struct Flake
+    sword x
+    byte y
+    byte size               -- 1: far, slow; 2: near, fast
+end
+Flake flakes[FLAKES]
+
+word camera = 0             -- 65536 is a whole number of strips at every
+                            -- speed, so it may wrap around
+sword speed = 8
+byte t = 0                  -- counts the frames
+
+function init_snow()
+    for i = 0, STARS - 1 do
+        stars[i].x = random(SCREEN_W)
+        stars[i].y = byte(random(110))
+    end
+    for i = 0, FLAKES - 1 do
+        flakes[i].x = sword(random(SCREEN_W))
+        flakes[i].y = byte(random(240))
+        flakes[i].size = 1 + (i & 1)
+    end
+end
+
+function draw_sky()
+    for i = 0, BANDS - 1 do
+        fill_rect(0, i * BAND_H, SCREEN_W, BAND_H, sky[i])
+    end
+    for i = 0, STARS - 1 do
+        byte c = rgb(7, 7, 3)
+        if (t + i * 10) & 0x70 == 0 then c = rgb(2, 2, 2) end   -- twinkling
+        plot(stars[i].x, stars[i].y, c)
+    end
+    fill_circle(236, 74, 24, rgb(7, 7, 2))      -- the moon
+    fill_circle(228, 68, 5, rgb(4, 4, 1))
+    fill_circle(244, 82, 4, rgb(4, 4, 1))
+    fill_circle(241, 62, 3, rgb(4, 4, 1))
+end
+
+-- one layer, side by side as many times as the screen needs
+function draw_layer(byte n)
+    word left = (camera >> layers[n].shift) % STRIP_W
+    sword x = -sword(left)
+    while x < SCREEN_W do
+        draw_image_part(strips, x, layers[n].y, 0, layers[n].top, STRIP_W, layers[n].height)
+        x += STRIP_W
+    end
+end
+
+-- the snow falls, and the camera leaves it behind (the near flakes faster)
+function draw_snow()
+    for i = 0, FLAKES - 1 do
+        byte size = flakes[i].size
+        byte y = flakes[i].y + size
+        sword x = flakes[i].x
+        if size == 2 then x -= speed else x -= speed / 2 end
+        if (t + i * 8) & 0x20 ~= 0 then x += 1 else x -= 1 end
+        if x < 0 then x += SCREEN_W end
+        if x >= SCREEN_W then x -= SCREEN_W end
+        if y >= 238 then y = 0 end
+        flakes[i].x = x
+        flakes[i].y = y
+        if size == 2 then
+            fill_rect(word(x), y, 2, 2, rgb(7, 7, 3))
+        else
+            plot(word(x), y, rgb(5, 5, 3))
+        end
+    end
+end
+
+-- "Jingle Bells": the melody, the bass and the bells; each is as long as
+-- 16 bars of 56 frames (or a divisor of it), so they stay together
+function music()
+    play_loop(0, "v11 l14 o5 e e e28 e e e28 e g c21 d7 e56 f f f21 f7 f e e e7 e7 e d d e d28 g28 e e e28 e e e28 e g c21 d7 e56 f f f21 f7 f e e e7 e7 g g f d c42 r")
+    play_loop(1, "v9 l28 o3 c g c g c g c g f >c< c g d a g d c g c g c g c g f >c< c g g d c c")
+    play_loop(2, "v6 l7 o7 c r c r c r c r")
+end
+
+layer2_mode(L2_320)
+ink(BRIGHT_WHITE)
+seed(frames())
+init_snow()
+music()
+
+bool flying_left = false
+bool was_o = false
+bool was_p = false
+bool was_m = false
+bool playing_music = true
+
+while not key(KEY_Q) do
+    byte joy = kempston()
+    if joy == 255 then joy = 0 end      -- no joystick
+    bool o = key(KEY_O) or joy & JOY_LEFT ~= 0
+    bool p = key(KEY_P) or joy & JOY_RIGHT ~= 0
+    if o and not was_o and speed > -MAX_SPEED then speed -= 1 end
+    if p and not was_p and speed < MAX_SPEED then speed += 1 end
+    was_o = o
+    was_p = p
+    bool m = key(KEY_M)
+    if m and not was_m then
+        playing_music = not playing_music
+        if playing_music then music() else sound_reset() end
+    end
+    was_m = m
+    if speed < 0 then flying_left = true end
+    if speed > 0 then flying_left = false end
+    camera += word(speed)
+    t += 1
+
+    draw_sky()
+    for n = 0, LAYERS - 1 do draw_layer(n) end
+
+    -- the sleigh goes up and down on a sine wave; the reindeer run
+    word picture = 0
+    if flying_left then picture = 64 end
+    if t & 8 ~= 0 then picture += 32 end
+    byte angle = t * 2
+    sword bob = sword(sin(angle) * 12)
+    draw_image_part(sleigh, 112, 80 + bob, 0, picture, 96, 32)
+
+    draw_snow()
+    at(29, 3)
+    write("O/P slower/faster  M music  Q quit")
+    vsync()                             -- (plays the music too)
+    layer2_flip()
+end
+sound_reset()
+layer2_mode(L2_256)
+cls()

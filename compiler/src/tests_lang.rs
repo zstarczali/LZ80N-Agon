@@ -602,7 +602,7 @@ sample_stop(2)
 pause(300)
 print(sample_playing(1), sample_playing(2), sample_playing())
 "#,
-        path.display()
+        path.display().to_string().replace('\\', "/")
     );
     let (out, m) = run_with("r_samples", &src, |_| {}).unwrap();
     assert_eq!(out, "false true true false\ntrue false\nfalsetruetrue false false false\n");
@@ -2599,7 +2599,7 @@ fn test_picture() -> String {
     }
     let dir = std::env::temp_dir().join("lz80nc_assets");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("part.png");
+    let path = dir.join(format!("part-{:?}.png", std::thread::current().id()).replace(['(', ')'], ""));
     std::fs::write(&path, crate::assets::encode_png(w as u32, h as u32, &rgba)).unwrap();
     path.display().to_string().replace('\\', "/")
 }
