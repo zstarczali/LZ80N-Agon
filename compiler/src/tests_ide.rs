@@ -496,6 +496,50 @@ fn selfhost_ide_files() {
     assert_eq!(ide_row(&cpu, 1), "   1 bbb");
 }
 
+/// File -> Exit (EXT CAPS+Q): back to MOS on an empty screen; every file with
+/// changes asks first (Y saves, N drops them, BREAK stays).
+#[test]
+fn selfhost_ide_exit() {
+    let files: [(&str, &[u8]); 3] = [("a.txt", b"aaa
+"), ("b.txt", b"bbb
+"), ("ide.ses", b"a.txt
+0
+0
+0
+0
+")];
+    // (the keys after the exit must not be typed)
+    let left = |cpu: &Agon| (0..60).all(|r| ide_row(cpu, r).is_empty());
+    let cpu = ide_run(&files, &[XK | b'Q', b'z']);
+    assert!(left(&cpu), "{}", ide_row(&cpu, 0));
+    assert_eq!(ide_file(&cpu, "a.txt"), "aaa
+");
+    // the menu: File, its last item
+    let cpu = ide_run(&files, &[7, K_UP, 13]);
+    assert!(left(&cpu), "{}", ide_row(&cpu, 0));
+    // changes in two files
+    let k = [b'1', XK | b'o', K_UP, 13, b'b', b'.', b't', b'x', b't', 13, b'2', XK | b'Q'];
+    let cpu = ide_run(&files, &k);
+    assert!(ide_row(&cpu, 13).contains("Save the changes to b.txt?"), "{}", ide_row(&cpu, 13));
+    let with = |more: &[u8]| ide_run(&files, &[&k[..], more].concat());
+    let cpu = with(&[b'y']);
+    assert!(ide_row(&cpu, 13).contains("Save the changes to a.txt?"), "{}", ide_row(&cpu, 13));
+    let cpu = with(&[b'y', K_BRK]);
+    assert!(!left(&cpu), "BREAK stays");
+    let cpu = with(&[b'y', b'n']);
+    assert!(left(&cpu));
+    assert_eq!(ide_file(&cpu, "b.txt"), "2bbb
+");
+    assert_eq!(ide_file(&cpu, "a.txt"), "aaa
+", "dropped");
+    let cpu = with(&[b'n', b'y']);
+    assert!(left(&cpu));
+    assert_eq!(ide_file(&cpu, "b.txt"), "bbb
+", "dropped");
+    assert_eq!(ide_file(&cpu, "a.txt"), "1aaa
+");
+}
+
 /// Find (any case unless Search -> Match case), the match selected; EXT J /
 /// EXT P next and previous; Replace (EXT E) one at a time or all.
 #[test]

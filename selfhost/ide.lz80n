@@ -64,10 +64,12 @@ function ag_key(byte asc_, byte mods, byte vk) -> word
     if ctrl then
         if vk >= 22 and vk <= 47 then
             if shift and vk == 22 + 19 then return K_EXT + 'T' end
+            if shift and vk == 22 + 16 then return K_EXT + 'Q' end
             return K_EXT + 'a' + (vk - 22)
         end
         if vk >= 48 and vk <= 73 then
             if vk == 48 + 19 then return K_EXT + 'T' end
+            if vk == 48 + 16 then return K_EXT + 'Q' end
             return K_EXT + 'a' + (vk - 48)
         end
         if vk >= 2 and vk <= 11 then return K_EXT + '0' + (vk - 2) end
@@ -136,6 +138,7 @@ byte ag_mb = 0
 byte ag_bg[27] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 6, 1, 11, 2, 0, 5, 14, 2, 9, 2, 2, 2, 2, 2, 2, 7, 10}
 -- the colour pairs (C_TEXT..) in the 16-colour palette of mode 0
 byte ag_fg[27] = {9, 4, 8, 3, 10, 9, 15, 7, 1, 0, 1, 0, 1, 1, 13, 3, 1, 6, 1, 12, 3, 8, 4, 1, 9, 1, 0}
+byte ag_top = 130           -- the last character shown (splash: the figure's too)
 byte ag_last = 255          -- the colour pair the VDP draws with
 -- cells c0..c1-1 of row r from sc_c / sc_a to the screen
 function ag_send(byte r, byte c0, byte c1)
@@ -156,7 +159,7 @@ function ag_send(byte r, byte c0, byte c1)
             vdu(ag_bg[k] + 128)
         end
         byte ch = sc_c[b + c]
-        if ch < 32 or ch == 127 or ch > 130 then ch = '?' end
+        if ch < 32 or ch == 127 or ch > ag_top then ch = '?' end
         vdu(ch)
         c += 1
     end
@@ -198,6 +201,24 @@ function put_row(byte r)
     end
 end
 
+-- characters 128..130: the upper half, the lower half, a full block
+function ag_blocks()
+    byte k = 0
+    while k < 3 do
+        vdu(23)
+        vdu(128 + k)
+        byte j = 0
+        while j < 8 do
+            byte v = 0xFF
+            if k == 0 and j >= 4 then v = 0 end
+            if k == 1 and j < 4 then v = 0 end
+            vdu(v)
+            j += 1
+        end
+        k += 1
+    end
+end
+
 function screen_init()
     -- mode 0 (640x480, 16 colours) unless it is that already
     asm
@@ -228,21 +249,7 @@ function screen_init()
         vdu(ag_rgb[k * 3 + 2])
         k += 1
     end
-    -- characters 128..130: the upper half, the lower half, a full block
-    k = 0
-    while k < 3 do
-        vdu(23)
-        vdu(128 + k)
-        byte j = 0
-        while j < 8 do
-            byte v = 0xFF
-            if k == 0 and j >= 4 then v = 0 end
-            if k == 1 and j < 4 then v = 0 end
-            vdu(v)
-            j += 1
-        end
-        k += 1
-    end
+    ag_blocks()
     vdu(17)
     vdu(128)
     vdu(12)
@@ -1515,11 +1522,12 @@ function item_text(byte it) -> string
     if it == 34 then return "Functions...  EXT U" end
     if it == 35 then return "Bookmark      EXT 9" end
     if it == 36 then return "Next bookmark EXT 0" end
+    if it == 37 then return "Exit      EXT CAPS+Q" end
     return ""
 end
 -- the items of the menus in order (File, Edit, Search, Build, Help)
-byte menu_order[36] = {0, 1, 23, 2, 3, 26, 24, 25, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 13, 14, 18, 15, 19, 16}
-byte menu_first[6] = {0, 8, 20, 30, 33, 36}
+byte menu_order[37] = {0, 1, 23, 2, 3, 26, 24, 25, 37, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 13, 14, 18, 15, 19, 16}
+byte menu_first[6] = {0, 9, 21, 31, 34, 37}
 byte popup_items[8] = {21, 4, 5, 6, 7, 10, 33, 13}
 const NPOPUP = 8
 const BOXW = 22
@@ -3690,6 +3698,7 @@ end
 const ACT_NEW = 1
 const ACT_OPEN = 2
 const ACT_CLOSE = 3
+const ACT_EXIT = 4
 const AK_Y = 12             -- the box: rows 12..16, columns 18..61
 const AK_X = 18
 const AK_W = 44
@@ -3710,8 +3719,32 @@ function do_act(byte act)
         load_into(ask_name)
     elseif act == ACT_CLOSE then
         buf_close()
+    elseif act == ACT_EXIT then
+        exit_cmd()
     end
     redraw_all = true
+end
+
+-- back to MOS: every file with changes asks first
+bool leaving = false
+
+function exit_cmd()
+    byte b = 0
+    while not modified and b < NBUF do
+        if b ~= cb and b_used[b] and bmod(b) then
+            buf_switch(b)
+        else
+            b += 1
+        end
+    end
+    if modified then
+        ask(ACT_EXIT, "")
+        return
+    end
+    store_cur()
+    save_session(false)
+    leaving = true
+    quit_now = true
 end
 
 -- 1 yes, 2 no, 0 cancel
@@ -3730,6 +3763,10 @@ function ask_answer(byte a)
             return
         end
         if not save_buffer(cb) then return end
+    elseif act == ACT_EXIT then
+        -- (dropped: the file counts as saved)
+        u_saved = u_abs
+        u_sync()
     end
     do_act(act)
 end
@@ -4521,6 +4558,8 @@ function run_item(byte it)
         bm_toggle()
     elseif it == 36 then
         bm_next()
+    elseif it == 37 then
+        exit_cmd()
     end
 end
 
@@ -4604,6 +4643,8 @@ function ext_command(word c)
     end
     if c == 'T' then
         indent_cmd(false)
+    elseif c == 'Q' then
+        exit_cmd()
     elseif c >= '1' and c <= '4' then
         buf_switch(byte(c - '1'))
     elseif c == 'l' then
@@ -5777,6 +5818,58 @@ function row_centre(string t, byte colour)
     row_text(40 - len(t) / 2, t, colour)
 end
 
+-- the Agon's figure, 48 x 64 pixels: 6 x 8 characters
+byte agon_fig[384] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x1F, 0x3F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F,
+    0x00, 0x00, 0x80, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0x7F, 0x3F, 0x3F, 0x3F, 0x1F,
+    0xE0, 0xE0, 0xE0, 0xC0, 0x80, 0x80, 0x80, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x07, 0x1F, 0x3F, 0x7F, 0xFF, 0xFF,
+    0x1F, 0x1F, 0x1F, 0x1F, 0x0E, 0x8E, 0x84, 0xC0,
+    0x00, 0x00, 0x0C, 0x0F, 0x1F, 0x1F, 0x3F, 0x3F,
+    0x00, 0x00, 0x00, 0x80, 0xC0, 0xE0, 0xF0, 0xF0,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x03, 0x03, 0x07, 0x07, 0x0F, 0x0F, 0x1F,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xC0, 0xE0, 0xE0, 0xE1, 0xC3, 0x83, 0x87, 0x07,
+    0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xF8, 0xFC, 0xFC, 0xFE, 0xFE, 0xFE, 0xFF, 0x7F,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x1F, 0x1F, 0x1F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3E,
+    0xFF, 0xFF, 0xDE, 0x9E, 0x9E, 0x9C, 0x1C, 0x1C,
+    0x0F, 0x1F, 0x1F, 0x1F, 0x3F, 0x3F, 0x3F, 0x7F,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+    0x7F, 0x3F, 0x3F, 0x3F, 0x1F, 0x1F, 0x0F, 0x07,
+    0x00, 0x80, 0x80, 0x80, 0xC0, 0xC0, 0xC0, 0xC0,
+    0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E,
+    0x08, 0x00, 0x00, 0x00, 0x00, 0x06, 0x3F, 0x1F,
+    0x7F, 0x7F, 0xFF, 0x3E, 0x00, 0x00, 0x80, 0x80,
+    0xFC, 0xF0, 0xC0, 0x00, 0x02, 0x0F, 0x1F, 0x8F,
+    0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x87, 0xC7,
+    0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+    0x3E, 0x3F, 0x3F, 0x0F, 0x0F, 0x0F, 0x0F, 0x1F,
+    0x3F, 0x7F, 0xFE, 0xFE, 0xFC, 0xFC, 0xFC, 0xF8,
+    0x0F, 0x1F, 0x1F, 0x1F, 0x1F, 0x3F, 0x3F, 0x7F,
+    0xCF, 0xC7, 0xC7, 0xC7, 0xE3, 0xE3, 0xE3, 0xE3,
+    0xC7, 0xF7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xC0, 0xC0, 0xE0, 0xE0, 0x80, 0x80, 0x80, 0xC0,
+    0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F,
+    0xF8, 0xF8, 0xF0, 0xF0, 0xF0, 0xE0, 0xE0, 0x80,
+    0x7F, 0x7D, 0xF0, 0x80, 0x00, 0x00, 0x00, 0x00,
+    0xE1, 0xE1, 0x71, 0x31, 0x31, 0x01, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F,
+    0xE0, 0xE0, 0xF0, 0xF0, 0xF0, 0xF0, 0xE0, 0xC0
+}
+
 -- the version of the compiler (lib/version.txt)
 function version_text() -> string
     if not file_exists("lib/version.txt") then return "" end
@@ -5794,6 +5887,16 @@ function splash(bool start)
     if v ~= "" then v = "v" .. v .. " - " end
     redraw_all = true
     redraw()
+    word g = 0
+    while g < 384 do
+        if g & 7 == 0 then
+            vdu(23)
+            vdu(131 + byte(g >> 3))
+        end
+        vdu(agon_fig[g])
+        g += 1
+    end
+    ag_top = 178
     -- a box of rows 7..24, columns 18..61, over the editor
     byte r = 7
     while r <= 24 do
@@ -5804,18 +5907,17 @@ function splash(bool start)
             rowa[k] = C_SPLASH * 2
             k += 1
         end
-        if r >= 8 and r <= 11 then logo_row("LZ80N", 25, byte(r - 8)) end
+        if r >= 8 and r <= 11 then logo_row("LZ80N", 30, byte(r - 8)) end
         if r >= 13 and r <= 16 then
-            logo_row("IDE", 31, byte(r - 13))
-            -- the rainbow stripes next to it
-            byte s_ = 0
-            while s_ < 4 do
-                byte x = 53 + s_ * 2 - byte(r - 13)
-                rowc[x] = 130
-                rowa[x] = (C_LOGO + s_) * 2
-                rowc[x + 1] = 130
-                rowa[x + 1] = (C_LOGO + s_) * 2
-                s_ += 1
+            logo_row("IDE", 36, byte(r - 13))
+        end
+        if r >= 8 and r <= 15 then
+            -- the Agon's fighter: characters 131..178
+            k = 0
+            while k < 6 do
+                rowc[21 + k] = 131 + (r - 8) * 6 + k
+                rowa[21 + k] = C_SPLASH * 2
+                k += 1
             end
         end
         if r == 18 then
@@ -5838,6 +5940,12 @@ function splash(bool start)
         t += 1
         if start and t >= 200 then break end
     end
+    -- the font as it was (VDU 23,0,&91), with the IDE's own three
+    ag_top = 130
+    vdu(23)
+    vdu(0)
+    vdu(0x91)
+    ag_blocks()
     held = 255
     mb_last = mouse_raw(false)
     redraw_all = true
@@ -5911,4 +6019,13 @@ end
 if scripted and not quit_now then
     store_cur()
     save_session(false)
+end
+if leaving then
+    -- the mouse arrow off, MOS's colours and an empty screen (VDU 22)
+    vdu(23)
+    vdu(0)
+    vdu(0x89)
+    vdu(1)
+    vdu(22)
+    vdu(0)
 end

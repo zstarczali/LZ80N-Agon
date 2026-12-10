@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* The IDE on the Agon: File -> Exit (Ctrl+Shift+Q) goes back to MOS; files with
+  changes are asked about first.
+* Compile & run turns the IDE's mouse arrow off before the program starts.
+* The IDE's splash screen shows the Agon's figure.
+
 ## 1.2.0 — 2026-12-08
 
 * A whole element of a `far` array of structs can be copied:
