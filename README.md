@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/LZ80N Neon Rainbow Logo.png" alt="LZ80N logo" width="500">
+  <img src="assets/lz80n-agon-logo.png" alt="LZ80N for the Agon logo" width="500">
 </p>
 
 <h1 align="center">LZ80N for the Agon</h1>
@@ -46,10 +46,6 @@ a built-in Agon emulator (eZ80, MOS and VDP). See the
 [changelog](CHANGELOG.md).
 
 ## The IDE on the Agon
-
-<p align="center">
-  <img src="assets/lz80n-ide-logo.png" alt="LZ80N IDE logo with the Agon's figure" width="640">
-</p>
 
 Write, compile and run LZ80N programs on the Agon itself, without a PC: a
 full-screen editor with menus, tabs, the mouse, undo, find and replace,
