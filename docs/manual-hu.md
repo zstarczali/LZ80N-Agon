@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.2.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.3.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1695,6 +1695,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
+| `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |

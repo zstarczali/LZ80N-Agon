@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 — 2026-12-10
 
 * The IDE on the Agon: File -> Exit (Ctrl+Shift+Q) goes back to MOS; files with
   changes are asked about first.
 * Compile & run turns the IDE's mouse arrow off before the program starts.
 * The IDE's splash screen shows the Agon's figure.
+* A new example, `christmas.lz80n`: Santa's sleigh over a snowy landscape,
+  parallax scrolling in five layers, snow and music.
+* Pictures and samples whose data starts above `$050000` (in programs larger
+  than 64 KB) are sent to the VDP correctly; they came out as noise.
 
 ## 1.2.0 — 2026-12-08
 

@@ -2104,8 +2104,11 @@ rt_img_sel:
     call rt_vdu16
     ld.lil hl,(rt_img_p)    ; the pixels, in one stream (RST $18)
     ld.lil bc,(rt_img_n)
-    xor a
+    xor a                   ; (MOS takes all 24 bits of HL only with MB = 0)
+    ld mb,a
     rst.lis $18
+    ld a,$04
+    ld mb,a
     ld hl,(rt_img_buf)
     call rt_bmp_select
     ld hl,(rt_img_h)        ; VDU 23,27,&21,w;h;1
@@ -2609,8 +2612,11 @@ rt_smp_up:
     add.lil hl,bc
     ld.lil (rt_smp_p),hl
     pop hl
-    xor a
+    xor a                   ; (MOS takes all 24 bits of HL only with MB = 0)
+    ld mb,a
     rst.lis $18
+    ld a,$04
+    ld mb,a
     jr .blk
 .made:
     ld a,5                  ; a sample from the buffer: 5,2,buf;9,rate;

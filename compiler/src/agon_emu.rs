@@ -1786,7 +1786,11 @@ impl Agon {
                         0x10 => self.vdu(self.a)?,
                         0x18 => {
                             // rst $18: HL = bytes, BC = count (0: up to the byte A)
+                            // (MOS: with MB not 0 HL is a 16-bit address in the bank MB)
                             let mut a = self.hl & 0xFF_FFFF;
+                            if self.mb != 0 {
+                                a = (self.mb as u32) << 16 | a & 0xFFFF;
+                            }
                             let n = self.bc & 0xFFFF;
                             if n == 0 {
                                 let stop = self.a;
