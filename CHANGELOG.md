@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 — 2026-12-12
+
+* The IDE on the Agon: after Compile & run the IDE comes back when the
+  program ends ("Press a key to return to the IDE"), not MOS.
+* The IDE keeps the lines in 64-byte chunks, as many as a line needs, in
+  place of 256 bytes each: the open files hold about 2500 lines of usual
+  length together, not 640, and a file up to 2000 lines.
+* A file the IDE could load only in part (too many lines) is neither saved
+  nor compiled: saving it would have cut the file on the disk.
+
 ## 1.3.0 — 2026-12-10
 
 * The IDE on the Agon: File -> Exit (Ctrl+Shift+Q) goes back to MOS; files with

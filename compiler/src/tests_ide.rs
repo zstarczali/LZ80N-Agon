@@ -770,3 +770,117 @@ fn selfhost_ide_chain() {
     m.run(2_000_000_000).unwrap();
     assert!(m.vdp.text().contains("sq 144"), "{}", m.vdp.text());
 }
+
+/// Build -> Compile & run (EXT R): the program runs, and at its end the
+/// runtime waits for a key and starts the IDE again.
+#[test]
+fn selfhost_ide_run_returns() {
+    let ext = |c: u8| 0x80 | c;
+    let mut script = b"print(\"hi\", 6 * 7)".to_vec();
+    script.extend([ext(b's')]);
+    script.extend(b"prog.lz80n\r");
+    script.push(ext(b'r'));
+    let mut mos = Mos::default();
+    for (n, d) in crate::tests_ez80::selfhost_sd() {
+        mos.files.insert(n, d);
+    }
+    mos.files.insert("ide.key".into(), script);
+    mos.files.insert("ide.once".into(), vec![]);
+    let bin = mos.files["ide.bin"].clone();
+    let mut cpu = Agon::new(&bin, mos);
+    // the program has run and waits for a key
+    let mut waiting = false;
+    for _ in 0..400 {
+        cpu.run_frames(50).unwrap_or_else(|e| panic!("{e}\n{}", cpu.vdp.text()));
+        if cpu.vdp.text().contains("Press a key to return to the IDE") {
+            waiting = true;
+            break;
+        }
+    }
+    assert!(waiting, "the program did not end: {}", cpu.vdp.text());
+    assert!(cpu.vdp.text().contains("hi 42"), "{}", cpu.vdp.text());
+    assert!(!cpu.exited, "back to MOS");
+    // still waiting a while later; then a key
+    cpu.run_frames(20).unwrap();
+    assert!(!cpu.exited && cpu.mos.files.contains_key("ide.ret"));
+    cpu.key(b' ', 0, 0);
+    let mut back = false;
+    for _ in 0..100 {
+        cpu.run_frames(50).unwrap_or_else(|e| panic!("{e}\n{}", cpu.vdp.text()));
+        if !cpu.mos.files.contains_key("ide.ret") && ide_row(&cpu, STATUS).contains("compiled") {
+            back = true;
+            break;
+        }
+    }
+    assert!(back, "the IDE did not come back: {}\n{}", ide_row(&cpu, STATUS), cpu.vdp.text());
+    assert!(!cpu.exited, "back to MOS");
+    // the IDE's own end goes to MOS, not to itself again
+    assert_ne!(cpu.peek(0x0AF100), 0xA5, "the return marker is still set");
+    // started from MOS, a marker left behind (a reset) does not count
+    let mut m = Agon::new(&cpu.mos.files["out.bin"], Mos::default());
+    m.poke(0x0AF100, 0xA5);
+    m.run(2_000_000_000).unwrap();
+    assert!(m.vdp.text().contains("hi 42") && !m.vdp.text().contains("Press a key"), "{}", m.vdp.text());
+}
+
+/// Four open files of 775 lines together (more than the 640 line slots of
+/// 1.4.0): all of them are loaded, and saving one writes it whole.
+#[test]
+fn selfhost_ide_many_lines() {
+    let ex = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    let read = |n: &str| std::fs::read(ex.join(n)).unwrap();
+    let (hires, shooter, christmas) = (read("hires.lz80n"), read("shooter.lz80n"), read("christmas.lz80n"));
+    let ses = b"c.lz80n\n0\n0\n0\n0\nc.lz80n\n4 3\nh.lz80n\n0\n0\n0\n0\ns.lz80n\n0\n0\n0\n0\nt.txt\n0\n0\n0\n0\nc.lz80n\n0\n0\n0\n0\n";
+    let keys = [b'x', XK | b's'];
+    let cpu = ide_run_files(&[
+        ("h.lz80n", &hires),
+        ("s.lz80n", &shooter),
+        ("t.txt", b"one\ntwo\n"),
+        ("c.lz80n", &christmas),
+        ("ide.ses", ses),
+        ("ide.key", &keys),
+    ]);
+    let status = ide_row(&cpu, STATUS);
+    assert!(!status.contains("too many") && !status.contains("not loaded"), "status: {status}");
+    let mut want = b"x".to_vec();
+    want.extend(&christmas);
+    assert_eq!(ide_file(&cpu, "c.lz80n"), String::from_utf8_lossy(&want), "status: {status}");
+}
+
+/// A file with more lines than the IDE takes is loaded in part, and then
+/// neither saved (it would lose the rest) nor compiled.
+#[test]
+fn selfhost_ide_cut_file_not_saved() {
+    let mut text = String::new();
+    for i in 0..2100 {
+        text.push_str(&format!("-- line {i}\n"));
+    }
+    let keys = [b'x', XK | b's'];
+    let cpu = ide_run_files(&[("big.lz80n", text.as_bytes()), ("ide.ses", b"big.lz80n\n0\n0\n0\n0\n"), ("ide.key", &keys)]);
+    assert_eq!(ide_file(&cpu, "big.lz80n"), text, "the file was overwritten");
+    let status = ide_row(&cpu, STATUS);
+    assert!(status.contains("not loaded whole"), "status: {status}");
+    let keys = [XK | b'b'];
+    let cpu = ide_run_files(&[("big.lz80n", text.as_bytes()), ("ide.ses", b"big.lz80n\n0\n0\n0\n0\n"), ("ide.key", &keys)]);
+    assert!(!cpu.mos.files.contains_key("in.lz80n"), "compiled");
+    assert!(ide_row(&cpu, STATUS).contains("not loaded whole"), "status: {}", ide_row(&cpu, STATUS));
+}
+
+/// Lines that grow over the 64-byte chunks and shrink again (backspace).
+#[test]
+fn selfhost_ide_long_lines_chunks() {
+    let mut keys: Vec<u8> = vec![];
+    for i in 0..200u32 {
+        keys.push(b'a' + (i % 26) as u8);
+    }
+    keys.extend([K_BS; 70]);
+    keys.push(K_DOWN);
+    for _ in 0..130 {
+        keys.push(b'z');
+    }
+    keys.extend([XK | b's']);
+    let cpu = ide_run_files(&[("p.txt", b"one\ntwo\nthree\n"), ("ide.ses", b"p.txt\n0\n0\n0\n0\n"), ("ide.key", &keys)]);
+    let first: String = (0..130u32).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+    let want = format!("{first}one\ntwo{}\nthree\n", "z".repeat(130));
+    assert_eq!(ide_file(&cpu, "p.txt"), want, "status: {}", ide_row(&cpu, STATUS));
+}

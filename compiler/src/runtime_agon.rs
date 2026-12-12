@@ -39,6 +39,13 @@ __init:
     push de
     push ix
     push iy
+    ld.lil de,RT_TR_ARGS    ; started by MOS, not by rt_run (HL = MOS's
+    or a                    ; arguments): no IDE to go back to at the end
+    sbc.lil hl,de
+    jr z,.run
+    xor a
+    ld.lil (RT_RET),a
+.run:
     ld a,mb
     push af
     ld (rt_mos_sp),sp       ; (24-bit store)
@@ -50,9 +57,14 @@ __init:
 pub const AGON: &str = r#"
 ; ==== runtime library (Agon) ====
 
-; end of the main program: back to MOS
+; end of the main program: back to MOS, or to the IDE when it started the
+; program (RT_RET)
 __main_end:
 rt_exit:
+    ld.lil a,(RT_RET)
+    cp RT_RET_ON
+    jr z,rt_exit_ret
+rt_exit_mos:
     call rt_lk_irqr
     call rt_kbv_off
     ld a,23                 ; the text cursor back on
@@ -72,6 +84,59 @@ rt_exit:
     ld.lil hl,0             ; no error (all 24 bits: MOS 3 reports HL)
     ret
 
+; Build -> Compile & run: asm.bin puts RT_RET_ON and the IDE's name (a C
+; string) at RT_RET before it starts the program. At its end: a message,
+; a key, then the IDE in place of the program (rt_run).
+RT_RET      equ RT_TR + $100
+RT_RET_ON   equ $A5
+rt_exit_ret:
+    xor a
+    ld.lil (RT_RET),a       ; (once: a program the IDE starts sets it again)
+    call rt_lk_irqr
+    call rt_kbv_off
+    ld hl,rt_ret_msg
+.m:
+    ld a,(hl)
+    or a
+    jr z,.k
+    rst.lis $10
+    inc hl
+    jr .m
+.k:
+    call rt_sysix           ; sysvar_vkeydown: all keys up, one down, up
+.k1:
+    ld.lil a,(ix+$18)
+    or a
+    jr nz,.k1
+.k2:
+    ld.lil a,(ix+$18)
+    or a
+    jr z,.k2
+.k3:
+    ld.lil a,(ix+$18)
+    or a
+    jr nz,.k3
+    ld.lil hl,RT_RET + 1    ; the name -> an LZ80N string for rt_run
+    ld.lil bc,0
+    xor a
+    ld c,a
+.n:
+    ld.lil a,(hl)
+    or a
+    jr z,.n1
+    inc.lil hl
+    inc c
+    jr .n
+.n1:
+    ld a,c
+    or a
+    jp z,rt_exit_mos
+    ld.lil (RT_RET),a       ; the length in front of the name
+    ld.lil hl,RT_RET
+    jp rt_run_24
+rt_ret_msg:
+    db 13,10,17,15,"Press a key to return to the IDE",0
+
 ; Start the program in the file HL (LZ80N string) in place of this one, as
 ; if MOS had started it: a small routine copied to RT_TR (above the
 ; programs: $0AF000..$0AFFFF is kept for it) leaves this program as rt_exit does, loads the file to
@@ -81,11 +146,13 @@ RT_TR_SP    equ RT_TR + $80     ; MOS's SP when this program started
 RT_TR_ARGS  equ RT_TR + $8F     ; (no arguments: an empty string)
 RT_TR_NAME  equ RT_TR + $90
 rt_run:
-    ld a,(hl)               ; the name, as a C string
+    call rt_hl24
+; HL(U) = the name (an LZ80N string anywhere in memory)
+rt_run_24:
+    ld.lil a,(hl)           ; the name, as a C string
     or a
     ret z
-    inc hl
-    call rt_hl24
+    inc.lil hl
     ld.lil bc,0
     ld c,a
     ld.lil de,RT_TR_NAME

@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.3.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.4.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1762,8 +1762,11 @@ Esc cancels. With four files open, New and Open replace the open file, with
 the same question. File -> Exit (Ctrl+Shift+Q) goes back to MOS, asking the
 same about every file with changes. File -> Save all saves every file with a name. The first
 save of a file in a run keeps the old file as `name.bak`. File -> Recent
-files lists the last 8 files opened (kept in `ide.rec`). The open files
-hold up to 640 lines together.
+files lists the last 8 files opened (kept in `ide.rec`). A file can have up to
+2000 lines; the open files share 160 KB for their text (a line takes 64
+bytes for every 64 characters: with lines of usual length about 2500
+lines together). A file that does not fit is loaded in part, and the IDE
+neither saves nor compiles it: close a file and open it again.
 
 **Undo.** Edit -> Undo (Ctrl+Z) undoes the last change, Edit -> Redo
 (Ctrl+Y) does it again; the IDE keeps 4 KB of changes. Typing is
@@ -1802,7 +1805,9 @@ works the compiler shows its messages (and the time of each stage) in a
 window; the IDE shows them again afterwards (Build -> Build output,
 Ctrl+L). An error is in red and puts the cursor on its line (in an included
 file it opens that file in a tab). **Compile & run** starts the program when
-it compiled.
+it compiled; when the program ends it says "Press a key to return to the
+IDE", and after a key the IDE comes back with the files as they were. (A
+program that never ends goes back only with a reset.)
 
 **Edit -> Format code** (Ctrl+I) indents every line by its blocks, 4
 spaces a level: `function`, `if`, `while` / `for` ... `do`, `struct`,
