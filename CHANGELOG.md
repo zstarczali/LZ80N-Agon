@@ -14,6 +14,12 @@
   and the graphics colour (`GCOL`) is sent only when it changes. The
   shooter sends about half as many commands a frame as before.
 * `shooter.lz80n` draws its stars a colour at a time.
+* Sprites in a double-buffered mode: while sprites are active the VDP
+  draws every visible one again after each drawing command (a `plot`, a
+  box, a character of text), so 16 sprites halved the frame rate on the
+  hardware. The sprites are now active only for the buffer swap: switched
+  on just before it (drawn once, over the graphics and the text) and off
+  right after it.
 
 ## 1.4.1 — 2026-12-13
 

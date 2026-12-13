@@ -1207,6 +1207,11 @@ sprite[1].update()                 -- send the changed fields to the VDP
   the VDP nothing. The VDP takes only so many commands a frame (on the
   hardware about 70–80 drawing commands), so this keeps games with many
   sprites at 60 pictures a second longer.
+* In a double-buffered mode (`layer2_flip`) the VDP draws the sprites into
+  the picture once, at the flip, over the graphics and the text: the
+  library keeps them switched off on the VDP while the picture is drawn,
+  because the VDP would draw every sprite again after each drawing
+  command.
 * A mirrored, rotated or scaled pattern is made into its own VDP bitmap the
   first time it is used; after that it costs nothing extra.
 * The `palette` field exists and is not used.

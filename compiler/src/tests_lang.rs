@@ -2828,3 +2828,37 @@ plot(9, 2, 0xE0)
     assert_eq!(count(&[18, 0, 0x0C]), 1);
     assert_eq!(m.vdp.shown_pixel(5, 1), 0x30);
 }
+
+#[test]
+fn double_buffered_sprites_active_only_for_the_swap() {
+    // the VDP redraws every active sprite after each drawing command: in a
+    // double-buffered mode they are switched on just for the swap
+    let png = write_test_png("gate.png");
+    let src = format!(
+        r#"
+asset s = "{}"
+layer2_mode(L2_320)
+sprite_load(0, s)
+sprites_visible(true, false)
+sprite[0].position(100, 50)
+sprite[0].show(0)
+sprite[1].position(120, 50)
+sprite[1].show(0)
+for i = 1, 3 do
+    layer2_clear(0)
+    plot(i, 1, 0xE0)
+    vsync()
+    layer2_flip()
+end
+"#,
+        png.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+    );
+    let (_, m) = run_with("r_gate", &src, |_| {}).unwrap();
+    let st = &m.vdp.stream;
+    let count = |pat: &[u8]| st.windows(pat.len()).filter(|w| *w == pat).count();
+    assert!(count(&[23, 27, 7, 2, 23, 0, 0xC3, 23, 27, 7, 0]) >= 3, "on for each swap, then off");
+    // between two swaps no sprite is active while drawing
+    let swaps: Vec<usize> = st.windows(3).enumerate().filter(|(_, w)| *w == [23, 0, 0xC3]).map(|(i, _)| i).collect();
+    let between = &st[swaps[0] + 7..swaps[1] - 4];
+    assert!(between.windows(3).all(|w| w != [23, 27, 7]), "no activation between swaps");
+}

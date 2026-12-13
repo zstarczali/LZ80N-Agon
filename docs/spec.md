@@ -379,7 +379,10 @@ mirror_y << 1 | rotate). Changes are shown at the next `vsync()`
 has: the selection (`VDU 23,27,4`) when another sprite was selected, the
 frame when the bitmap changed, the move (`13`) when the position changed
 and the sprite is shown, show / hide (`11` / `12`) when the visibility
-changed (also after a new frame). A mode change or `cls()` forgets it all. `cls()` and mode changes switch the sprites back on.
+changed (also after a new frame). A mode change or `cls()` forgets it all.
+In a double-buffered mode the sprites are active on the VDP only around
+the swap: `VDU 23,27,7,n` just before `VDU 23,0,&C3`, `VDU 23,27,7,0` right
+after it (an active sprite is drawn again after every drawing command). `cls()` and mode changes switch the sprites back on.
 
 ## Graphics (standard module)
 
