@@ -2775,13 +2775,16 @@ print(f1 - f0, frames() - f1)
 
 #[test]
 fn example_fps_meter() {
-    // examples/fps.lz80n: 32 boxes are drawn every frame in the emulator
+    // examples/fps.lz80n: the table of the eight set-ups (about 20 s), all
+    // at 60 FPS in the emulator
     let src = std::fs::read_to_string(examples().join("fps.lz80n")).unwrap();
     let (bin, syms) = build_opts("fps", &src, false).unwrap();
     let mut m = machine(&bin, &syms, &[]);
-    m.run_frames(200).unwrap();
+    m.run_frames(1500).unwrap();
     let text = m.vdp.text();
     eprintln!("{text}");
-    assert!(text.contains("FPS 60.0"), "{text}");
-    assert!(text.contains("frames/picture 1.00"), "{text}");
+    assert!(text.contains("BOX SPR VS"), "{text}");
+    // with vsync() one picture a frame; without it the emulator's eZ80 does
+    // not wait for the VDP
+    assert_eq!(text.matches(" on  60.0   1.00").count(), 6, "{text}");
 }
