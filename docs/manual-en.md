@@ -1703,6 +1703,7 @@ of values that are still in a register).
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound |
+| `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are VDP sprites too, so the program only moves sprites and draws nothing into the picture |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |
 | `benchmarks/benchmark.lz80n` | speed measurement |

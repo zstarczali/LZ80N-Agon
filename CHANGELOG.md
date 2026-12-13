@@ -20,6 +20,9 @@
   hardware. The sprites are now active only for the buffer swap: switched
   on just before it (drawn once, over the graphics and the text) and off
   right after it.
+* A new example, `shooter1.lz80n`: the shooter with one screen buffer.
+  The stars are VDP sprites too (`assets/stars.png`), so the program only
+  moves sprites and the VDP draws them; sprites need no double buffering.
 
 ## 1.4.1 — 2026-12-13
 

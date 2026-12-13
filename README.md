@@ -125,6 +125,7 @@ Examples:
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi |
 | `modules.lz80n` | a program in several files with `include` |
 | `shooter.lz80n` | a little space shooter with sprites cut from a picture |
+| `shooter1.lz80n` | the same shooter with one screen buffer: the stars are sprites too, the program draws nothing |
 | `strings.lz80n` | string values, `..`, `sub`/`find`/`upper`/`str`, user string functions, a ticker |
 | `sound.lz80n` | 9 channels: background music (`play_loop`), `beep` piano, laser and noise effects |
 | `sprites.lz80n` | VDP sprites, PNG `asset` conversion, a class driving sprites |
