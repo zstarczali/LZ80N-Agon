@@ -1699,6 +1699,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
 | `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene |
+| `fps.lz80n` | FPS-mérő a valódi Agonhoz: kép másodpercenként és képkocka képenként, 0–240 doboz terheléssel, `vsync()` be / ki |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |

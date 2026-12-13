@@ -1,0 +1,140 @@
+-- fps.lz80n -- how many pictures a second: a meter for the real Agon
+--
+--  * double buffering (layer2_flip) in 320 x 240, as the games do
+--  * the load: bouncing 16x16 boxes (each a fill_rect: about 16 bytes to
+--    the VDP), from none up to 240
+--  * the meter counts the pictures drawn in about a second (MOS's clock:
+--    60 frames a second) and shows the pictures a second (FPS) and the
+--    frames a picture stays on the screen
+--  * the white block at the top moves 4 pixels a picture: smooth at
+--    60 FPS, jumpy when pictures are dropped
+--
+-- Keys: O / P = 8 boxes fewer / more, 0 = no boxes, 1 ... 9 = 25 ... 225
+-- boxes, V = vsync() before layer2_flip() on / off, Q = quit
+
+const MAX_BOXES = 240
+const SIZE = 16
+const W = 320
+const H = 240
+const TOP = 40              -- the boxes stay below the text
+
+sword bx[MAX_BOXES]
+sword by[MAX_BOXES]
+sbyte bdx[MAX_BOXES]
+sbyte bdy[MAX_BOXES]
+byte bc[MAX_BOXES]
+
+word boxes = 32
+bool use_vsync = true
+
+function init_boxes()
+    for i = 0, MAX_BOXES - 1 do
+        bx[i] = sword(random(W - SIZE))
+        by[i] = sword(TOP + random(H - TOP - SIZE))
+        bdx[i] = sbyte(1 + random(3))
+        if random(2) == 0 then bdx[i] = -bdx[i] end
+        bdy[i] = sbyte(1 + random(3))
+        if random(2) == 0 then bdy[i] = -bdy[i] end
+        bc[i] = byte(32 + random(224))
+        if bc[i] == TRANSPARENT then bc[i] = 0xFF end
+    end
+end
+
+function move_and_draw()
+    for i = 0, boxes - 1 do
+        sword x = bx[i] + bdx[i]
+        sword y = by[i] + bdy[i]
+        if x < 0 or x > W - SIZE then
+            bdx[i] = -bdx[i]
+            x = bx[i]
+        end
+        if y < TOP or y > H - SIZE then
+            bdy[i] = -bdy[i]
+            y = by[i]
+        end
+        bx[i] = x
+        by[i] = y
+        fill_rect(word(x), byte(y), SIZE, SIZE, bc[i])
+    end
+end
+
+-- the meter's lines (the text is kept and drawn again at every flip)
+function show(word fps10, word fpp100)
+    at(0, 0)
+    write("FPS ", fps10 / 10, ".", fps10 % 10, "   ")
+    at(0, 14)
+    write("frames/picture ", fpp100 / 100, ".")
+    if fpp100 % 100 < 10 then write("0") end
+    write(fpp100 % 100, "   ")
+    at(1, 0)
+    write("boxes ", boxes, "   ")
+    at(1, 14)
+    if use_vsync then write("vsync+flip ") else write("flip only  ") end
+    at(29, 0)
+    write("O/P boxes 0-9 sets V vsync Q quit")
+end
+
+layer2_mode(L2_320)
+ink(BRIGHT_WHITE)
+seed(frames())
+init_boxes()
+show(0, 0)
+
+word t0 = frames()
+word pictures = 0
+word marker = 0
+bool was_o = false
+bool was_p = false
+bool was_v = false
+
+while not key(KEY_Q) do
+    -- the keys (each press once)
+    bool o = key(KEY_O)
+    bool p = key(KEY_P)
+    bool v = key(KEY_V)
+    if o and not was_o and boxes >= 8 then boxes -= 8 end
+    if p and not was_p and boxes + 8 <= MAX_BOXES then boxes += 8 end
+    if v and not was_v then use_vsync = not use_vsync end
+    was_o = o
+    was_p = p
+    was_v = v
+    if key(KEY_0) then boxes = 0 end
+    if key(KEY_1) then boxes = 25 end
+    if key(KEY_2) then boxes = 50 end
+    if key(KEY_3) then boxes = 75 end
+    if key(KEY_4) then boxes = 100 end
+    if key(KEY_5) then boxes = 125 end
+    if key(KEY_6) then boxes = 150 end
+    if key(KEY_7) then boxes = 175 end
+    if key(KEY_8) then boxes = 200 end
+    if key(KEY_9) then boxes = 225 end
+
+    -- the picture
+    layer2_clear(0)
+    move_and_draw()
+    marker = (marker + 4) % (W - 8)
+    fill_rect(marker, 22, 8, 8, 0xFF)
+
+    -- the meter: about once a second
+    pictures += 1
+    word now = frames()
+    word el = now - t0
+    if el >= 60 then
+        word fps10 = 0
+        if pictures <= 100 then
+            fps10 = pictures * 600 / el
+        else
+            fps10 = pictures * 60 / el * 10
+        end
+        word fpp100 = 9999
+        if el <= 600 then fpp100 = el * 100 / pictures end
+        show(fps10, fpp100)
+        pictures = 0
+        t0 = now
+    end
+
+    if use_vsync then vsync() end
+    layer2_flip()
+end
+layer2_mode(L2_256)
+cls()

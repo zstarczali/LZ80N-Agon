@@ -2772,3 +2772,16 @@ print(f1 - f0, frames() - f1)
     assert!((20..=22).contains(&v[0]), "vsync + flip: {out}");
     assert!((20..=21).contains(&v[1]), "vsync alone: {out}");
 }
+
+#[test]
+fn example_fps_meter() {
+    // examples/fps.lz80n: 32 boxes are drawn every frame in the emulator
+    let src = std::fs::read_to_string(examples().join("fps.lz80n")).unwrap();
+    let (bin, syms) = build_opts("fps", &src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(200).unwrap();
+    let text = m.vdp.text();
+    eprintln!("{text}");
+    assert!(text.contains("FPS 60.0"), "{text}");
+    assert!(text.contains("frames/picture 1.00"), "{text}");
+}

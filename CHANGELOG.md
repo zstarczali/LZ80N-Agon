@@ -8,6 +8,8 @@
   for one more after a swap. `shooter` and `christmas` ran at half speed
   or less on a real Agon.
 * The emulator's buffer swap waits for the next frame, as the VDP's does.
+* A new example, `fps.lz80n`: an FPS meter for the real Agon, with 0–240
+  bouncing boxes as the load and `vsync()` before `layer2_flip()` on / off.
 
 ## 1.4.0 — 2026-12-12
 

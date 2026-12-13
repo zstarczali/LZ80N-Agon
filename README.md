@@ -116,6 +116,7 @@ Examples:
 | `scroll.lz80n` | the 320 × 200 screen, `layer2_scroll`, `.wav` samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs |
 | `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers, snow, "Jingle Bells" |
+| `fps.lz80n` | an FPS meter for the real Agon: bouncing boxes as the load, `vsync()` on / off |
 | `inherit.lz80n` | struct values, constructors, `class B extends A` |
 | `bignum.lz80n` | `long` and `fixed16`: scores, factorials, a cannonball arc |
 | `images.lz80n` | PNG pictures with transparency |

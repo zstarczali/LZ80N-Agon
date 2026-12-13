@@ -1681,6 +1681,7 @@ of values that are still in a register).
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
 | `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music |
+| `fps.lz80n` | an FPS meter for the real Agon: pictures a second and frames a picture, with 0–240 boxes as the load and `vsync()` on / off |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
