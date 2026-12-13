@@ -151,7 +151,12 @@ jobs:
           cp -r examples/assets examples/lib "$pkg/examples/"
           # the compiler for the Agon itself (copy agon/lz80n to the SD card)
           mkdir -p "$pkg/agon"
-          unzip -q agon/lz80n-*-agon-sdcard.zip -d "$pkg/agon"
+          # the Windows runners have no unzip, but 7z (used for the archive below too)
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            7z x -y agon/lz80n-*-agon-sdcard.zip -o"$pkg/agon" > /dev/null
+          else
+            unzip -q agon/lz80n-*-agon-sdcard.zip -d "$pkg/agon"
+          fi
           if [[ "${{ matrix.native }}" == true ]]; then
             # smoke test: the packaged compiler builds an example
             (cd "$pkg" && ./lz80nc$exe examples/hello.lz80n && test -f examples/hello.bin && rm examples/hello.asm examples/hello.bin)
