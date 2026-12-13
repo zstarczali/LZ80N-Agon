@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.1-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1027,7 +1027,10 @@ end
 ```
 
 Ha egy program meghívja a `layer2_flip`-et, a képernyőmódjának kettős
-pufferelésű változatát kapja. A sprite-ok a grafika és a szöveg fölé
+pufferelésű változatát kapja. A csere maga is megvárja a következő
+képkockát, ezért a közvetlenül előtte vagy utána hívott `vsync()` nem vár
+még egyet: a mindkettőt hívó ciklus így is minden képkockában új képet
+rajzol (ha a rajzolás belefér egy képkockába). A sprite-ok a grafika és a szöveg fölé
 kerülnek.
 
 ### 14.1 Képernyőmódok
@@ -1696,6 +1699,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
 | `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene |
+| `fps.lz80n` | FPS-mérő a valódi Agonhoz: kép másodpercenként és képkocka képenként, 0–240 doboz terheléssel, `vsync()` be / ki |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |

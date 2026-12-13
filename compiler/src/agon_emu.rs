@@ -960,6 +960,10 @@ pub struct Agon {
     /// virtual key, down), and DE saved while the handler runs.
     pub key_events: std::collections::VecDeque<[u8; 4]>,
     kb_de: Option<u32>,
+    /// A buffer swap (VDU 23,0,$C3) waits for the next VSYNC on the VDP:
+    /// until then it answers nothing (the answers wait here).
+    vdp_held: bool,
+    held: Vec<Answer>,
 }
 
 impl Agon {
@@ -998,6 +1002,8 @@ impl Agon {
             disp_addr: None,
             print_hooks: None,
             printed: String::new(),
+            vdp_held: false,
+            held: vec![],
             isr_ret: None,
             key_events: Default::default(),
             kb_de: None,
@@ -1489,6 +1495,11 @@ impl Agon {
         let t = t.wrapping_add(2);
         self.poke_n(SYSVARS, t, 4);
         self.halted = false;
+        // the swap is done: the VDP goes on, its answers arrive
+        self.vdp_held = false;
+        for a in std::mem::take(&mut self.held) {
+            self.answer(a);
+        }
         // without a keyboard handler a key event (one a frame) only sets the
         // MOS system variables: sysvar_keyascii, _keymods, _vkeycode, _vkeydown
         if self.mos.kb_handler.is_none() {
@@ -2058,35 +2069,49 @@ impl Agon {
 
     /// A byte to the VDP (rst $10)
     pub fn vdu(&mut self, b: u8) -> Result<(), String> {
+        let swaps = self.vdp.swaps;
         let ans = self.vdp.put(b)?;
+        if self.vdp.swaps != swaps {
+            self.vdp_held = true;
+        }
+        if let Some(a) = ans {
+            if self.vdp_held {
+                self.held.push(a);
+            } else {
+                self.answer(a);
+            }
+        }
+        Ok(())
+    }
+
+    /// The VDP's answer in the MOS system variables.
+    fn answer(&mut self, ans: Answer) {
         let flags = SYSVARS + 4;
         match ans {
-            None => {}
-            Some(Answer::Cursor) => {
+            Answer::Cursor => {
                 let (x, y) = (self.vdp.cx - self.vdp.vp.0, self.vdp.cy - self.vdp.vp.1);
                 self.poke(SYSVARS + 7, x as u8);
                 self.poke(SYSVARS + 8, y as u8);
                 let f = self.peek(flags);
                 self.poke(flags, f | 0x01);
             }
-            Some(Answer::Mode) => {
+            Answer::Mode => {
                 self.sysvars_mode();
                 let f = self.peek(flags);
                 self.poke(flags, f | 0x10);
             }
-            Some(Answer::Pixel) => {
+            Answer::Pixel => {
                 let v = self.vdp.point_value;
                 self.poke_n(SYSVARS + 0x0A, 0, 3);
                 self.poke(SYSVARS + 0x16, v);
                 let f = self.peek(flags);
                 self.poke(flags, f | 0x04);
             }
-            Some(Answer::Poll) => {
+            Answer::Poll => {
                 let f = self.peek(flags);
                 self.poke(flags, f | 0x08);
             }
         }
-        Ok(())
     }
 
     /// The FIL of handle h: objsize at +11, fptr at +17.

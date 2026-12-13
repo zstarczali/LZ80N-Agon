@@ -423,16 +423,27 @@ rt_vsync:
 .s:
     ld.lil a,(ix+4)
     rrca
-    jr c,.t
+    jr c,.c
     dec bc
     ld a,b
     or c
     jr nz,.s
+    jr .t
+.c:
+    ld a,(rt_swapped)       ; the VDP has caught up with a swap (VDU 23,0,
+    or a                    ; $C3), which waited for a VSYNC itself: the
+    jr z,.t                 ; frame has begun, waiting for one more would
+    xor a                   ; show every picture for two frames
+    ld (rt_swapped),a
+    jr .d
 .t:
+    xor a
+    ld (rt_swapped),a
     ld.lil a,(ix+0)
 .w:
     cp.lil (ix+0)
     jr z,.w
+.d:
     pop ix
     ld a,(rt_spr_dirty)
     or a
@@ -925,6 +936,8 @@ rt_l2_flip:
     xor a
     ld (rt_tsh_dirty),a
 rt_l2_swap:
+    ld a,1
+    ld (rt_swapped),a
     ld a,23
     rst.lis $10
     xor a
@@ -2385,6 +2398,7 @@ rt_spr_buf: dw 0            ; the VDP buffer of rt_buf_cmd
 rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
 rt_tsh_dirty: db 0          ; the kept text changed since the last flip
 rt_flipped: db 0            ; a layer2_flip since the last vsync
+rt_swapped: db 0            ; a VDU 23,0,$C3 since the last vsync
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0
 rt_tsh_run: db 0

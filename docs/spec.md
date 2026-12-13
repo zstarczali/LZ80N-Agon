@@ -504,7 +504,7 @@ end
 
 | Construct           | Code |
 |---------------------|------|
-| `vsync()`           | wait until MOS's clock (`sysvar_time`, +2 per VBLANK) changes; in graphics modes first a `VDU 23,0,&82` round trip so the VDP has drawn what was sent; then the sprites' changes and the sound driver |
+| `vsync()`           | wait until MOS's clock (`sysvar_time`, +2 per VBLANK) changes; in graphics modes first a `VDU 23,0,&82` round trip so the VDP has drawn what was sent; after a `VDU 23,0,&C3` (which waits for a VSYNC on the VDP) the round trip is the wait; then the sprites' changes and the sound driver |
 | `pause(n)`          | wait `n` frames |
 | `random(n)` → word  | pseudo-random 0..n-1 (xorshift16); `random(0)` = full 16-bit value |
 | `seed(w)`           | set the random seed (same seed → same sequence) |

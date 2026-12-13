@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1 — 2026-12-13
+
+* `vsync()` followed by `layer2_flip()` (or the other way round) shows a
+  new picture every frame on the hardware again, not every second one: the
+  VDP's buffer swap waits for a VSYNC itself, so `vsync()` does not wait
+  for one more after a swap. `shooter` and `christmas` ran at half speed
+  or less on a real Agon.
+* The emulator's buffer swap waits for the next frame, as the VDP's does.
+* A new example, `fps.lz80n`: an FPS meter for the real Agon, with 0–240
+  bouncing boxes as the load and `vsync()` before `layer2_flip()` on / off.
+
 ## 1.4.0 — 2026-12-12
 
 * The IDE on the Agon: after Compile & run the IDE comes back when the

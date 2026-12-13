@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.4.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.4.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1017,7 +1017,9 @@ end
 ```
 
 A program that calls `layer2_flip` gets the double-buffered version of its
-screen mode. Sprites are drawn over the graphics and the text.
+screen mode. The swap itself waits for the next frame, so a `vsync()` just
+before or after `layer2_flip()` does not wait for another one: a loop with
+both still draws a picture every frame (when its drawing fits in one). Sprites are drawn over the graphics and the text.
 
 ### 14.1 Screen modes
 
@@ -1679,6 +1681,7 @@ of values that are still in a register).
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
 | `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music |
+| `fps.lz80n` | an FPS meter for the real Agon: pictures a second and frames a picture, with 0–240 boxes as the load and `vsync()` on / off |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
