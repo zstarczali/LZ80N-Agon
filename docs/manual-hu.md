@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.3.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1780,8 +1780,12 @@ megnyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File -> Exit (Ctrl+
 kilép az MOS-be, és minden változott fájlnál ugyanezt kérdezi. A File -> Save all
 minden névvel rendelkező fájlt ment. Egy fájl első mentése egy futásban a
 régit `név.bak` néven megtartja. A File -> Recent files az utolsó 8
-megnyitott fájlt sorolja fel (az `ide.rec`-ben). A megnyitott fájlok
-együtt legfeljebb 640 sorosak lehetnek.
+megnyitott fájlt sorolja fel (az `ide.rec`-ben). Egy fájl legfeljebb
+2000 soros lehet; a megnyitott fájlok szövege együtt 160 KB-on osztozik
+(egy sor minden megkezdett 64 karaktere 64 bájtot foglal: szokásos hosszú
+sorokkal együtt kb. 2500 sor). Az a fájl, amely nem fér be, csak részben
+töltődik be, és az IDE nem menti és nem fordítja: zárj be egy fájlt, és
+nyisd meg újra.
 
 **Visszavonás.** Az Edit -> Undo (Ctrl+Z) visszavonja az utolsó változást,
 az Edit -> Redo (Ctrl+Y) újra elvégzi; az IDE 4 KB változást őriz meg. A
@@ -1821,7 +1825,9 @@ a megnyitott fájl. Munka közben a fordító egy ablakban mutatja az üzeneteit
 (és a lépések idejét); az IDE utána újra megmutatja őket (Build -> Build
 output, Ctrl+L). A hiba piros, és a kurzort a sorára teszi (beemelt fájlnál
 fülben megnyitja azt). A **Compile & run** el is indítja a programot, ha
-lefordult.
+lefordult; amikor a program véget ér, kiírja: „Press a key to return to the
+IDE”, és egy billentyű után visszatér az IDE, a fájlokkal úgy, ahogy voltak.
+(A soha véget nem érő programból csak reset visz vissza.)
 
 **Edit -> Format code** (Ctrl+I): minden sort a blokkjai szerint húz be,
 szintenként 4 szóközzel: a `function`, `if`, `while` / `for` ... `do`,

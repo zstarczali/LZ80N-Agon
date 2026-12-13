@@ -1049,7 +1049,7 @@ impl Agon {
     pub fn peek24(&self, a: u32) -> u32 {
         self.peek(a) as u32 | (self.peek(a + 1) as u32) << 8 | (self.peek(a + 2) as u32) << 16
     }
-    fn poke(&mut self, a: u32, v: u8) {
+    pub fn poke(&mut self, a: u32, v: u8) {
         self.mem[(a & 0xFF_FFFF) as usize] = v;
     }
     fn poke_n(&mut self, a: u32, v: u32, n: u32) {
@@ -1489,6 +1489,18 @@ impl Agon {
         let t = t.wrapping_add(2);
         self.poke_n(SYSVARS, t, 4);
         self.halted = false;
+        // without a keyboard handler a key event (one a frame) only sets the
+        // MOS system variables: sysvar_keyascii, _keymods, _vkeycode, _vkeydown
+        if self.mos.kb_handler.is_none() {
+            if let Some([ascii, mods, vkey, down]) = self.key_events.pop_front() {
+                if down != 0 {
+                    self.poke(SYSVARS + 0x05, ascii);
+                }
+                self.poke(SYSVARS + 0x06, mods);
+                self.poke(SYSVARS + 0x17, vkey);
+                self.poke(SYSVARS + 0x18, down);
+            }
+        }
         if let Some(h) = self.mos.vblank_handler {
             if self.iff && !self.ei_delay {
                 self.iff = false;

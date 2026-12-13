@@ -57,7 +57,11 @@ the next (`file_run`):
 
 `build.log` has the messages of the stages with their times; they also
 appear on the screen. With `run.on` the stages start `out.bin` at the end;
-with `ide.on` they go back to the IDE.
+with `ide.on` they go back to the IDE. When the IDE started the compile,
+`asm.bin` also puts a marker and the IDE's name at `$0AF100` (in the memory
+the runtime keeps for `rt_run`) and writes `ide.ret`: at its end the
+program (`rt_exit`) asks for a key and starts `ide.bin` again, which
+leaves out the splash screen. A program started by MOS clears the marker.
 
 The code generator does not copy `compiler/src/codegen.rs` instruction for
 instruction: it makes simpler code (no optimisation) with the same labels
@@ -83,7 +87,9 @@ variables.
   open files, line numbers, a scroll bar, a status line and syntax
   highlighting (keywords, types, calls, numbers, strings, comments, `asm`
   blocks).
-* Up to 640 lines in all the open files; undo and redo (4 KB of changes);
+* Up to 2000 lines in a file; the open files share 2560 chunks of 64
+  bytes for their lines (a line takes 1 to 4: about 2500 lines of usual
+  length together); a file loaded in part is neither saved nor compiled; undo and redo (4 KB of changes);
   find and replace; the definition of a word and the list of functions;
   bookmarks; selections with the keys and the mouse; copy, cut, paste;
   indent, unindent, comment; format the code.

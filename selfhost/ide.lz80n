@@ -101,10 +101,9 @@ const ROWS = 60
 const CW = 8
 const PX_MAX = 639
 const PY_MAX = 479
-const MAXLINES = 640
-const NSLOTS = 640
-const SA_N = 1
-const SA2_N = 33281
+const MAXLINES = 2000        -- lines of each open file
+const NCHUNKS = 2560         -- 64-byte chunks for the lines of all of them
+const SA2_N = 33280
 const SCRIPT_N = 4000
 const USIZE = 4096
 const UMAX = 3840
@@ -533,112 +532,147 @@ function row_text(byte c, string t, byte colour)
 end
 
 -- ---------------------------------------------------------------- the text
--- line slots of 256 bytes (length, then up to 255 characters) in 12 far
--- arrays of 255 slots, shared by the open files; lslot[] maps the line
--- numbers of each file (2040 of them from lb = its number * 2040) to slots
+-- The lines are kept in chunks of 64 bytes in three far arrays (sa0 and sa1:
+-- 1020 chunks each, sa2: 520), shared by the open files. A line takes as
+-- many chunks as it needs: the first one has its length and up to 63
+-- characters, each next one 64 more (cnext[] links them, CH_END ends the
+-- chain), so a line of up to 255 characters takes 1 to 4 chunks. lslot[]
+-- maps the line numbers of each file (MAXLINES of them from lb = its
+-- number * MAXLINES) to their first chunks.
 
 const NBUF = 4              -- open files
+const CH_SIZE = 64
+const CH_ARR = 1020         -- chunks in sa0 and in sa1
+const CH_END = 0xFFFF
 far byte sa0[65280]
 far byte sa1[65280]
 far byte sa2[SA2_N]
-far byte sa3[SA_N]
-far byte sa4[SA_N]
-far byte sa5[SA_N]
-far byte sa6[SA_N]
-far byte sa7[SA_N]
-far byte sa8[SA_N]
-far byte sa9[SA_N]
-far byte sa10[SA_N]
-far byte sa11[SA_N]
+far word cnext[NCHUNKS]
 far word lslot[MAXLINES * 4]
 far byte lasm[MAXLINES * 4]        -- the line is inside an `asm` block
-far word freeslot[NSLOTS]
+far word freeslot[NCHUNKS]
 word nfree = 0
 word nlines = 0
 word lb = 0                 -- the open file's first entry in lslot / lasm
+bool text_full = false      -- a line did not fit in the free chunks: cut
 
-function sget(word s, word i) -> byte
-    byte a = byte(s / 255)
-    word o = (s % 255) * 256 + i
+-- chunk c's array and offset (chunk_at)
+byte ca = 0
+word co = 0
+function chunk_at(word c)
+    ca = byte(c / CH_ARR)
+    co = (c % CH_ARR) * CH_SIZE
+end
+
+function cget(byte a, word o) -> byte
     if a == 0 then return sa0[o] end
     if a == 1 then return sa1[o] end
-    if a == 2 then return sa2[o] end
-    if a == 3 then return sa3[o] end
-    if a == 4 then return sa4[o] end
-    if a == 5 then return sa5[o] end
-    if a == 6 then return sa6[o] end
-    if a == 7 then return sa7[o] end
-    if a == 8 then return sa8[o] end
-    if a == 9 then return sa9[o] end
-    if a == 10 then return sa10[o] end
-    return sa11[o]
+    return sa2[o]
 end
 
-function sset(word s, word i, byte v)
-    sa_set(byte(s / 255), (s % 255) * 256 + i, v)
-end
-
--- byte o of slot array a (the slot's place worked out once by the caller)
+-- byte o of chunk array a
 function sa_set(byte a, word o, byte v)
     if a == 0 then
         sa0[o] = v
     elseif a == 1 then
         sa1[o] = v
-    elseif a == 2 then
-        sa2[o] = v
-    elseif a == 3 then
-        sa3[o] = v
-    elseif a == 4 then
-        sa4[o] = v
-    elseif a == 5 then
-        sa5[o] = v
-    elseif a == 6 then
-        sa6[o] = v
-    elseif a == 7 then
-        sa7[o] = v
-    elseif a == 8 then
-        sa8[o] = v
-    elseif a == 9 then
-        sa9[o] = v
-    elseif a == 10 then
-        sa10[o] = v
     else
-        sa11[o] = v
+        sa2[o] = v
+    end
+end
+
+-- the chunks a line of n characters takes
+function ch_need(byte n) -> word
+    return (word(n) + CH_SIZE) / CH_SIZE
+end
+
+function new_chunk() -> word
+    nfree -= 1
+    word c = freeslot[nfree]
+    cnext[c] = CH_END
+    return c
+end
+
+-- a chain of chunks back to the free ones
+function free_chain(word c)
+    while c ~= CH_END do
+        freeslot[nfree] = c
+        nfree += 1
+        c = cnext[c]
     end
 end
 
 -- line l = lbuf (blen bytes)
 function put_ln(word l)
-    word s = lslot[lb + l]
-    byte a = byte(s / 255)
-    word o = (s % 255) * 256
-    sa_set(a, o, blen)
+    put_bytes(l, false, blen)
+end
+
+-- line l = the first n bytes of cur[] (from_cur) or of lbuf[]; when the
+-- free chunks run out the line is cut (text_full)
+function put_bytes(word l, bool from_cur, byte n)
+    word first = lslot[lb + l]
+    -- the chain: as many chunks as n needs
+    word need = ch_need(n)
+    word c = first
+    word k = 1
+    while k < need do
+        word nx = cnext[c]
+        if nx == CH_END then
+            if nfree == 0 then
+                n = byte(k * CH_SIZE - 1)
+                text_full = true
+                break
+            end
+            nx = new_chunk()
+            cnext[c] = nx
+        end
+        c = nx
+        k += 1
+    end
+    -- the chunks it needs no more back to the free ones
+    word rest = cnext[c]
+    cnext[c] = CH_END
+    free_chain(rest)
+    -- the bytes
+    chunk_at(first)
+    sa_set(ca, co, n)
+    word o = co + 1
+    byte left = CH_SIZE - 1     -- room in this chunk
+    c = first
     byte i = 0
-    while i < blen do
+    while i < n do
+        if left == 0 then
+            c = cnext[c]
+            chunk_at(c)
+            o = co
+            left = CH_SIZE
+        end
+        byte v = 0
+        if from_cur then v = cur[i] else v = lbuf[i] end
+        sa_set(ca, o, v)
         o += 1
-        sa_set(a, o, lbuf[i])
+        left -= 1
         i += 1
     end
 end
 
--- all the slots free (at the start)
+-- all the chunks free (at the start)
 function text_reset()
     nfree = 0
-    word s = NSLOTS
-    while s > 0 do
-        s -= 1
-        freeslot[nfree] = s
+    word c = NCHUNKS
+    while c > 0 do
+        c -= 1
+        freeslot[nfree] = c
         nfree += 1
     end
     nlines = 0
 end
 
--- the open file's lines back to the free slots
+-- the open file's lines back to the free chunks
 function text_free()
     word l = 0
     while l < nlines do
-        freeslot[nfree] = lslot[lb + l]
-        nfree += 1
+        free_chain(lslot[lb + l])
         l += 1
     end
     nlines = 0
@@ -655,10 +689,10 @@ function insert_lns(word at, word n) -> bool
     end
     i = 0
     while i < n do
-        nfree -= 1
-        word s = freeslot[nfree]
-        sset(s, 0, 0)
-        lslot[lb + at + i] = s
+        word c = new_chunk()
+        chunk_at(c)
+        sa_set(ca, co, 0)
+        lslot[lb + at + i] = c
         lasm[lb + at + i] = 0
         i += 1
     end
@@ -675,8 +709,7 @@ end
 function delete_lns(word at, word n)
     word i = 0
     while i < n do
-        freeslot[nfree] = lslot[lb + at + i]
-        nfree += 1
+        free_chain(lslot[lb + at + i])
         i += 1
     end
     i = at
@@ -694,7 +727,8 @@ function delete_ln(word at)
 end
 
 function line_len(word l) -> byte
-    return sget(lslot[lb + l], 0)
+    chunk_at(lslot[lb + l])
+    return cget(ca, co)
 end
 
 -- ---------------------------------------------------------------- bookmarks
@@ -754,83 +788,40 @@ function get_ln(word l)
         end
         return
     end
-    word s = lslot[lb + l]
-    byte a = byte(s / 255)
-    word o = (s % 255) * 256
-    byte n = 0
+    word c = lslot[lb + l]
+    chunk_at(c)
+    byte n = cget(ca, co)
+    word o = co + 1
+    byte left = CH_SIZE - 1     -- the bytes in this chunk
     byte i = 0
-    -- (one loop per array: the slot's place is worked out once)
-    if a == 0 then
-        n = sa0[o]
-        while i < n do
-            lbuf[i] = sa0[o + 1 + i]
-            i += 1
+    while i < n do
+        byte e = n
+        if n - i > left then e = i + left end
+        -- (one loop per array)
+        if ca == 0 then
+            while i < e do
+                lbuf[i] = sa0[o]
+                o += 1
+                i += 1
+            end
+        elseif ca == 1 then
+            while i < e do
+                lbuf[i] = sa1[o]
+                o += 1
+                i += 1
+            end
+        else
+            while i < e do
+                lbuf[i] = sa2[o]
+                o += 1
+                i += 1
+            end
         end
-    elseif a == 1 then
-        n = sa1[o]
-        while i < n do
-            lbuf[i] = sa1[o + 1 + i]
-            i += 1
-        end
-    elseif a == 2 then
-        n = sa2[o]
-        while i < n do
-            lbuf[i] = sa2[o + 1 + i]
-            i += 1
-        end
-    elseif a == 3 then
-        n = sa3[o]
-        while i < n do
-            lbuf[i] = sa3[o + 1 + i]
-            i += 1
-        end
-    elseif a == 4 then
-        n = sa4[o]
-        while i < n do
-            lbuf[i] = sa4[o + 1 + i]
-            i += 1
-        end
-    elseif a == 5 then
-        n = sa5[o]
-        while i < n do
-            lbuf[i] = sa5[o + 1 + i]
-            i += 1
-        end
-    elseif a == 6 then
-        n = sa6[o]
-        while i < n do
-            lbuf[i] = sa6[o + 1 + i]
-            i += 1
-        end
-    elseif a == 7 then
-        n = sa7[o]
-        while i < n do
-            lbuf[i] = sa7[o + 1 + i]
-            i += 1
-        end
-    elseif a == 8 then
-        n = sa8[o]
-        while i < n do
-            lbuf[i] = sa8[o + 1 + i]
-            i += 1
-        end
-    elseif a == 9 then
-        n = sa9[o]
-        while i < n do
-            lbuf[i] = sa9[o + 1 + i]
-            i += 1
-        end
-    elseif a == 10 then
-        n = sa10[o]
-        while i < n do
-            lbuf[i] = sa10[o + 1 + i]
-            i += 1
-        end
-    else
-        n = sa11[o]
-        while i < n do
-            lbuf[i] = sa11[o + 1 + i]
-            i += 1
+        if i < n then
+            c = cnext[c]
+            chunk_at(c)
+            o = co
+            left = CH_SIZE
         end
     end
     blen = n
@@ -843,16 +834,7 @@ word cur_line = 0xFFFF
 
 function store_cur()
     if cur_line == 0xFFFF or cur_line >= nlines then return end
-    word s = lslot[lb + cur_line]
-    byte a = byte(s / 255)
-    word o = (s % 255) * 256
-    sa_set(a, o, cur_len)
-    byte i = 0
-    while i < cur_len do
-        o += 1
-        sa_set(a, o, cur[i])
-        i += 1
-    end
+    put_bytes(cur_line, true, cur_len)
 end
 
 function load_cur(word l)
@@ -3338,14 +3320,15 @@ function load_file(string name) -> bool
     word l = 0
     bool long_ = false
     bool full = false
-    -- each line into lbuf, then into its slot
+    text_full = false
+    -- each line into lbuf, then into its chunks
     blen = 0
     word c = file_getc(fh)
     while c ~= FILE_EOF do
         if c == 10 then
             put_ln(l)
             blen = 0
-            if not insert_ln(l + 1) then
+            if text_full or not insert_ln(l + 1) then
                 full = true
                 break
             end
@@ -3369,6 +3352,8 @@ function load_file(string name) -> bool
         c = file_getc(fh)
     end
     if not full then put_ln(l) end
+    if text_full then full = true end
+    text_full = false
     file_close(fh)
     -- the final newline makes an empty last line: drop it
     if nlines > 1 and line_len(nlines - 1) == 0 then delete_ln(nlines - 1) end
@@ -3383,8 +3368,9 @@ function load_file(string name) -> bool
     sel_on = false
     marking = false
     b_bak[cb] = false
+    b_cut[cb] = full
     if full then
-        set_msg("too many lines: the rest was not loaded", C_ERR)
+        set_msg("too many lines: part loaded, cannot be saved", C_ERR)
     elseif long_ then
         set_msg("lines longer than 255 characters were cut", C_ERR)
     else
@@ -3410,6 +3396,7 @@ function new_text()
     sel_on = false
     marking = false
     b_bak[cb] = false
+    b_cut[cb] = false
     fname = ""
     redraw_all = true
 end
@@ -3432,6 +3419,7 @@ word b_uredo[4]
 long b_uabs[4]
 long b_usaved[4]
 bool b_bak[4]               -- the file's .bak was written (once a run)
+bool b_cut[4]               -- not all of the file was loaded: not saved
 
 function buf_store()
     store_cur()
@@ -3641,6 +3629,11 @@ end
 -- kept as name.bak)
 function save_buffer(byte b) -> bool
     string name = bname(b)
+    if b_cut[b] then
+        set_msg("not loaded whole: close a file, open it again", C_ERR)
+        redraw_line = true
+        return false
+    end
     if not b_bak[b] and len(name) <= 60 and file_exists(name) then
         copy_file(name, name .. ".bak")
     end
@@ -4182,6 +4175,13 @@ function cmd_compile(bool run)
         set_msg("save the program first (EXT S)", C_ERR)
         redraw_line = true
         return
+    end
+    for b = 0, NBUF - 1 do
+        if b_used[b] and b_cut[b] then
+            set_msg("not loaded whole: close a file, open it again", C_ERR)
+            redraw_line = true
+            return
+        end
     end
     if not save_all() then return end
     -- the program: the main file when this file is one of its includes,
@@ -5984,6 +5984,11 @@ b_used[0] = true
 new_text()
 rec_load()
 bool from_compile = file_exists("ide.on")
+-- ide.ret: Compile & run, and the program has ended (no splash screen)
+if file_exists("ide.ret") then
+    from_compile = true
+    file_delete("ide.ret")
+end
 load_session()
 if file_exists("ide.on") then file_delete("ide.on") end
 if file_exists("ide.scr") then file_delete("ide.scr") end
@@ -6005,6 +6010,10 @@ while not quit_now do
         u_newstep = true
         handle_key(k)
         u_step_end()
+        if text_full then
+            text_full = false
+            set_msg("text full: a line was cut (close a file)", C_ERR)
+        end
     end
     blink_t += 1
     bool over = menu_open or help_open or out_open or br_open or hv_open or ask_act ~= 0

@@ -773,6 +773,27 @@ long a_top = 0              -- the end of what was written (from $040000)
 byte awbuf[256]
 long aw_o = 0
 word aw_n = 0
+-- the program asm.bin starts goes back to program name at its end:
+-- RT_RET_ON and the name (a C string) at RT_RET ($0AF100, in the memory
+-- the runtime keeps for rt_run); see rt_exit in runtime_agon.rs
+function set_return(string name)
+    if len(name) == 0 then return end
+    asm
+        ld hl,(p_set_return_name)
+        call rt_hl24
+        ld.lil a,(hl)
+        inc.lil hl
+        ld.lil bc,0
+        ld c,a
+        ld.lil de,$0AF101
+        ldir.lil
+        xor a
+        ld.lil (de),a
+        ld a,$A5
+        ld.lil ($0AF100),a
+    end
+end
+
 -- write the program (out.bin)
 function agon_write(string name)
     byte h = file_open(name, FILE_WRITE)
@@ -3072,7 +3093,14 @@ else
     log_end()
     -- run the result when run.on exists
     if file_exists("run.on") then
-        if file_exists("ide.on") then file_delete("ide.on") end
+        if file_exists("ide.on") then
+            file_delete("ide.on")
+            -- the program comes back to the IDE at its end (the runtime's
+            -- rt_exit); ide.ret tells the IDE that it came back
+            set_return(stage("ide"))
+            byte rh = file_open("ide.ret", FILE_WRITE)
+            if rh ~= FILE_ERROR then file_close(rh) end
+        end
         -- the IDE's mouse arrow off (VDU 23,0,&89,1)
         lvdu(23)
         lvdu(0)
