@@ -4,7 +4,8 @@
 * lz80n.icns - macOS, set as the Finder icon of the binary by the release workflow
 
 The small sizes (16, 24, 32) come from the 16x16 pixel drawing below, the large
-ones from the glossy purple logo (on macOS with the usual margin around the
+ones from the teal Agon logo (the purple one is the Next's:
+the Agon build gets its own colours) (on macOS with the usual margin around the
 tile). Needs Pillow. Run it after changing either:
     python assets/make_icon.py
 """
@@ -14,12 +15,12 @@ from pathlib import Path
 from PIL import Image
 
 ASSETS = Path(__file__).resolve().parent
-LOGO = ASSETS / "Glossy Purple LZ80N Rainbow Logo.png"
+LOGO = ASSETS / "LZ80N Agon Teal Logo.png"
 SMALL_SIZES = [16, 24, 32]
 LARGE_SIZES = [48, 64, 128, 256]
 
-# 16x16: "LZ" over a rainbow stripe on a purple tile.
-# ' ' transparent, '.' tile, '-' tile edge, 'W' the L, 'R' the Z, 'r y g c' the stripe
+# 16x16: "LZ" over a rainbow stripe on a teal tile.
+# ' ' transparent, '.' tile, '-' tile edge, 'W' the L, 'R' the Z (orange), 'r y g c' the stripe
 PIXELS = [
     " -------------- ",
     "-..............-",
@@ -39,11 +40,11 @@ PIXELS = [
     " -------------- ",
 ]
 COLOURS = {
-    ".": (76, 18, 160, 255),
-    "-": (150, 60, 255, 255),
+    ".": (10, 110, 100, 255),
+    "-": (40, 220, 210, 255),
     "W": (255, 255, 255, 255),
-    "R": (255, 32, 32, 255),
-    "r": (232, 32, 48, 255),
+    "R": (255, 150, 20, 255),
+    "r": (255, 140, 20, 255),
     "y": (255, 214, 0, 255),
     "g": (40, 200, 60, 255),
     "c": (30, 190, 240, 255),
