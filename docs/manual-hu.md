@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.1-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1027,7 +1027,10 @@ end
 ```
 
 Ha egy program meghívja a `layer2_flip`-et, a képernyőmódjának kettős
-pufferelésű változatát kapja. A sprite-ok a grafika és a szöveg fölé
+pufferelésű változatát kapja. A csere maga is megvárja a következő
+képkockát, ezért a közvetlenül előtte vagy utána hívott `vsync()` nem vár
+még egyet: a mindkettőt hívó ciklus így is minden képkockában új képet
+rajzol (ha a rajzolás belefér egy képkockába). A sprite-ok a grafika és a szöveg fölé
 kerülnek.
 
 ### 14.1 Képernyőmódok

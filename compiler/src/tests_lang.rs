@@ -2750,3 +2750,25 @@ print(a == random(0), any_key())
     let (out, _) = run_with("r_practical", src, |m| m.press(65)).unwrap();
     assert_eq!(out, "0 0\ntrue true\n");
 }
+
+#[test]
+fn run_vsync_flip_one_frame() {
+    // the VDP's swap waits for a VSYNC itself: vsync() + layer2_flip() in a
+    // loop is one frame a picture, not two (vsync alone still waits)
+    let src = r#"
+layer2_mode(L2_320)
+word f0 = frames()
+for i = 1, 20 do
+    plot(i, 5, 0xFF)
+    vsync()
+    layer2_flip()
+end
+word f1 = frames()
+for i = 1, 20 do vsync() end
+print(f1 - f0, frames() - f1)
+"#;
+    let (out, _) = run_with("r_vsync_flip", src, |_| {}).unwrap();
+    let v: Vec<i32> = out.split_whitespace().map(|x| x.parse().unwrap()).collect();
+    assert!((20..=22).contains(&v[0]), "vsync + flip: {out}");
+    assert!((20..=21).contains(&v[1]), "vsync alone: {out}");
+}
