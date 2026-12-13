@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.1-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.2-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1210,11 +1210,16 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
 | `position(x, y)` | mozgatás és frissítés |
 | `show(pattern)` | minta beállítása és megjelenítés |
 | `hide()` | elrejtés |
-| `update()` | minden mező elküldése a VDP-nek |
+| `update()` | a mezők elküldése a VDP-nek (csak ami változott) |
 | `overlaps(other)` → bool | átfedik-e egymást a két sprite négyzetei? |
 
 * A változások együtt, a következő `vsync()`-nél jelennek meg, így egy
   képkocka összes mozgása egyszerre látszik.
+* Az `update()` (és a `position`, a `show`, a `hide`) csak azt küldi el,
+  ami a legutóbbi óta változott: a helyben maradó vagy rejtve maradó sprite
+  nem terheli a VDP-t. A VDP képkockánként csak korlátozott számú parancsot
+  bír (a valódi gépen kb. 70–80 rajzolóparancsot), így a sok sprite-os
+  játékok tovább maradnak másodpercenként 60 képen.
 * Egy tükrözött, elforgatott vagy nagyított minta első használatkor saját
   VDP bitmapet kap; utána nem kerül többe.
 * A `palette` mező létezik, de nincs használva.
@@ -1699,7 +1704,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
 | `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene |
-| `fps.lz80n` | FPS-mérő a valódi Agonhoz: kép másodpercenként és képkocka képenként, 0–240 doboz terheléssel, `vsync()` be / ki |
+| `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor nyolc beállítást mér (dobozok, VDP-sprite-ok, `vsync()` be / ki), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |

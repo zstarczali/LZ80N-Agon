@@ -2788,3 +2788,43 @@ fn example_fps_meter() {
     // not wait for the VDP
     assert_eq!(text.matches(" on  60.0   1.00").count(), 6, "{text}");
 }
+
+#[test]
+fn unchanged_sprites_and_colours_not_sent_again() {
+    // the VDP takes only so many commands a frame: a sprite's selection,
+    // position and visibility, and the graphics colour, go only when changed
+    let png = write_test_png("resend.png");
+    let src = format!(
+        r#"
+asset s = "{}"
+layer2_mode(L2_320)
+sprite_load(0, s)
+sprites_visible(true, false)
+for i = 1, 10 do
+    sprite[3].position(100, 50)
+    sprite[3].show(0)
+    vsync()
+end
+sprite[3].position(101, 50)
+sprite[3].hide()
+sprite[3].hide()
+for i = 1, 5 do plot(i, 1, 0xE0) end
+plot(9, 1, 0x1C)
+plot(9, 2, 0xE0)
+"#,
+        png.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+    );
+    let (_, m) = run_with("r_resend", &src, |_| {}).unwrap();
+    let st = &m.vdp.stream;
+    let count = |pat: &[u8]| st.windows(pat.len()).filter(|w| *w == pat).count();
+    assert_eq!(count(&[23, 27, 4, 3]), 2, "select: once defining, once updating");
+    assert_eq!(count(&[23, 27, 13, 100, 0, 50, 0]), 1, "the same position once");
+    assert_eq!(count(&[23, 27, 13, 101, 0, 50, 0]), 1);
+    assert_eq!(count(&[23, 27, 11]), 1, "shown once");
+    // hidden: sprites 0..3 when defined, sprite 3 when its first frame is
+    // set (position() before show()), then once by the two hide()s
+    assert_eq!(count(&[23, 27, 12]), 4 + 1 + 1);
+    assert_eq!(count(&[18, 0, 0x30]), 2, "red: once, again after green");
+    assert_eq!(count(&[18, 0, 0x0C]), 1);
+    assert_eq!(m.vdp.shown_pixel(5, 1), 0x30);
+}

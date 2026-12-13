@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.2 — 2026-12-13
+
+* `fps.lz80n` measures eight set-ups by itself at the start (0–128
+  boxes, 16 or 32 VDP sprites, `vsync()` on / off; 2 seconds each) and
+  shows a table: pictures a second, frames a picture, and how many frames
+  a picture spends drawing, in `vsync()` and in `layer2_flip()`. Sprites
+  can be added by hand too (K / L), T measures again.
+* `fps.lz80n` with 0 boxes no longer runs its drawing loop 65536 times.
+* Fewer VDP commands, so more fits into a frame on the hardware (the VDP
+  takes about 70–80 drawing commands a frame): a sprite's `update()` sends
+  only what changed (the selection, the frame, the position, show / hide),
+  and the graphics colour (`GCOL`) is sent only when it changes. The
+  shooter sends about half as many commands a frame as before.
+* `shooter.lz80n` draws its stars a colour at a time.
+
 ## 1.4.1 — 2026-12-13
 
 * `vsync()` followed by `layer2_flip()` (or the other way round) shows a
