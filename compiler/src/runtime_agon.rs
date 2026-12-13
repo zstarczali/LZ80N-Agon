@@ -778,9 +778,16 @@ rt_rgb222:
     pop bc
     ret
 
-; A = colour (RRRGGGBB): GCOL 0, colour (B, C, D, E, HL preserved)
+; A = colour (RRRGGGBB): GCOL 0, colour (B, C, D, E, HL preserved); not
+; sent again while the colour stays the same (rt_gcol_c)
 rt_gcol:
     call rt_rgb222
+    push hl
+    ld hl,rt_gcol_c
+    cp (hl)
+    pop hl
+    ret z
+    ld (rt_gcol_c),a
     push af
     ld a,18
     rst.lis $10
@@ -951,6 +958,10 @@ rt_l2_setmode:
     cp 4
     ret nc
     ld (rt_l2mode),a
+    ld b,a
+    ld a,$FF                ; a new mode: the graphics colour is not known
+    ld (rt_gcol_c),a
+    ld a,b
     ld c,8                  ; 320x240, 64 colours
     cp 2
     jr nz,.m2
@@ -1692,6 +1703,8 @@ rt_spr_define:
     cp c
     jr c,.def
     jr z,.def
+    ld a,$FF                ; (another sprite is selected now)
+    ld (rt_spr_selid),a
     ; fall into rt_spr_activate
 
 ; VDU 23,27,7,n: the first n sprites drawn (none when sprites are off)
@@ -1712,6 +1725,7 @@ rt_spr_activate:
 ; 23,27,7,0, then the sprites again (the VDP takes them only when their
 ; number changes)
 rt_spr_remode:
+    call rt_spr_forget
     ld a,7
     call rt_spr_cmd
     xor a
@@ -1769,8 +1783,6 @@ rt_spr_update:
     call nz,rt_spr_ensure
     ex de,hl
     ld a,(rt_spr_id)
-    call rt_spr_select
-    ld a,(rt_spr_id)
     ld l,a
     ld h,0
     add hl,hl
@@ -1789,11 +1801,30 @@ rt_spr_update:
     inc hl
     ld (hl),d
     ex de,hl
+    call rt_spr_sel
     call rt_spr_frame
+    ld a,1
+    ld (rt_spr_dirty),a
+    ld a,(rt_spr_id)        ; (clearing the frames may hide it: its
+    ld e,a                  ; visibility is sent again)
+    ld d,0
+    ld hl,rt_spr_st
+    add hl,de
+    res 1,(hl)
 .same:
-    ld a,13                 ; move to x; y;
-    call rt_spr_cmd
-    ld l,(ix+0)
+    ; only what changed goes to the VDP: rt_spr_st[id] bit 7 = the position
+    ; in rt_spr_pos is the VDP's, bit 1 = its visibility is known, bit 0 =
+    ; shown
+    ld a,(rt_spr_id)
+    ld e,a
+    ld d,0
+    ld hl,rt_spr_st
+    add hl,de
+    ld (rt_spr_stp),hl
+    ld a,(ix+7)
+    or a
+    jp z,.hide
+    ld l,(ix+0)             ; the position, as the VDP takes it
     ld h,(ix+1)
     call rt_spr_coord
     ld a,(rt_l2mode)
@@ -1801,7 +1832,7 @@ rt_spr_update:
     jr nz,.x
     add hl,hl               ; L2_640: twice as wide
 .x:
-    call rt_vdu16
+    ld (rt_spr_nx),hl
     ld l,(ix+2)
     ld h,(ix+3)
     call rt_spr_coord
@@ -1811,16 +1842,101 @@ rt_spr_update:
     ld de,-8                ; L2_256: the display starts 24 pixels down, not 32
     add hl,de
 .y:
+    ld (rt_spr_ny),hl
+    ld a,(rt_spr_id)        ; HL = rt_spr_pos + id * 4
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld de,rt_spr_pos
+    add hl,de
+    push hl
+    ld de,(rt_spr_stp)
+    ld a,(de)
+    bit 7,a
+    jr z,.mv
+    ld de,rt_spr_nx         ; the same 4 bytes?
+    ld b,4
+.cmp:
+    ld a,(de)
+    cp (hl)
+    jr nz,.mv
+    inc hl
+    inc de
+    djnz .cmp
+    pop hl
+    jr .shw
+.mv:
+    pop de
+    ld hl,rt_spr_nx
+    ld bc,4
+    ldir
+    call rt_spr_sel
+    ld a,13                 ; move to x; y;
+    call rt_spr_cmd
+    ld hl,(rt_spr_nx)
     call rt_vdu16
-    ld a,(ix+7)
-    or a
+    ld hl,(rt_spr_ny)
+    call rt_vdu16
+    ld hl,(rt_spr_stp)
+    set 7,(hl)
+    ld a,1
+    ld (rt_spr_dirty),a
+.shw:
+    ld hl,(rt_spr_stp)
+    ld a,(hl)
+    and 3
+    cp 3
+    ret z                   ; shown already
+    ld a,(hl)
+    or 3
+    ld (hl),a
     ld a,11                 ; show
-    jr nz,.v
+    jr .send
+.hide:
+    ld hl,(rt_spr_stp)
+    ld a,(hl)
+    and 3
+    cp 2
+    ret z                   ; hidden already
+    ld a,(hl)
+    and $FC
+    or 2
+    ld (hl),a
     ld a,12                 ; hide
-.v:
+.send:
+    call rt_spr_sel
     call rt_spr_cmd
     ld a,1
     ld (rt_spr_dirty),a
+    ret
+
+; select sprite rt_spr_id (VDU 23,27,4,n) unless it is selected already
+; (registers preserved)
+rt_spr_sel:
+    push af
+    push hl
+    ld a,(rt_spr_id)
+    ld hl,rt_spr_selid
+    cp (hl)
+    jr z,.k
+    ld (hl),a
+    call rt_spr_select
+.k:
+    pop hl
+    pop af
+    ret
+
+; after a mode change or VDU 12: what the VDP has is not known any more
+rt_spr_forget:
+    ld a,$FF
+    ld (rt_spr_selid),a
+    ld hl,rt_spr_st
+    ld b,128
+.z:
+    ld (hl),0
+    inc hl
+    djnz .z
     ret
 
 ; HL = a 9-bit sprite coordinate: 448..511 are -64..-1
@@ -2393,6 +2509,7 @@ rt_l2mode:  db 0
 rt_l2wid:   dw 0
 rt_l2hmax:  db 0
 rt_l2bg:    db 0            ; the colour of the last layer2_clear (RRGGBB)
+rt_gcol_c:  db $FF          ; the last GCOL 0 colour (RRGGBB), $FF: not known
 rt_spr_dirty: db 0          ; sprites changed since the last VDU 23,27,15
 rt_spr_buf: dw 0            ; the VDP buffer of rt_buf_cmd
 rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
@@ -2432,6 +2549,12 @@ rt_spr_size: dw 0
 rt_spr_pat: ds 128          ; a pointer for every pattern (0: not loaded)
 rt_spr_up:  ds 256          ; uploaded variants: 32 bits a pattern
 rt_spr_cur: ds 256          ; every sprite's bitmap
+rt_spr_selid: db $FF        ; the sprite selected on the VDP ($FF: not known)
+rt_spr_stp: dw 0
+rt_spr_nx:  dw 0            ; the position being sent (x, then y)
+rt_spr_ny:  dw 0
+rt_spr_st:  ds 128          ; what the VDP has of every sprite (rt_spr_update)
+rt_spr_pos: ds 512          ; every sprite's position on the VDP (x, y)
 rt_spr_tmp: ds 256
 "#;
 

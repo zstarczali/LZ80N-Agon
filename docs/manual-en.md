@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.4.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.4.2 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1197,11 +1197,16 @@ sprite[1].update()                 -- send the changed fields to the VDP
 | `position(x, y)` | move and update |
 | `show(pattern)` | set the pattern and show it |
 | `hide()` | hide it |
-| `update()` | send all fields to the VDP |
+| `update()` | send the fields to the VDP (only what changed) |
 | `overlaps(other)` → bool | do the two sprites' squares overlap? |
 
 * Changes are shown together at the next `vsync()`, so a whole frame's
   moves appear at once.
+* `update()` (and `position`, `show`, `hide`) sends only what changed since
+  the last time: a sprite that stays where it is, or stays hidden, costs
+  the VDP nothing. The VDP takes only so many commands a frame (on the
+  hardware about 70–80 drawing commands), so this keeps games with many
+  sprites at 60 pictures a second longer.
 * A mirrored, rotated or scaled pattern is made into its own VDP bitmap the
   first time it is used; after that it costs nothing extra.
 * The `palette` field exists and is not used.
@@ -1681,7 +1686,7 @@ of values that are still in a register).
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
 | `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music |
-| `fps.lz80n` | an FPS meter for the real Agon: pictures a second and frames a picture, with 0–240 boxes as the load and `vsync()` on / off |
+| `fps.lz80n` | an FPS meter for the real Agon: at the start it measures eight set-ups (boxes, VDP sprites, `vsync()` on / off) and shows a table of pictures a second and the frames spent drawing, in `vsync()` and in `layer2_flip()`; then boxes and sprites by hand |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |

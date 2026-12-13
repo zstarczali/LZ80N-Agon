@@ -375,7 +375,11 @@ VDP sprites (`VDU 23,27`): a pattern is a 16×16 RGBA2222 bitmap; mirrored,
 rotated and scaled variants are made on first use into buffer
 `$4000 + variant * 64 + pattern` (variant = scale << 3 | mirror_x << 2 |
 mirror_y << 1 | rotate). Changes are shown at the next `vsync()`
-(`VDU 23,27,15`). `cls()` and mode changes switch the sprites back on.
+(`VDU 23,27,15`). `update()` sends only what differs from what the VDP
+has: the selection (`VDU 23,27,4`) when another sprite was selected, the
+frame when the bitmap changed, the move (`13`) when the position changed
+and the sprite is shown, show / hide (`11` / `12`) when the visibility
+changed (also after a new frame). A mode change or `cls()` forgets it all. `cls()` and mode changes switch the sprites back on.
 
 ## Graphics (standard module)
 
@@ -391,7 +395,7 @@ RRRGGGBB and shown by dropping the low bit of red and green.
 | `layer2_clear(c)` | fill the screen (the picture's area in `L2_256`) |
 | `layer2_flip()` | double buffering: `VDU 23,0,&C3` (the text is redrawn into the new buffer) |
 | `plot(x, y, c)` / `point(x, y)` → byte | `PLOT 69` / `VDU 23,0,&84` (answered through the system variables) |
-| `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle` | PLOT commands, clipped by the VDP |
+| `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle` | PLOT commands, clipped by the VDP; the colour (`GCOL 0,c`) is sent only when it differs from the last one (forgotten at a mode change) |
 | `rgb(r, g, b)` → byte | r, g 0–7, b 0–3 → RRRGGGBB |
 | `layer2_visible(on)` | nothing (the screen is always shown) |
 

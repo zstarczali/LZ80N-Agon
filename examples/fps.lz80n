@@ -1,18 +1,29 @@
 -- fps.lz80n -- how many pictures a second: a meter for the real Agon
 --
+-- At the start it measures eight set-ups by itself (about 2 seconds
+-- each) and shows a table; then the boxes and sprites can be changed by
+-- hand.
+--
 --  * double buffering (layer2_flip) in 320 x 240, as the games do
 --  * the load: bouncing 16x16 boxes (each a fill_rect: about 16 bytes to
---    the VDP), from none up to 240
---  * the meter counts the pictures drawn in about a second (MOS's clock:
---    60 frames a second) and shows the pictures a second (FPS) and the
---    frames a picture stays on the screen
+--    the VDP) and moving VDP sprites (about 14 bytes each)
+--  * MOS's clock (60 frames a second) times every part of the loop:
+--      FPS   pictures a second
+--      F/P   frames a picture stays on the screen (1.00 at 60 FPS)
+--      DRAW  frames a picture spends drawing (the eZ80 sending to the VDP)
+--      VSYNC frames a picture waits in vsync()
+--      FLIP  frames a picture waits in layer2_flip()
 --  * the white block at the top moves 4 pixels a picture: smooth at
 --    60 FPS, jumpy when pictures are dropped
 --
--- Keys: O / P = 8 boxes fewer / more, 0 = no boxes, 1 ... 9 = 25 ... 225
--- boxes, V = vsync() before layer2_flip() on / off, Q = quit
+-- Keys (after the table): O / P = 8 boxes fewer / more, K / L = 4 sprites
+-- fewer / more, V = vsync() before layer2_flip() on / off, T = the table
+-- again, Q = quit
+
+asset sheet = "assets/ships.png"
 
 const MAX_BOXES = 240
+const MAX_SPRITES = 32
 const SIZE = 16
 const W = 320
 const H = 240
@@ -25,7 +36,27 @@ sbyte bdy[MAX_BOXES]
 byte bc[MAX_BOXES]
 
 word boxes = 32
+byte sprites = 0
+byte shown = 0              -- sprites visible now
 bool use_vsync = true
+word marker = 0
+
+-- the measured set-ups: boxes, sprites, vsync
+const TESTS = 8
+word t_boxes[TESTS] = {0, 0, 32, 32, 128, 0, 0, 32}
+byte t_sprites[TESTS] = {0, 0, 0, 0, 0, 16, 32, 16}
+bool t_vsync[TESTS] = {true, false, true, false, true, true, true, true}
+-- the results, all x100
+word r_fpp[TESTS]
+word r_draw[TESTS]
+word r_vs[TESTS]
+word r_flip[TESTS]
+
+-- the last second's sums (frames) and pictures
+word s_draw = 0
+word s_vs = 0
+word s_flip = 0
+word pictures = 0
 
 function init_boxes()
     for i = 0, MAX_BOXES - 1 do
@@ -40,7 +71,8 @@ function init_boxes()
     end
 end
 
-function move_and_draw()
+function move_boxes()
+    if boxes == 0 then return end
     for i = 0, boxes - 1 do
         sword x = bx[i] + bdx[i]
         sword y = by[i] + bdy[i]
@@ -58,83 +90,192 @@ function move_and_draw()
     end
 end
 
+-- the sprites go round in a ring; the ones no longer needed are hidden
+function move_sprites(byte t)
+    byte i = 0
+    while i < sprites do
+        byte a = t * 2 + i * 8
+        word x = word(152 + sword(cos(a) * 100))
+        word y = word(130 + sword(sin(a) * 70))
+        sprite[i].x = x
+        sprite[i].y = y
+        sprite[i].pattern = 12 + i % 10
+        sprite[i].visible = true
+        sprite[i].update()
+        i += 1
+    end
+    while shown > sprites do
+        shown -= 1
+        sprite[shown].hide()
+    end
+    if sprites > shown then shown = sprites end
+end
+
+-- a value x100 as "n.nn"
+function hundredths(word v)
+    write(v / 100, ".")
+    if v % 100 < 10 then write("0") end
+    write(v % 100)
+end
+
+-- one picture, its parts timed (frames() before and after each)
+byte tick = 0
+function picture()
+    word a = frames()
+    layer2_clear(0)
+    move_boxes()
+    move_sprites(tick)
+    tick += 1
+    marker = (marker + 4) % (W - 8)
+    fill_rect(marker, 22, 8, 8, 0xFF)
+    word b = frames()
+    if use_vsync then vsync() end
+    word c = frames()
+    layer2_flip()
+    word d = frames()
+    s_draw += b - a
+    s_vs += c - b
+    s_flip += d - c
+    pictures += 1
+end
+
+function reset_sums()
+    s_draw = 0
+    s_vs = 0
+    s_flip = 0
+    pictures = 0
+end
+
+-- the eight set-ups, then the table
+function measure_all()
+    cls()
+    for n = 0, TESTS - 1 do
+        boxes = t_boxes[n]
+        sprites = t_sprites[n]
+        use_vsync = t_vsync[n]
+        at(0, 0)
+        write("measuring ", n + 1, " / ", TESTS, "   ")
+        for k = 1, 20 do picture() end          -- settle
+        reset_sums()
+        word t0 = frames()
+        while frames() - t0 < 120 do picture() end
+        word el = frames() - t0
+        r_fpp[n] = el * 100 / pictures
+        r_draw[n] = s_draw * 100 / pictures
+        r_vs[n] = s_vs * 100 / pictures
+        r_flip[n] = s_flip * 100 / pictures
+    end
+    sprites = 0
+    boxes = 0
+    move_sprites(0)
+    cls()
+    write("BOX SPR VS   FPS   F/P  DRAW VSYN FLIP")
+    for n = 0, TESTS - 1 do
+        at(n + 2, 0)
+        write(t_boxes[n])
+        at(n + 2, 4)
+        write(t_sprites[n])
+        at(n + 2, 8)
+        if t_vsync[n] then write("on") else write("off") end
+        at(n + 2, 12)
+        word fps10 = 60000 / r_fpp[n]
+        write(fps10 / 10, ".", fps10 % 10)
+        at(n + 2, 19)
+        hundredths(r_fpp[n])
+        at(n + 2, 25)
+        hundredths(r_draw[n])
+        at(n + 2, 30)
+        hundredths(r_vs[n])
+        at(n + 2, 35)
+        hundredths(r_flip[n])
+    end
+    at(12, 0)
+    write("frames a picture: F/P = DRAW+VSYN+FLIP")
+    at(14, 0)
+    write("SPACE: on, by hand")
+    while key(KEY_SPACE) do picture() end
+    while not key(KEY_SPACE) do picture() end
+    while key(KEY_SPACE) do picture() end
+    boxes = 32
+    use_vsync = true
+    cls()
+end
+
 -- the meter's lines (the text is kept and drawn again at every flip)
 function show(word fps10, word fpp100)
     at(0, 0)
     write("FPS ", fps10 / 10, ".", fps10 % 10, "   ")
-    at(0, 14)
-    write("frames/picture ", fpp100 / 100, ".")
-    if fpp100 % 100 < 10 then write("0") end
-    write(fpp100 % 100, "   ")
-    at(1, 0)
-    write("boxes ", boxes, "   ")
-    at(1, 14)
+    at(0, 12)
+    write("F/P ")
+    hundredths(fpp100)
+    write("  ")
+    at(0, 22)
     if use_vsync then write("vsync+flip ") else write("flip only  ") end
+    at(1, 0)
+    write("DRAW ")
+    hundredths(s_draw * 100 / pictures)
+    write(" VSYN ")
+    hundredths(s_vs * 100 / pictures)
+    write(" FLIP ")
+    hundredths(s_flip * 100 / pictures)
+    write("  ")
+    at(2, 0)
+    write("boxes ", boxes, "  sprites ", sprites, "   ")
     at(29, 0)
-    write("O/P boxes 0-9 sets V vsync Q quit")
+    write("O/P boxes K/L sprites V T table Q quit")
 end
 
 layer2_mode(L2_320)
 ink(BRIGHT_WHITE)
+sprite_load(0, sheet)
+sprites_visible(true, false)
 seed(frames())
 init_boxes()
-show(0, 0)
+measure_all()
 
 word t0 = frames()
-word pictures = 0
-word marker = 0
 bool was_o = false
 bool was_p = false
+bool was_k = false
+bool was_l = false
 bool was_v = false
 
 while not key(KEY_Q) do
     -- the keys (each press once)
     bool o = key(KEY_O)
     bool p = key(KEY_P)
+    bool k = key(KEY_K)
+    bool l = key(KEY_L)
     bool v = key(KEY_V)
     if o and not was_o and boxes >= 8 then boxes -= 8 end
     if p and not was_p and boxes + 8 <= MAX_BOXES then boxes += 8 end
+    if k and not was_k and sprites >= 4 then sprites -= 4 end
+    if l and not was_l and sprites + 4 <= MAX_SPRITES then sprites += 4 end
     if v and not was_v then use_vsync = not use_vsync end
     was_o = o
     was_p = p
+    was_k = k
+    was_l = l
     was_v = v
-    if key(KEY_0) then boxes = 0 end
-    if key(KEY_1) then boxes = 25 end
-    if key(KEY_2) then boxes = 50 end
-    if key(KEY_3) then boxes = 75 end
-    if key(KEY_4) then boxes = 100 end
-    if key(KEY_5) then boxes = 125 end
-    if key(KEY_6) then boxes = 150 end
-    if key(KEY_7) then boxes = 175 end
-    if key(KEY_8) then boxes = 200 end
-    if key(KEY_9) then boxes = 225 end
-
-    -- the picture
-    layer2_clear(0)
-    move_and_draw()
-    marker = (marker + 4) % (W - 8)
-    fill_rect(marker, 22, 8, 8, 0xFF)
-
-    -- the meter: about once a second
-    pictures += 1
-    word now = frames()
-    word el = now - t0
-    if el >= 60 then
-        word fps10 = 0
-        if pictures <= 100 then
-            fps10 = pictures * 600 / el
-        else
-            fps10 = pictures * 60 / el * 10
-        end
-        word fpp100 = 9999
-        if el <= 600 then fpp100 = el * 100 / pictures end
-        show(fps10, fpp100)
-        pictures = 0
-        t0 = now
+    if key(KEY_T) then
+        measure_all()
+        t0 = frames()
+        reset_sums()
     end
 
-    if use_vsync then vsync() end
-    layer2_flip()
+    picture()
+
+    -- the meter: about once a second
+    word el = frames() - t0
+    if el >= 60 then
+        word fpp100 = 9999
+        if el <= 600 then fpp100 = el * 100 / pictures end
+        show(60000 / fpp100, fpp100)
+        reset_sums()
+        t0 = frames()
+    end
 end
+sprites = 0
+move_sprites(0)
 layer2_mode(L2_256)
 cls()
