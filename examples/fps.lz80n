@@ -1,6 +1,6 @@
 -- fps.lz80n -- how many pictures a second: a meter for the real Agon
 --
--- At the start it measures eight set-ups by itself (about 2 seconds
+-- At the start it measures ten set-ups by itself (about 2 seconds
 -- each) and shows a table; then the boxes and sprites can be changed by
 -- hand.
 --
@@ -17,8 +17,8 @@
 --    60 FPS, jumpy when pictures are dropped
 --
 -- Keys (after the table): O / P = 8 boxes fewer / more, K / L = 4 sprites
--- fewer / more, V = vsync() before layer2_flip() on / off, T = the table
--- again, Q = quit
+-- fewer / more, H = hardware / software sprites, V = vsync() before
+-- layer2_flip() on / off, T = the table again, Q = quit
 
 asset sheet = "assets/ships.png"
 
@@ -41,11 +41,14 @@ byte shown = 0              -- sprites visible now
 bool use_vsync = true
 word marker = 0
 
--- the measured set-ups: boxes, sprites, vsync
-const TESTS = 8
-word t_boxes[TESTS] = {0, 0, 32, 32, 128, 0, 0, 32}
-byte t_sprites[TESTS] = {0, 0, 0, 0, 0, 16, 32, 16}
-bool t_vsync[TESTS] = {true, false, true, false, true, true, true, true}
+-- the measured set-ups: boxes, sprites, vsync, hardware sprites
+const TESTS = 10
+word t_boxes[TESTS] = {0, 0, 32, 32, 128, 0, 0, 32, 0, 32}
+byte t_sprites[TESTS] = {0, 0, 0, 0, 0, 16, 32, 16, 32, 16}
+bool t_vsync[TESTS] = {true, false, true, false, true, true, true, true, true, true}
+-- hardware sprites (h) or software sprites (s)
+bool t_hw[TESTS] = {true, true, true, true, true, true, true, true, false, false}
+bool use_hw = true
 -- the results, all x100
 word r_fpp[TESTS]
 word r_draw[TESTS]
@@ -156,6 +159,10 @@ function measure_all()
         boxes = t_boxes[n]
         sprites = t_sprites[n]
         use_vsync = t_vsync[n]
+        if t_hw[n] ~= use_hw then
+            use_hw = t_hw[n]
+            sprites_hardware(use_hw)
+        end
         at(0, 0)
         write("measuring ", n + 1, " / ", TESTS, "   ")
         for k = 1, 20 do picture() end          -- settle
@@ -178,6 +185,9 @@ function measure_all()
         write(t_boxes[n])
         at(n + 2, 4)
         write(t_sprites[n])
+        if t_sprites[n] > 0 then
+            if t_hw[n] then write("h") else write("s") end
+        end
         at(n + 2, 8)
         if t_vsync[n] then write("on") else write("off") end
         at(n + 2, 12)
@@ -192,9 +202,11 @@ function measure_all()
         at(n + 2, 35)
         hundredths(r_flip[n])
     end
-    at(12, 0)
+    at(13, 0)
     write("frames a picture: F/P = DRAW+VSYN+FLIP")
     at(14, 0)
+    write("SPR h: hardware sprites, s: software")
+    at(16, 0)
     write("SPACE: on, by hand")
     while key(KEY_SPACE) do picture() end
     while not key(KEY_SPACE) do picture() end
@@ -223,9 +235,10 @@ function show(word fps10, word fpp100)
     hundredths(s_flip * 100 / pictures)
     write("  ")
     at(2, 0)
-    write("boxes ", boxes, "  sprites ", sprites, "   ")
+    write("boxes ", boxes, "  sprites ", sprites)
+    if use_hw then write(" hw   ") else write(" sw   ") end
     at(29, 0)
-    write("O/P boxes K/L sprites V T table Q quit")
+    write("O/P boxes K/L sprites H V T table Q")
 end
 
 layer2_mode(L2_320)
@@ -242,6 +255,7 @@ bool was_p = false
 bool was_k = false
 bool was_l = false
 bool was_v = false
+bool was_h = false
 
 while not key(KEY_Q) do
     -- the keys (each press once)
@@ -250,16 +264,22 @@ while not key(KEY_Q) do
     bool k = key(KEY_K)
     bool l = key(KEY_L)
     bool v = key(KEY_V)
+    bool h = key(KEY_H)
     if o and not was_o and boxes >= 8 then boxes -= 8 end
     if p and not was_p and boxes + 8 <= MAX_BOXES then boxes += 8 end
     if k and not was_k and sprites >= 4 then sprites -= 4 end
     if l and not was_l and sprites + 4 <= MAX_SPRITES then sprites += 4 end
     if v and not was_v then use_vsync = not use_vsync end
+    if h and not was_h then
+        use_hw = not use_hw
+        sprites_hardware(use_hw)
+    end
     was_o = o
     was_p = p
     was_k = k
     was_l = l
     was_v = v
+    was_h = h
     if key(KEY_T) then
         measure_all()
         t0 = frames()

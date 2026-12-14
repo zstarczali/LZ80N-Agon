@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+* For LZ80N for the Agon 1.5.0: hover, completion and highlighting for
+  `sprites_hardware`.
+
 ## 1.2.0
 
 * For LZ80N for the Agon 1.2.0: the sample functions take a voice (0–2)

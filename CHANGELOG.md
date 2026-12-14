@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.5.0 — 2026-12-14
+
+* Hardware sprites, on by default: the VDP puts them on every line of the
+  picture as it sends it out (`VDU 23,0,&F8,2;1;`, then `VDU 23,27,19`
+  for every sprite as it is defined). They never touch the picture, so
+  they cost the VDP no drawing: on the hardware `shooter1.lz80n` moves its
+  77 sprites at 59–60 pictures a second instead of about 40. They need VDP
+  2.13.1 or newer; an older VDP keeps software sprites. In a
+  double-buffered mode they stay active (no switching on and off around
+  the swap).
+* `sprites_hardware(on)`: hardware (the default) or software sprites, for
+  the sprites defined so far and the ones defined later.
+* A picture with no transparent pixel goes to the VDP in its native format
+  (`VDU 23,27,&21,w;h;3`), which the VDP copies without the alpha test and
+  the call per pixel (about 2–3 times faster). In the 64-colour modes an
+  opaque RGBA2222 byte is the native byte as it is.
+* `christmas.lz80n`: the layers are separate pictures cut from
+  `winter.png` (`assets/winter_*.png`): the opaque parts (the ground, the
+  lower parts of the mountains and the hills) native, the rows a nearer
+  layer covers left out, no graphics viewport per strip; the sleigh is 12
+  hardware sprites; the snowflakes are drawn a size (a colour) at a time.
+* `fps.lz80n` measures ten set-ups: the sprite rows with hardware (h) and
+  software (s) sprites; H switches by hand.
+* `shooter1.lz80n` numbers its stars first again (hardware sprites: the
+  ships over them); the shooters' FPS meter counts on the game over screen
+  too.
+* The test VDP knows `VDU 23,0,&F8` and `VDU 23,27,19` / `20`.
+
 ## 1.4.2 — 2026-12-13
 
 * `fps.lz80n` measures eight set-ups by itself at the start (0–128

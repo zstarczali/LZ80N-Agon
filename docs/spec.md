@@ -142,7 +142,9 @@ asm ... end             -- raw eZ80 assembly lines
   RGBA2222 pixels, stored after the code (24-bit `dl` address in its
   descriptor `a_NAME`: loaded flag, buffer id, width, height, address,
   length). On first use it is sent to the VDP as a bitmap (buffer commands
-  `VDU 23,0,&A0`); `draw_image(name, x, y)` then draws it (clipped,
+  `VDU 23,0,&A0`), as `VDU 23,27,&21,w;h;3` (the VDP's native format,
+  copied without an alpha test: about 2-3 times faster) when it has no
+  transparent pixel, else `...;1` (RGBA2222); `draw_image(name, x, y)` then draws it (clipped,
   transparent pixels skipped); `draw_image_part(name, x, y, sx, sy, w, h)`
   draws the w x h rectangle at (sx, sy) of the picture (x, y: sword; the
   rest word; clipped to the picture, then like a whole picture);
@@ -356,6 +358,7 @@ compiled in automatically when the program mentions `sprite`.
 ```lua
 sprite_load(0, sheet)                 -- patterns 0.. as VDP bitmaps
 sprites_visible(true, false)          -- sprites on
+sprites_hardware(true)                -- hardware sprites (the default)
 sprite[0].position(152, 200)          -- 128 sprites: sprite[0]..sprite[127]
 sprite[0].show(0)                     -- pattern 0, visible
 sprite[1].mirror_x = true             -- change fields ...
@@ -369,7 +372,17 @@ left of the screen; in `L2_640` x is doubled), `pattern`, `palette`
 ×2, ×4, ×8), `id` (read-only). Methods: `position(x, y)`, `show(pattern)`,
 `hide()`, `update()`, `overlaps(other)` → bool (the 16 << scale squares of
 two visible sprites overlap, no wrapping). `sprite_collision()` → bool:
-any two visible sprites overlap (as `overlaps`).
+any two visible sprites overlap (as `overlaps`). `sprites_hardware(on)`:
+hardware sprites (on by default) or software sprites, for the sprites
+defined so far and the ones defined later.
+
+Hardware sprites: `VDU 23,0,&F8,2;1;` (the VDP's test flag 2) before the
+first sprite, then `VDU 23,27,19` for every sprite as it is defined
+(`sprites_hardware(false)`: `VDU 23,27,20` for the defined ones). The VDP
+puts them on each line of the picture as it sends it out (VDP 2.13.1 or
+newer; an older VDP ignores the commands and keeps software sprites):
+nothing is saved, put back or drawn again, and they are always over the
+graphics and the text.
 
 VDP sprites (`VDU 23,27`): a pattern is a 16×16 RGBA2222 bitmap; mirrored,
 rotated and scaled variants are made on first use into buffer
@@ -383,11 +396,12 @@ cleared only when full or not known: clearing them and adding a bitmap on
 every change slows the VDP down more and more), the move (`13`) when the position changed
 and the sprite is shown, show / hide (`11` / `12`) when the visibility
 changed (also after a new frame). A mode change or `cls()` forgets it all.
-In a double-buffered mode all the sprites are active on the VDP only for
-the swap: `VDU 23,27,7,n` just before `VDU 23,0,&C3`, `VDU 23,27,7,1` right
+With software sprites in a double-buffered mode all the sprites are
+active on the VDP only for the swap: `VDU 23,27,7,n` just before `VDU 23,0,&C3`, `VDU 23,27,7,1` right
 after it (an active sprite is drawn again after every drawing command;
 not 0, which removes the VDP's sprite list while its scanline interrupt
-may be reading it, and crashed the VDP within seconds). `cls()` and mode changes switch the sprites back on.
+may be reading it, and crashed the VDP within seconds); hardware sprites
+stay active. `cls()` and mode changes switch the sprites back on.
 
 ## Graphics (standard module)
 

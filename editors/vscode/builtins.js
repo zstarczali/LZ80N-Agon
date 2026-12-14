@@ -57,6 +57,7 @@ const FUNCTIONS = {
   // 16 sprites
   sprite_load: ['sprite_load(first, asset)', 'Upload the 16x16 patterns of a PNG asset to the VDP, starting at pattern `first`.', 16],
   sprites_visible: ['sprites_visible(on, over_border)', 'Turn the sprites on or off (`over_border` is not used).', 16],
+  sprites_hardware: ['sprites_hardware(on)', 'Hardware sprites (the default: the VDP puts them on the picture as it sends it out, no drawing cost; VDP 2.13.1+) or software sprites, for the sprites defined so far and later.', 16],
   sprite_collision: ['sprite_collision() -> bool', 'Do any two visible sprites overlap (their 16 << scale squares)? Find the pair with `sprite[a].overlaps(sprite[b])`.', 16],
   // 17 sound
   beep: ['beep(ch, note, frames)', 'Play a note for a number of frames, in the background.', 17],

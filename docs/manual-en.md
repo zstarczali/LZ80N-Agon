@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.4.2 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.5.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -196,7 +196,7 @@ module, so a name never changes meaning when a program starts to use it:
 
 | Module | Names |
 |--------|-------|
-| sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
+| sprite | `Sprite` `sprite` `sprites_visible` `sprites_hardware` `sprite_collision` |
 | graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | palette | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (and the other `PAL_` names) |
 | sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
@@ -1140,6 +1140,10 @@ const LOGO_H = image_height(logo)
   `draw_image` is one short VDP command, so drawing it again is fast.
 * Transparent PNG pixels (alpha < 128) are not drawn, so the screen shows
   through, like with sprites.
+* A picture with no transparent pixel goes to the VDP in its native
+  format, which it copies about 2-3 times faster. So cut big backgrounds
+  into opaque and transparent parts, as `examples/christmas.lz80n` does
+  (its ground and the lower parts of its mountains and hills).
 * `image_width` and `image_height` are constants.
 
 **Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
@@ -1171,6 +1175,7 @@ The VDP shows the sprites: `sprite[0]` … `sprite[127]`.
 ```lua
 sprite_load(0, sheet)              -- upload the patterns from slot 0
 sprites_visible(true, false)       -- sprites on
+sprites_hardware(true)             -- hardware sprites (the default)
 
 sprite[0].position(152, 200)
 sprite[0].show(0)                  -- pattern 0, visible
@@ -1200,8 +1205,21 @@ sprite[1].update()                 -- send the changed fields to the VDP
 | `update()` | send the fields to the VDP (only what changed) |
 | `overlaps(other)` → bool | do the two sprites' squares overlap? |
 
+* **Hardware sprites** (the default): the VDP puts them on every line of
+  the picture as it sends it out to the screen. They never touch the
+  picture, so they cost the VDP no drawing at all, however many there are
+  (`shooter1.lz80n` moves 77 at 60 pictures a second). They are always
+  over the graphics and the text; a higher number is over a lower one.
+  They need VDP 2.13.1 or newer (2.16.0 is best: with 2.15.0 a firmware
+  update can crash while a hardware sprite is on); an older VDP keeps them
+  as software sprites. Very many sprites on one line (well over 100)
+  can upset the picture.
+* `sprites_hardware(false)` switches to **software sprites**, which the
+  VDP draws into the picture (and `sprites_hardware(true)` back); it
+  changes the sprites defined so far and the ones defined later.
 * Changes are shown together at the next `vsync()`, so a whole frame's
-  moves appear at once.
+  moves appear at once (a hardware sprite may move as soon as it is
+  updated).
 * `update()` (and `position`, `show`, `hide`) sends only what changed since
   the last time: a sprite that stays where it is, or stays hidden, costs
   the VDP nothing. The VDP takes only so many commands a frame (on the
@@ -1209,19 +1227,18 @@ sprite[1].update()                 -- send the changed fields to the VDP
   sprites at 60 pictures a second longer. A sprite keeps the patterns it
   had on the VDP (up to 16), so an animation switches between them
   without sending the pattern again.
-* In a double-buffered mode (`layer2_flip`) the VDP draws the sprites into
-  the picture once, at the flip, over the graphics and the text: while
+* Software sprites in a double-buffered mode (`layer2_flip`): the VDP
+  draws the sprites into the picture once, at the flip, over the graphics and the text: while
   the picture is drawn the library keeps only sprite 0 active on the VDP,
   because the VDP draws every active sprite again after each drawing
   command. So give sprite 0 to something that is hidden most of the time
   (an explosion, say). (Not none at all: switching the VDP's sprite list
   off and on every frame can crash the VDP.)
-* With one screen buffer the VDP puts back what was under each sprite and
-  draws them again at the start of every frame, the last sprite put back
+* Software sprites with one screen buffer: the VDP puts back what was
+  under each sprite and draws them again at the start of every frame, the last sprite put back
   first and the first one drawn first. With many sprites this outlasts
   the frame's blank time, so the low numbers are off the screen the
-  shortest: give them to the sprites near the top of the screen
-  (`shooter1.lz80n`: the enemies first, the stars last).
+  shortest: give them to the sprites near the top of the screen.
 * A mirrored, rotated or scaled pattern is made into its own VDP bitmap the
   first time it is used; after that it costs nothing extra.
 * The `palette` field exists and is not used.
@@ -1663,7 +1680,7 @@ of values that are still in a register).
 | `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
-| `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
+| `sprite_load`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
 | `sample_play`, `sample_loop`, `sample_stop`, `sample_playing` | 17.3 |
 | `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` arrays | 19 |
@@ -1700,8 +1717,8 @@ of values that are still in a register).
 | `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
-| `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music, FPS on the top line |
-| `fps.lz80n` | an FPS meter for the real Agon: at the start it measures eight set-ups (boxes, VDP sprites, `vsync()` on / off) and shows a table of pictures a second and the frames spent drawing, in `vsync()` and in `layer2_flip()`; then boxes and sprites by hand |
+| `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (opaque parts as separate, faster pictures), the sleigh from hardware sprites, snow, music, FPS on the top line |
+| `fps.lz80n` | an FPS meter for the real Agon: at the start it measures ten set-ups (boxes, hardware or software VDP sprites, `vsync()` on / off) and shows a table of pictures a second and the frames spent drawing, in `vsync()` and in `layer2_flip()`; then boxes and sprites by hand |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
@@ -1713,7 +1730,7 @@ of values that are still in a register).
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound, FPS on the top line |
-| `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are VDP sprites too, so the program only moves sprites and draws nothing into the picture |
+| `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are hardware sprites too, 77 in all, so the program only moves sprites and draws nothing into the picture |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |
 | `benchmarks/benchmark.lz80n` | speed measurement |

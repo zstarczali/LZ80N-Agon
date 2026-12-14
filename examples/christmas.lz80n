@@ -5,39 +5,40 @@
 --    camera position drives them all: the ground moves with it, the trees
 --    at 1/2 of its speed, the hills at 1/4, the mountains at 1/8, the
 --    clouds at 1/16
---  * every layer is a strip of one picture, 256 pixels wide; its left and
---    right edges match, so it repeats without a seam
---  * draw_image_part cuts the strips out, the transparent pixels let the
---    layers behind show through
+--  * every layer is a strip 256 pixels wide (cut from assets/winter.png);
+--    its left and right edges match, so it repeats without a seam
+--  * the transparent pixels let the layers behind show through. The
+--    lower part of the mountains and the hills, and the ground, have none:
+--    they are pictures of their own, which the VDP copies much faster
+--    (the library sends a picture without transparent pixels in the VDP's
+--    native format). Rows that a nearer layer covers are not drawn at all
+--  * the sleigh is 12 hardware sprites: the VDP puts them on the picture
+--    as it sends it out, it costs no drawing
 --  * double buffering (layer2_flip) in 320 x 240
 --  * "Jingle Bells" (J. L. Pierpont, 1857) on three channels
 --
 -- Keys: O / P or the joystick = slower / faster (and backwards),
 -- M = the music on / off, Q = quit
 
-asset sleigh = image("assets/sleigh.png")   -- four 96x32 pictures
-asset strips = image("assets/winter.png")
+asset sleigh = "assets/sleigh.png"     -- four 96x32 pictures: 48 patterns
+-- the layers, 256 pixels wide (cut from assets/winter.png); _o: no
+-- transparent pixel
+asset clouds = image("assets/winter_clouds.png")      -- 15 rows
+asset mountains = image("assets/winter_mount.png")    -- 41 rows
+asset mountains_o = image("assets/winter_mount_o.png") -- 21 rows
+asset hills = image("assets/winter_hills.png")        -- 33 rows
+asset hills_o = image("assets/winter_hills_o.png")    -- 22 rows
+asset trees = image("assets/winter_trees.png")        -- 51 rows
+asset ground_o = image("assets/winter_ground_o.png")  -- 40 rows
 
 const STRIP_W = 256         -- the width of the strips
 const SCREEN_W = 320
 const MAX_SPEED = 12        -- pixels a frame
 
-struct Layer
-    word top                -- where the strip is in the picture
-    word height
-    sword y                 -- where it goes on the screen
-    byte shift              -- speed: the camera's / 2^shift
-end
-
--- from the back to the front
+-- from the back to the front: clouds, mountains, hills with houses,
+-- Christmas trees, the snowy ground; speed: the camera's / 2^shift
 const LAYERS = 5
-Layer layers[LAYERS] = {
-    {0, 20, 40, 4},         -- clouds
-    {20, 72, 102, 3},       -- mountains
-    {92, 56, 138, 2},       -- hills with houses
-    {148, 64, 146, 1},      -- Christmas trees
-    {212, 40, 200, 0}       -- the snowy ground
-}
+byte shift[LAYERS] = {4, 3, 2, 1, 0}
 
 -- the night sky, in bands of 24 lines
 const BANDS = 8
@@ -91,33 +92,64 @@ function draw_sky()
     fill_circle(241, 62, 3, rgb(4, 4, 1))
 end
 
--- one layer, side by side as many times as the screen needs
+-- one layer, side by side as many times as the screen needs (the VDP
+-- clips at the edges)
 function draw_layer(byte n)
-    word left = (camera >> layers[n].shift) % STRIP_W
+    word left = (camera >> shift[n]) % STRIP_W
     sword x = -sword(left)
     while x < SCREEN_W do
-        draw_image_part(strips, x, layers[n].y, 0, layers[n].top, STRIP_W, layers[n].height)
+        if n == 0 then
+            draw_image(clouds, x, 43)
+        elseif n == 1 then
+            draw_image(mountains, x, 110)
+            draw_image(mountains_o, x, 151)
+        elseif n == 2 then
+            draw_image(hills, x, 139)
+            draw_image(hills_o, x, 172)
+        elseif n == 3 then
+            draw_image(trees, x, 149)
+        else
+            draw_image(ground_o, x, 200)
+        end
         x += STRIP_W
+    end
+end
+
+-- the sleigh: 6 x 2 hardware sprites; picture p (0..3) is the patterns of
+-- rows 2p and 2p + 1 of the sheet (6 patterns a row)
+function draw_sleigh(sword x, sword y, byte p)
+    for cy = 0, 1 do
+        for cx = 0, 5 do
+            byte s = cy * 6 + cx
+            sprite[s].x = word(x + sword(cx) * 16)
+            sprite[s].y = word(y + sword(cy) * 16)
+            sprite[s].pattern = (p * 2 + cy) * 6 + cx
+            sprite[s].visible = true
+            sprite[s].update()
+        end
     end
 end
 
 -- the snow falls, and the camera leaves it behind (the near flakes faster)
 function draw_snow()
-    for i = 0, FLAKES - 1 do
-        byte size = flakes[i].size
-        byte y = flakes[i].y + size
-        sword x = flakes[i].x
-        if size == 2 then x -= speed else x -= speed / 2 end
-        if (t + i * 8) & 0x20 ~= 0 then x += 1 else x -= 1 end
-        if x < 0 then x += SCREEN_W end
-        if x >= SCREEN_W then x -= SCREEN_W end
-        if y >= 238 then y = 0 end
-        flakes[i].x = x
-        flakes[i].y = y
-        if size == 2 then
-            fill_rect(word(x), y, 2, 2, rgb(7, 7, 3))
-        else
-            plot(word(x), y, rgb(5, 5, 3))
+    -- the far flakes, then the near ones: one colour each
+    for first = 0, 1 do
+        for i = first, FLAKES - 1, 2 do
+            byte size = flakes[i].size
+            byte y = flakes[i].y + size
+            sword x = flakes[i].x
+            if size == 2 then x -= speed else x -= speed / 2 end
+            if (t + i * 8) & 0x20 ~= 0 then x += 1 else x -= 1 end
+            if x < 0 then x += SCREEN_W end
+            if x >= SCREEN_W then x -= SCREEN_W end
+            if y >= 238 then y = 0 end
+            flakes[i].x = x
+            flakes[i].y = y
+            if size == 2 then
+                fill_rect(word(x), y, 2, 2, rgb(7, 7, 3))
+            else
+                plot(word(x), y, rgb(5, 5, 3))
+            end
         end
     end
 end
@@ -132,6 +164,8 @@ end
 
 layer2_mode(L2_320)
 ink(BRIGHT_WHITE)
+sprite_load(0, sleigh)
+sprites_visible(true, false)
 seed(frames())
 init_snow()
 music()
@@ -180,12 +214,12 @@ while not key(KEY_Q) do
     for n = 0, LAYERS - 1 do draw_layer(n) end
 
     -- the sleigh goes up and down on a sine wave; the reindeer run
-    word picture = 0
-    if flying_left then picture = 64 end
-    if t & 8 ~= 0 then picture += 32 end
+    byte picture = 0
+    if flying_left then picture = 2 end
+    if t & 8 ~= 0 then picture += 1 end
     byte angle = t * 2
     sword bob = sword(sin(angle) * 12)
-    draw_image_part(sleigh, 112, 80 + bob, 0, picture, 96, 32)
+    draw_sleigh(112, 80 + bob, picture)
 
     draw_snow()
     at(29, 3)
@@ -197,5 +231,6 @@ while not key(KEY_Q) do
     layer2_flip()
 end
 sound_reset()
+sprites_visible(false, false)
 layer2_mode(L2_256)
 cls()
