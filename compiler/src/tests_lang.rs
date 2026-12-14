@@ -2985,3 +2985,82 @@ vsync()
     // the emulator draws both (a native byte is an opaque RGBA2222 byte)
     assert_ne!(m.vdp.pixel(10, 10), m.vdp.pixel(9, 10));
 }
+
+/// tools/recv.lz80n takes the files the VDP hands over (VDU 23,28,1: each
+/// byte a keyboard packet) and writes them to the SD card; it answers 'S'
+/// and a code, the CRC32 checked.
+#[test]
+fn recv_writes_the_files_the_vdp_hands_over() {
+    use crate::agon_emu::SYSVARS;
+    let src = std::fs::read_to_string(examples().join("../tools/recv.lz80n")).unwrap();
+    let (bin, syms) = build_opts("recv", &src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    // one packet: sysvar_keyascii, then sysvar_vkeycount + 1
+    fn send(m: &mut Agon, b: u8) {
+        m.poke(SYSVARS + 0x05, b);
+        let c = m.peek(SYSVARS + 0x19);
+        m.poke(SYSVARS + 0x19, c.wrapping_add(1));
+        for _ in 0..300 {
+            m.step().unwrap();
+        }
+    }
+    fn send32(m: &mut Agon, v: u32) {
+        for k in 0..4 {
+            send(m, (v >> (8 * k)) as u8);
+        }
+    }
+    // the VDP's answer: 'S' and a code, after what came before
+    fn answer(m: &mut Agon, from: &mut usize) -> u8 {
+        for _ in 0..2_000_000 {
+            let st = &m.vdp.stream;
+            if let Some(i) = st[*from..].iter().position(|&b| b == b'S') {
+                if st.len() > *from + i + 1 {
+                    let a = st[*from + i + 1];
+                    *from += i + 2;
+                    return a;
+                }
+            }
+            m.step().unwrap();
+        }
+        panic!("no answer");
+    }
+    fn crc32(d: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in d {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    m.run_frames(5).unwrap();
+    assert!(m.vdp.stream.windows(3).any(|w| w == [23, 28, 1]));
+    let mut from = m.vdp.stream.len();
+    send(&mut m, b'C');
+    let data: Vec<u8> = (0..2500u32).map(|i| (i * 7 + i / 300) as u8).collect();
+    send(&mut m, 1);
+    send32(&mut m, 8);
+    for &b in b"TEST.BIN" {
+        send(&mut m, b);
+    }
+    send32(&mut m, data.len() as u32);
+    assert_eq!(answer(&mut m, &mut from), b'1');
+    for part in data.chunks(1024) {
+        send(&mut m, 2);
+        send32(&mut m, part.len() as u32);
+        for &b in part {
+            send(&mut m, b);
+        }
+        assert_eq!(answer(&mut m, &mut from), b'2');
+    }
+    send(&mut m, 3);
+    send32(&mut m, crc32(&data));
+    assert_eq!(answer(&mut m, &mut from), b'V');
+    send(&mut m, 4);
+    assert_eq!(answer(&mut m, &mut from), b'4');
+    send(&mut m, 0);
+    m.run(m.cycles + 50_000_000).unwrap();
+    assert_eq!(m.mos.files.get("TEST.BIN").map(|d| d.as_slice()), Some(data.as_slice()));
+    assert!(m.vdp.text().contains("1 file(s), 2500 bytes"), "{}", m.vdp.text());
+}

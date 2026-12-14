@@ -591,6 +591,7 @@ impl Vdp {
                     7 => 5,
                     16 => 4,
                     27 => return self.sprite_len(),
+                    28 => 3, // a file transfer over the USB serial (1: YMODEM in)
                     n if n >= 32 => 10,
                     n => return Err(format!("VDU 23,{n}: not known to the test VDP")),
                 }
