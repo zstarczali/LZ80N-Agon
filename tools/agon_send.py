@@ -19,6 +19,7 @@ import time
 
 import serial
 
+VERBOSE = False
 SOH, STX, EOT, ACK, NAK, CAN, CRC = 0x01, 0x02, 0x04, 0x06, 0x15, 0x18, 0x43
 
 
@@ -52,11 +53,35 @@ def wait_for(port, wanted, seconds):
     return None, seen
 
 
+def wait_for_c(port, seconds):
+    """The receiver's 'C' on its own: not a letter of a message (the boot
+    messages of a reset VDP), so silence before and after it."""
+    end = time.time() + seconds
+    seen = b""
+    quiet = time.time()
+    while time.time() < end:
+        b = port.read(1)
+        if not b:
+            continue
+        if b[0] == CRC and time.time() - quiet > 0.5:
+            port.timeout = 0.3
+            more = port.read(1)
+            port.timeout = 0.2
+            if not more:
+                return CRC, seen
+            b += more
+        seen += b
+        quiet = time.time()
+    return None, seen
+
+
 def send_block(port, data, what):
     for _ in range(10):
         port.write(data)
         port.flush()
         r, seen = wait_for(port, (ACK, NAK, CAN), 5)
+        if VERBOSE:
+            print(f"    {what}: sent {len(data)}, got {r}, before it {seen[:80]!r}")
         if r == ACK:
             return
         if r == CAN:
@@ -68,8 +93,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--port", help="serial port (default: the only /dev/cu.usbserial*)")
     ap.add_argument("-w", "--wait", type=int, default=60, help="seconds to wait for recv (default 60)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="show the answers")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
+    global VERBOSE
+    VERBOSE = a.verbose
     port = a.port
     if not port:
         ports = glob.glob("/dev/cu.usbserial*") + glob.glob("/dev/cu.wchusbserial*") + glob.glob("/dev/ttyUSB*")
@@ -92,13 +120,15 @@ def main():
     first = True
     for path, name in files:
         data = open(path, "rb").read()
-        r, _ = wait_for(s, (CRC,), a.wait if first else 10)
+        r, seen = wait_for_c(s, a.wait if first else 10)
+        if VERBOSE:
+            print(f"    waiting for C: got {r}, before it {seen[:200]!r}")
         first = False
         if r is None:
             sys.exit("the Agon does not ask for a file: start recv on the Agon first")
         head = name.encode() + b"\0" + str(len(data)).encode() + b" "
         send_block(s, block(0, head, 128), name)
-        r, _ = wait_for(s, (CRC,), 10)
+        wait_for(s, (CRC,), 10)
         for i in range(0, max(len(data), 1), 1024):
             send_block(s, block(i // 1024 + 1, data[i:i + 1024], 1024), name)
         send_block(s, bytes([EOT]), name)
