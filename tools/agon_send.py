@@ -67,6 +67,7 @@ def send_block(port, data, what):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--port", help="serial port (default: the only /dev/cu.usbserial*)")
+    ap.add_argument("-w", "--wait", type=int, default=60, help="seconds to wait for recv (default 60)")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
     port = a.port
@@ -87,10 +88,12 @@ def main():
     s.open()
     time.sleep(3)                   # (the boot messages of a reset VDP)
     s.reset_input_buffer()
-    print(f"{port}: now start recv on the Agon (waiting a minute)...")
+    print(f"{port}: now start recv on the Agon (waiting {a.wait} s)...")
+    first = True
     for path, name in files:
         data = open(path, "rb").read()
-        r, _ = wait_for(s, (CRC,), 60)
+        r, _ = wait_for(s, (CRC,), a.wait if first else 10)
+        first = False
         if r is None:
             sys.exit("the Agon does not ask for a file: start recv on the Agon first")
         head = name.encode() + b"\0" + str(len(data)).encode() + b" "
