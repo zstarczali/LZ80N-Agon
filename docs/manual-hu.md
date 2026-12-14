@@ -1220,6 +1220,10 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
   nem terheli a VDP-t. A VDP képkockánként csak korlátozott számú parancsot
   bír (a valódi gépen kb. 70–80 rajzolóparancsot), így a sok sprite-os
   játékok tovább maradnak másodpercenként 60 képen.
+* Kettős pufferelésű módban (`layer2_flip`) a VDP egyszer, a cserénél
+  rajzolja bele a sprite-okat a képbe, a grafika és a szöveg fölé: a
+  könyvtár a kép rajzolása közben kikapcsolva tartja őket a VDP-n, mert az
+  minden rajzolóparancs után újra kirajzolná az összes sprite-ot.
 * Egy tükrözött, elforgatott vagy nagyított minta első használatkor saját
   VDP bitmapet kap; utána nem kerül többe.
 * A `palette` mező létezik, de nincs használva.
@@ -1716,6 +1720,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |
 | `modules.lz80n` | egy program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang |
+| `shooter1.lz80n` | ugyanez a játék egy képernyőpufferrel (`layer2_flip` nélkül): a csillagok is VDP-sprite-ok, így a program csak sprite-okat mozgat, a képbe semmit sem rajzol |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
 | `sprites.lz80n` | sprite-ok, PNG erőforrások |
 | `benchmarks/benchmark.lz80n` | sebességmérés |

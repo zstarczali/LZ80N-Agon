@@ -1207,6 +1207,11 @@ sprite[1].update()                 -- send the changed fields to the VDP
   the VDP nothing. The VDP takes only so many commands a frame (on the
   hardware about 70–80 drawing commands), so this keeps games with many
   sprites at 60 pictures a second longer.
+* In a double-buffered mode (`layer2_flip`) the VDP draws the sprites into
+  the picture once, at the flip, over the graphics and the text: the
+  library keeps them switched off on the VDP while the picture is drawn,
+  because the VDP would draw every sprite again after each drawing
+  command.
 * A mirrored, rotated or scaled pattern is made into its own VDP bitmap the
   first time it is used; after that it costs nothing extra.
 * The `palette` field exists and is not used.
@@ -1698,6 +1703,7 @@ of values that are still in a register).
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound |
+| `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are VDP sprites too, so the program only moves sprites and draws nothing into the picture |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |
 | `benchmarks/benchmark.lz80n` | speed measurement |

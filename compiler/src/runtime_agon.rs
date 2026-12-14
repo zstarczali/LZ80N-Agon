@@ -945,11 +945,40 @@ rt_l2_flip:
 rt_l2_swap:
     ld a,1
     ld (rt_swapped),a
+    ; double-buffered: the VDP draws every visible sprite into the buffer
+    ; again after each drawing command while sprites are active, so they are
+    ; active only for the swap: switched on just before it (which draws them
+    ; once, over the graphics and the text), off right after it
+    ld a,(rt_tsh_on)
+    or a
+    jr z,.s
+    ld a,(rt_spr_gate)
+    or a
+    call nz,rt_spr_count
+.s:
     ld a,23
     rst.lis $10
     xor a
     rst.lis $10
     ld a,$C3
+    rst.lis $10
+    ld a,(rt_tsh_on)
+    or a
+    ret z
+    ld a,(rt_spr_gate)
+    or a
+    ret z
+    xor a
+; VDU 23,27,7,A: the first A sprites active on the VDP
+rt_spr_count:
+    push af
+    ld a,23
+    rst.lis $10
+    ld a,27
+    rst.lis $10
+    ld a,7
+    rst.lis $10
+    pop af
     rst.lis $10
     ret
 
@@ -1716,6 +1745,7 @@ rt_spr_activate:
     jr z,.a
     ld a,(rt_spr_n)
 .a:
+    ld (rt_spr_gate),a
     rst.lis $10
     ld a,1
     ld (rt_spr_dirty),a
@@ -2516,6 +2546,7 @@ rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
 rt_tsh_dirty: db 0          ; the kept text changed since the last flip
 rt_flipped: db 0            ; a layer2_flip since the last vsync
 rt_swapped: db 0            ; a VDU 23,0,$C3 since the last vsync
+rt_spr_gate: db 0           ; sprites active (0: none): only for a swap
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0
 rt_tsh_run: db 0
