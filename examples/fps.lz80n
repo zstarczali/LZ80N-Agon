@@ -178,6 +178,10 @@ function measure_all()
     sprites = 0
     boxes = 0
     move_sprites(0)
+    if not use_hw then                  -- by hand: hardware sprites again
+        use_hw = true
+        sprites_hardware(true)
+    end
     cls()
     write("BOX SPR VS   FPS   F/P  DRAW VSYN FLIP")
     for n = 0, TESTS - 1 do

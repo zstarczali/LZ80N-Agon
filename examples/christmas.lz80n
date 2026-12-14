@@ -18,7 +18,8 @@
 --  * "Jingle Bells" (J. L. Pierpont, 1857) on three channels
 --
 -- Keys: O / P or the joystick = slower / faster (and backwards),
--- M = the music on / off, Q = quit
+-- M = the music on / off, H = hardware / software sprites, F = the FPS
+-- meter on / off, Q = quit
 
 asset sleigh = "assets/sleigh.png"     -- four 96x32 pictures: 48 patterns
 -- the layers, 256 pixels wide (cut from assets/winter.png); _o: no
@@ -188,6 +189,10 @@ end
 bool was_o = false
 bool was_p = false
 bool was_m = false
+bool was_h = false
+bool was_f = false
+bool hw = true              -- H: hardware / software sprites (the sleigh)
+bool show_fps = true        -- F: the FPS meter on / off
 bool playing_music = true
 
 while not key(KEY_Q) do
@@ -205,6 +210,19 @@ while not key(KEY_Q) do
         if playing_music then music() else sound_reset() end
     end
     was_m = m
+    bool h = key(KEY_H)
+    if h and not was_h then
+        hw = not hw
+        sprites_hardware(hw)
+    end
+    was_h = h
+    bool f = key(KEY_F)
+    if f and not was_f then
+        show_fps = not show_fps
+        at(0, 30)
+        write("          ")         -- (the kept text forgets it)
+    end
+    was_f = f
     if speed < 0 then flying_left = true end
     if speed > 0 then flying_left = false end
     camera += word(speed)
@@ -224,8 +242,11 @@ while not key(KEY_Q) do
     draw_snow()
     at(29, 3)
     write("O/P slower/faster  M music  Q quit")
-    at(0, 32)
-    write("FPS ", fps_v, " ")
+    if show_fps then
+        at(0, 30)
+        write("FPS ", fps_v, " ")
+        if hw then write("  ") else write("sw") end
+    end
     fps_tick()
     vsync()                             -- (plays the music too)
     layer2_flip()
