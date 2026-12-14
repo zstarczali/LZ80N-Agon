@@ -127,19 +127,68 @@ function send_bytes(word n)
     end
 end
 
+-- n bytes from address a in one MOS call (RST $18)
+function send_raw(word a, word n)
+    asm
+        ld hl,(p_send_raw_a)
+        call rt_hl24
+        ld bc,0
+        ld a,(p_send_raw_n)
+        ld c,a
+        ld a,(p_send_raw_n+1)
+        ld b,a
+        xor a                   ; (MOS takes all 24 bits of HL only with MB = 0)
+        ld mb,a
+        rst.lis $18
+        ld a,$04
+        ld mb,a
+    end
+end
+
 -- k x 256 bytes of VDU 0, one MOS call (RST $18) for every 256
 byte zeros[256]
 function send_blocks(byte k)
-    asm
-        ld a,(p_send_blocks_k)
-.l:
-        push af
-        ld hl,g_zeros
-        ld bc,256
-        rst.lis $18
-        pop af
-        dec a
-        jr nz,.l
+    for i = 1, k do send_raw(addr(zeros), 256) end
+end
+
+-- VDP buffer BUF (VDU 23,0,&A0): what is sent between buffer_write(n) and
+-- buffer_run() is stored, then run in one go, without the VDP's work
+-- between two commands (keyboard, events, cursor)
+const BUF = 0x7F00
+byte hdr[8]
+function buffer_cmd(byte c, word n)
+    hdr[0] = 23
+    hdr[1] = 0
+    hdr[2] = 0xA0
+    hdr[3] = byte(BUF & 0xFF)
+    hdr[4] = byte(BUF >> 8)
+    hdr[5] = c
+    hdr[6] = byte(n & 0xFF)
+    hdr[7] = byte(n >> 8)
+    if c == 0 then send_raw(addr(hdr), 8) else send_raw(addr(hdr), 6) end
+end
+function buffer_write(word n)
+    buffer_cmd(2, 0)                    -- clear
+    buffer_cmd(0, n)                    -- write n bytes (they follow)
+end
+function buffer_run()
+    buffer_cmd(1, 0)                    -- call
+end
+
+-- 1000 points (VDU 25,69,x;y;) in one array
+byte pts[6003]
+function make_points()
+    pts[0] = 18                         -- GCOL 0,&E0
+    pts[1] = 0
+    pts[2] = 0xE0
+    for k = 0, 999 do
+        word p = 3 + k * 6
+        pts[p] = 25
+        pts[p + 1] = 69
+        pts[p + 2] = byte(100 + k % 50)
+        pts[p + 3] = 0
+        pts[p + 4] = byte(100 + k / 50)
+        pts[p + 5] = 0
     end
 end
 
@@ -157,26 +206,40 @@ function bench_end(byte row, string what)
     write(what, f, " frames   ")
 end
 function bench()
-    at(17, 0)
+    make_points()
+    at(16, 0)
     write("where the time goes (frames):")
     bench_start()
     send_bytes(12000)
-    bench_end(18, "12000 bytes, RST $10: ")
+    bench_end(17, "12000 bytes, RST $10:  ")
     bench_start()
     send_blocks(47)
-    bench_end(19, "12032 bytes, RST $18: ")
+    bench_end(18, "12032 bytes, RST $18:  ")
+    bench_start()
+    buffer_write(12032)
+    send_blocks(47)
+    buffer_run()
+    bench_end(19, "12032 bytes, buffered: ")
     bench_start()
     for k = 1, 1000 do fill_rect(100, 100, SIZE, SIZE, 0xE0) end
-    bench_end(20, "1000 fill_rects:      ")
+    bench_end(20, "1000 fill_rects:       ")
     bench_start()
     for k = 1, 1000 do plot(100, 100, 0xE0) end
-    bench_end(21, "1000 plots:           ")
+    bench_end(21, "1000 plots:            ")
+    bench_start()
+    send_raw(addr(pts), 6003)
+    bench_end(22, "1000 plots, one block: ")
+    bench_start()
+    buffer_write(6003)
+    send_raw(addr(pts), 6003)
+    buffer_run()
+    bench_end(23, "1000 plots, buffered:  ")
     bench_start()
     for k = 1, 20 do move_boxes_only() end
-    bench_end(22, "20 x 240 box moves:   ")
+    bench_end(24, "20 x 240 box moves:    ")
     bench_start()
     for k = 1, 30 do move_sprites(byte(k)) end
-    bench_end(23, "30 x sprites moved:   ")
+    bench_end(25, "30 x sprites moved:    ")
 end
 
 -- the sprites go round in a ring; the ones no longer needed are hidden.
@@ -300,7 +363,7 @@ function measure_all()
     bench()
     sprites = 0
     move_sprites(0)
-    at(25, 0)
+    at(27, 0)
     write("SPACE: on, by hand")
     while key(KEY_SPACE) do picture() end
     while not key(KEY_SPACE) do picture() end
