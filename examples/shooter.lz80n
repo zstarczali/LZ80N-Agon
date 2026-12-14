@@ -18,9 +18,10 @@ const ARROW = 2
 const ORB = 3
 const BOMBER = 4
 
--- sprite numbers. Between two flips the VDP keeps sprite 0 active (see
--- layer2_flip in the manual) and draws it again after every drawing
--- command, so sprite 0 is the one that is hidden almost all the time.
+-- sprite numbers (hardware sprites, the default: the VDP puts them on the
+-- picture as it sends it out). With software sprites (sprites_hardware
+-- (false)) the VDP keeps sprite 0 active between two flips and draws it
+-- after every drawing command, so sprite 0 is hidden most of the time.
 const S_PBOOM = 0
 const S_PLAYER = 1       -- 1..4
 const S_MISSILE = 5      -- 5..10

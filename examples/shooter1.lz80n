@@ -24,20 +24,17 @@ const ARROW = 2
 const ORB = 3
 const BOMBER = 4
 
--- sprite numbers. On every frame the VDP first puts back what was under
--- each sprite (from the last one to the first), then draws them again
--- (from the first one): this takes longer than the frame's blank time, so
--- the low numbers are off the screen the shortest. The ships come first,
--- the enemies (high on the screen, where the picture starts) the very
--- first; the 48 one-pixel stars last (so they are drawn over the ships).
-const S_ENEMY = 0       -- 6
-const S_BOOM = 6        -- 6, one per enemy
-const S_BULLET = 12     -- 6
-const S_MISSILE = 18    -- 6
-const S_PLAYER = 24     -- 4 sprites
-const S_PBOOM = 28
-const S_STAR = 29       -- the stars: 29 .. 76
+-- sprite numbers: the stars first (0..47), so that the ships are drawn
+-- over them. They are hardware sprites (the default): the VDP puts them on
+-- the picture as it sends it out, 77 of them cost no drawing at all.
 const NSTARS = 48
+const S_STAR = 0
+const S_PLAYER = NSTARS + 0     -- 4 sprites
+const S_MISSILE = NSTARS + 4    -- 6
+const S_ENEMY = NSTARS + 10     -- 6
+const S_BOOM = NSTARS + 16      -- 6, one per enemy
+const S_BULLET = NSTARS + 22    -- 6
+const S_PBOOM = NSTARS + 28
 
 const NMISSILES = 6
 const NENEMIES = 6
@@ -386,7 +383,7 @@ function player()
             sprite[S_PBOOM].hide()
             if lives == 0 then
                 -- clear the sky: hide every sprite but the stars stay
-                for k = S_ENEMY, S_PBOOM do
+                for k = S_PLAYER, S_PBOOM do
                     sprite[k].hide()
                 end
                 -- centred on the 40-column text layer

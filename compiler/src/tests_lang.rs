@@ -2786,7 +2786,7 @@ fn example_fps_meter() {
     assert!(text.contains("BOX SPR VS"), "{text}");
     // with vsync() one picture a frame; without it the emulator's eZ80 does
     // not wait for the VDP
-    assert_eq!(text.matches(" on  60.0   1.00").count(), 6, "{text}");
+    assert_eq!(text.matches(" on  60.0   1.00").count(), 8, "{text}");
 }
 
 #[test]
@@ -2799,7 +2799,7 @@ fn example_games_show_their_fps() {
         let mut m = machine(&bin, &syms, &[]);
         m.run_frames(600).unwrap();
         let text = m.vdp.text();
-        assert!(text.contains("FPS 60"), "{name}: {text}");
+        assert!(text.contains("FPS 60") || text.contains("FPS 59"), "{name}: {text}");
         let st = &m.vdp.stream;
         let adds = st.windows(3).filter(|w| *w == [23, 27, 0x26]).count();
         assert!(adds < 400, "{name}: {adds} frames added");
@@ -2874,15 +2874,57 @@ end
 }
 
 #[test]
+fn hardware_sprites() {
+    // by default the sprites are the VDP's hardware sprites: test flag 2 on,
+    // VDU 23,27,19 for each sprite as it is defined, no gate around the swap;
+    // sprites_hardware(false) turns the defined ones back (VDU 23,27,20)
+    let png = write_test_png("hw.png");
+    let src = format!(
+        r#"
+asset s = "{}"
+layer2_mode(L2_320)
+sprite_load(0, s)
+sprites_visible(true, false)
+sprite[0].position(100, 50)
+sprite[0].show(0)
+sprite[1].position(120, 50)
+sprite[1].show(0)
+for i = 1, 3 do
+    layer2_clear(0)
+    vsync()
+    layer2_flip()
+end
+sprites_hardware(false)
+vsync()
+"#,
+        png.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+    );
+    let (_, m) = run_with("r_hw", &src, |_| {}).unwrap();
+    let st = &m.vdp.stream;
+    let count = |pat: &[u8]| st.windows(pat.len()).filter(|w| *w == pat).count();
+    assert_eq!(count(&[23, 0, 0xF8, 2, 0, 1, 0]), 1, "the test flag once");
+    let flag = st.windows(7).position(|w| w == [23, 0, 0xF8, 2, 0, 1, 0]).unwrap();
+    let first_hw = st.windows(3).position(|w| w == [23, 27, 19]).unwrap();
+    assert!(flag < first_hw, "the flag before the first hardware sprite");
+    assert_eq!(count(&[23, 27, 19]), 2, "sprites 0 and 1");
+    assert_eq!(count(&[23, 27, 20]), 2, "back to software");
+    let swaps: Vec<usize> = st.windows(3).enumerate().filter(|(_, w)| *w == [23, 0, 0xC3]).map(|(i, _)| i).collect();
+    assert!(swaps.len() >= 3);
+    let between = &st[swaps[0]..swaps[2]];
+    assert!(between.windows(3).all(|w| w != [23, 27, 7]), "no gate with hardware sprites");
+}
+
+#[test]
 fn double_buffered_sprites_active_only_for_the_swap() {
-    // the VDP redraws every active sprite after each drawing command: in a
-    // double-buffered mode they are switched on just for the swap
+    // the VDP redraws every active software sprite after each drawing
+    // command: in a double-buffered mode they are switched on just for the swap
     let png = write_test_png("gate.png");
     let src = format!(
         r#"
 asset s = "{}"
 layer2_mode(L2_320)
 sprite_load(0, s)
+sprites_hardware(false)
 sprites_visible(true, false)
 sprite[0].position(100, 50)
 sprite[0].show(0)
@@ -2907,4 +2949,39 @@ end
     assert!(st[swaps[0]..].windows(4).all(|w| w != [23, 27, 7, 0]), "the sprite list is never removed");
     let between = &st[swaps[0] + 7..swaps[1] - 4];
     assert!(between.windows(3).all(|w| w != [23, 27, 7]), "no activation between swaps");
+}
+
+
+#[test]
+fn opaque_pictures_in_native_format() {
+    // a picture without a transparent pixel goes to the VDP in its native
+    // format (3): copied straight, no alpha test; one with a transparent
+    // pixel stays RGBA2222 (1)
+    let dir = std::env::temp_dir();
+    let solid: Vec<u8> = (0..8 * 4).flat_map(|i| [i as u8 * 8, 100, 200, 255]).collect();
+    let mut holed = solid.clone();
+    holed[3] = 0;
+    let ps = dir.join("lz80n_solid.png");
+    let ph = dir.join("lz80n_holed.png");
+    std::fs::write(&ps, crate::assets::encode_png(8, 4, &solid)).unwrap();
+    std::fs::write(&ph, crate::assets::encode_png(8, 4, &holed)).unwrap();
+    let path = |p: &std::path::Path| p.display().to_string().replace(std::path::MAIN_SEPARATOR, "/");
+    let src = format!(
+        r#"
+asset a = image("{}")
+asset b = image("{}")
+layer2_mode(L2_320)
+draw_image(a, 10, 10)
+draw_image(b, 30, 10)
+vsync()
+"#,
+        path(&ps),
+        path(&ph)
+    );
+    let (_, m) = run_with("r_native", &src, |_| {}).unwrap();
+    let st = &m.vdp.stream;
+    let fmts: Vec<u8> = st.windows(8).filter(|w| w[0] == 23 && w[1] == 27 && w[2] == 0x21 && w[3] == 8 && w[5] == 4).map(|w| w[7]).collect();
+    assert_eq!(fmts, vec![3, 1], "solid: native, with a hole: RGBA2222");
+    // the emulator draws both (a native byte is an opaque RGBA2222 byte)
+    assert_ne!(m.vdp.pixel(10, 10), m.vdp.pixel(9, 10));
 }

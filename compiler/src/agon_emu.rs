@@ -567,6 +567,7 @@ impl Vdp {
                                 if c[3] == 1 { 10 } else { 4 }
                             }
                             0x88 => 8,
+                            0xF8 => 7, // a VDP variable / feature flag: var; value;
                             0x89 => {
                                 // the mouse: 0 on, 1 off, 2 reset, 3 cursor;,
                                 // 4 x; y;, 5 area, 7..10 one byte
@@ -683,7 +684,7 @@ impl Vdp {
         }
         let n = match c[2] {
             0 | 4 | 6 | 7 | 10 | 18 => 4,
-            5 | 8 | 9 | 11 | 12 | 15 | 16 | 17 => 3,
+            5 | 8 | 9 | 11 | 12 | 15 | 16 | 17 | 19 | 20 => 3,
             1 => {
                 if c.len() < 7 {
                     return Ok(None);

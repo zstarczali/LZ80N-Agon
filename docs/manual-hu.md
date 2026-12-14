@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.4.2-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.5.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -196,7 +196,7 @@ hogy a program elkezdi használni a modult:
 
 | Modul | Nevek |
 |-------|-------|
-| sprite | `Sprite` `sprite` `sprites_visible` `sprite_collision` |
+| sprite | `Sprite` `sprite` `sprites_visible` `sprites_hardware` `sprite_collision` |
 | grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (és a többi `PAL_` név) |
 | hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
@@ -1153,6 +1153,11 @@ const LOGO_H = image_height(logo)
   egyetlen rövid VDP parancs, így az újrarajzolás gyors.
 * Az átlátszó PNG képpontok (alfa < 128) nem rajzolódnak ki, így alattuk
   látszik a képernyő, mint a sprite-oknál.
+* Az átlátszó pixel nélküli képet a könyvtár a VDP natív formátumában
+  küldi el, ezt a VDP kb. 2-3-szor gyorsabban másolja. A nagy hátteret
+  ezért érdemes átlátszatlan és átlátszó részekre vágni, ahogy az
+  `examples/christmas.lz80n` teszi (a talajt és a hegyek, dombok alsó
+  részét).
 * Az `image_width` és az `image_height` konstans.
 
 **Csempék egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` csak a
@@ -1184,6 +1189,7 @@ A sprite-okat a VDP jeleníti meg: `sprite[0]` … `sprite[127]`.
 ```lua
 sprite_load(0, sheet)              -- a minták feltöltése a 0. helytől
 sprites_visible(true, false)       -- sprite-ok be
+sprites_hardware(true)             -- hardveres sprite-ok (alapértelmezés)
 
 sprite[0].position(152, 200)
 sprite[0].show(0)                  -- 0. minta, látható
@@ -1213,8 +1219,21 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
 | `update()` | a mezők elküldése a VDP-nek (csak ami változott) |
 | `overlaps(other)` → bool | átfedik-e egymást a két sprite négyzetei? |
 
+* **Hardveres sprite-ok** (alapértelmezés): a VDP a kép minden sorára
+  akkor teszi rá őket, amikor a képet kiküldi a képernyőre. A képhez nem
+  nyúlnak, így bármennyi van belőlük, a VDP-nek nem jelentenek rajzolást
+  (a `shooter1.lz80n` 77-et mozgat másodpercenként 60 képpel). Mindig a
+  grafika és a szöveg fölött vannak; a nagyobb sorszámú a kisebb fölött.
+  2.13.1-es vagy újabb VDP kell hozzájuk (legjobb a 2.16.0: a 2.15.0-n a
+  firmware-frissítés lefagyhat, amíg hardveres sprite látszik); a régebbi
+  VDP szoftveres sprite-ként kezeli őket. Nagyon sok sprite egy soron
+  (jóval 100 fölött) elronthatja a képet.
+* A `sprites_hardware(false)` **szoftveres sprite-okra** vált, ezeket a
+  VDP belerajzolja a képbe (a `sprites_hardware(true)` vissza); az eddig
+  definiált és a később definiált sprite-okra is vonatkozik.
 * A változások együtt, a következő `vsync()`-nél jelennek meg, így egy
-  képkocka összes mozgása egyszerre látszik.
+  képkocka összes mozgása egyszerre látszik (egy hardveres sprite már a
+  frissítésekor elmozdulhat).
 * Az `update()` (és a `position`, a `show`, a `hide`) csak azt küldi el,
   ami a legutóbbi óta változott: a helyben maradó vagy rejtve maradó sprite
   nem terheli a VDP-t. A VDP képkockánként csak korlátozott számú parancsot
@@ -1222,20 +1241,19 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
   játékok tovább maradnak másodpercenként 60 képen. Egy sprite megtartja
   a VDP-n a mintáit, amelyeket már használt (legfeljebb 16-ot), így egy
   animáció újraküldés nélkül vált közöttük.
-* Kettős pufferelésű módban (`layer2_flip`) a VDP egyszer, a cserénél
+* Szoftveres sprite-ok kettős pufferelésű módban (`layer2_flip`): a VDP egyszer, a cserénél
   rajzolja bele a sprite-okat a képbe, a grafika és a szöveg fölé: a
   kép rajzolása közben a könyvtár csak a 0-s sprite-ot hagyja aktívan a
   VDP-n, mert az minden rajzolóparancs után újra kirajzolja az összes aktív
   sprite-ot. Ezért a 0-s sprite olyasmi legyen, ami többnyire rejtett
   (például egy robbanás). (Egyet sem hagyni nem lehet: ha a VDP sprite-listáját
   minden frame-ben ki- és bekapcsoljuk, a VDP lefagyhat.)
-* Egy képernyőpufferrel a VDP minden frame elején visszarakja, ami a
+* Szoftveres sprite-ok egy képernyőpufferrel: a VDP minden frame elején visszarakja, ami a
   sprite-ok alatt volt, és újra kirajzolja őket: az utolsó sprite-ot rakja
   vissza először, és az elsőt rajzolja ki először. Sok sprite-tal ez
   tovább tart, mint a frame üres sávja, ezért a kis sorszámú sprite-ok
   vannak a legrövidebb ideig eltűnve: ezeket a képernyő teteje felé járó
-  sprite-ok kapják (`shooter1.lz80n`: előbb az ellenségek, a csillagok a
-  végén).
+  sprite-ok kapják.
 * Egy tükrözött, elforgatott vagy nagyított minta első használatkor saját
   VDP bitmapet kap; utána nem kerül többe.
 * A `palette` mező létezik, de nincs használva.
@@ -1682,7 +1700,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
-| `sprite_load`, `sprites_visible`, `sprite[n]`, `sprite_collision` | 16 |
+| `sprite_load`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
 | `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
 | `sample_play`, `sample_loop`, `sample_stop`, `sample_playing` | 17.3 |
 | `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` tömbök | 19 |
@@ -1719,8 +1737,8 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
-| `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene, FPS a felső sorban |
-| `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor nyolc beállítást mér (dobozok, VDP-sprite-ok, `vsync()` be / ki), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
+| `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (az átlátszatlan részek külön, gyorsabb képek), hardveres sprite-okból álló szán, hóesés, zene, FPS a felső sorban |
+| `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor tíz beállítást mér (dobozok, hardveres vagy szoftveres VDP-sprite-ok, `vsync()` be / ki), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |
@@ -1732,7 +1750,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |
 | `modules.lz80n` | egy program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang, FPS a felső sorban |
-| `shooter1.lz80n` | ugyanez a játék egy képernyőpufferrel (`layer2_flip` nélkül): a csillagok is VDP-sprite-ok, így a program csak sprite-okat mozgat, a képbe semmit sem rajzol |
+| `shooter1.lz80n` | ugyanez a játék egy képernyőpufferrel (`layer2_flip` nélkül): a csillagok is hardveres sprite-ok, összesen 77, így a program csak sprite-okat mozgat, a képbe semmit sem rajzol |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
 | `sprites.lz80n` | sprite-ok, PNG erőforrások |
 | `benchmarks/benchmark.lz80n` | sebességmérés |

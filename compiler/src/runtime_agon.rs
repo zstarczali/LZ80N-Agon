@@ -1672,7 +1672,6 @@ rt_spr_select:
     rst.lis $10
     ret
 
-; HL = buffer id: the sprite's only frame
 ; HL = a bitmap, rt_spr_fid = the sprite (selected on the VDP): show that
 ; bitmap. Every sprite keeps the bitmaps it had as frames on the VDP (up to
 ; 16, rt_spr_fr / rt_spr_fn): one it had before is shown again with VDU
@@ -1783,6 +1782,9 @@ rt_spr_define:
     call rt_bmp_select
     ld hl,16
     call rt_bmp_create
+    ld a,(rt_spr_hw)
+    or a
+    call nz,rt_spr_flag
     pop bc
 .def:
     ld a,(rt_spr_n)
@@ -1790,6 +1792,10 @@ rt_spr_define:
     ld (rt_spr_fid),a
     push bc
     call rt_spr_select
+    ld a,(rt_spr_hw)        ; a hardware sprite (VDU 23,27,19)
+    or a
+    ld a,19
+    call nz,rt_spr_cmd
     ld hl,SPR_BLANK
     call rt_spr_frame
     ld a,12                 ; hidden
@@ -1822,8 +1828,15 @@ rt_spr_activate:
     jr z,.a
     ld a,(rt_spr_n)
 .a:
-    ld (rt_spr_gate),a
     rst.lis $10
+    ld b,a
+    ld a,(rt_spr_hw)        ; (hardware sprites cost nothing while drawing:
+    or a                    ; they stay active, no gate)
+    ld a,b
+    jr z,.g
+    xor a
+.g:
+    ld (rt_spr_gate),a
     ld a,1
     ld (rt_spr_dirty),a
     ret
@@ -1837,12 +1850,63 @@ rt_spr_remode:
     call rt_spr_cmd
     xor a
     rst.lis $10
-    jr rt_spr_activate
+    jp rt_spr_activate
+
+; VDU 23,0,&F8,2;1;: the VDP's test flag 2, hardware sprites
+rt_spr_flag:
+    ld a,23
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ld a,$F8
+    rst.lis $10
+    ld a,2
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ld a,1
+    rst.lis $10
+    xor a
+    rst.lis $10
+    ret
+
+; A = 0 / 1: software / hardware sprites. Hardware sprites (VDP 2.13.1+,
+; test flag 2) are put on the picture by the VDP as it sends it out, line
+; by line: nothing to save, put back or draw again. The sprites defined so
+; far change too.
+rt_spr_sethw:
+    ld (rt_spr_hw),a
+    or a
+    call nz,rt_spr_flag
+    ld a,(rt_spr_n)
+    or a
+    ret z
+    ld b,a
+    ld c,0
+.l:
+    push bc
+    ld a,c
+    call rt_spr_select
+    ld a,(rt_spr_hw)
+    or a
+    ld a,20                 ; VDU 23,27,20: software
+    jr z,.s
+    dec a                   ; VDU 23,27,19: hardware
+.s:
+    call rt_spr_cmd
+    pop bc
+    inc c
+    djnz .l
+    ld a,$FF
+    ld (rt_spr_selid),a
+    ld a,1
+    ld (rt_spr_dirty),a
+    jp rt_spr_activate
 
 ; A = 0 / 1: sprites off / on
 rt_spr_show:
     ld (rt_spr_on),a
-    jr rt_spr_activate
+    jp rt_spr_activate
 
 ; IX = a Sprite (x 0, y 2, id 4, pattern 5, palette 6, visible 7,
 ; mirror_x 8, mirror_y 9, rotate 10, scale 11): show it as it is now
@@ -2424,7 +2488,9 @@ rt_img_sel:
     ld mb,a
     ld hl,(rt_img_buf)
     call rt_bmp_select
-    ld hl,(rt_img_h)        ; VDU 23,27,&21,w;h;1
+    call rt_img_opaque      ; A = the format
+    push af
+    ld hl,(rt_img_h)        ; VDU 23,27,&21,w;h;format
     push hl
     ld hl,(rt_img_w)
     ld a,23
@@ -2436,7 +2502,7 @@ rt_img_sel:
     call rt_vdu16
     pop hl
     call rt_vdu16
-    ld a,1
+    pop af
     rst.lis $10
     ld hl,(rt_img_desc)
     ld (hl),1               ; loaded
@@ -2444,6 +2510,29 @@ rt_img_sel:
 .sel:
     ld hl,(rt_img_buf)
     jp rt_bmp_select
+
+; the picture's format: 3 (the VDP's native format) when it has no
+; transparent pixel, else 1 (RGBA2222). In the 64-colour modes an opaque
+; RGBA2222 byte (alpha 3) is the native byte as it is (the sync bits of
+; -HSync -VSync are the top two bits, set), and the VDP copies native
+; pixels straight, without the alpha test and the call per pixel: about
+; 2-3 times faster. (Native bitmaps cannot be sprite frames: pictures only.)
+rt_img_opaque:
+    ld.lil hl,(rt_img_p)
+    ld bc,(rt_img_n)        ; (at most 256 x 255 pixels: 16 bits)
+    ld.lil de,1
+.l:
+    ld.lil a,(hl)
+    cp $C0
+    ld a,1
+    ret c                   ; a transparent pixel
+    add.lil hl,de
+    dec bc
+    ld a,b
+    or c
+    jr nz,.l
+    ld a,3
+    ret
 
 ; HL = descriptor; (rt_img_x), (rt_img_y): draw the picture (PLOT &ED)
 rt_draw_image:
@@ -2633,6 +2722,7 @@ rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen
 rt_tsh_dirty: db 0          ; the kept text changed since the last flip
 rt_flipped: db 0            ; a layer2_flip since the last vsync
 rt_swapped: db 0            ; a VDU 23,0,$C3 since the last vsync
+rt_spr_hw:  db 1            ; hardware sprites (sprites_hardware)
 rt_spr_gate: db 0           ; sprites active (0: none): only for a swap
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0

@@ -555,6 +555,16 @@ function sprites_visible(bool on, bool over_border)
     end
 end
 
+-- hardware sprites (on by default): the VDP puts them on the picture line
+-- by line as it sends it out, so they cost no drawing; needs VDP 2.13.1 or
+-- newer (test flag 2), an older VDP keeps them as software sprites
+function sprites_hardware(bool on)
+    asm
+        ld a,(p_sprites_hardware_on)
+        call rt_spr_sethw
+    end
+end
+
 -- do two visible sprites overlap? (their squares, not their pixels)
 function sprite_collision() -> bool
     if sprite_top < 2 then return false end
@@ -1135,7 +1145,7 @@ pub fn uses_sprites(src: &str) -> bool {
 /// when a program starts to use a module. Names starting with `snd_` are
 /// reserved for the sound module's internals.
 pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
-    ("sprite", &["Sprite", "sprite", "sprites_visible", "sprite_collision"]),
+    ("sprite", &["Sprite", "sprite", "sprites_visible", "sprites_hardware", "sprite_collision"]),
     (
         "graphics",
         &[
