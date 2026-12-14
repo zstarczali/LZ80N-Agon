@@ -261,3 +261,21 @@ sample_play(snd)
     assert!(m.vdp.buffers.values().any(|v| v.len() == 96 * 128), "the small picture");
     assert!(m.vdp.buffers.contains_key(&0x6000), "the sample");
 }
+
+/// Functions called `f` and `f_end`: their frame labels do not clash on the
+/// Agon either.
+#[test]
+fn ez80_selfhost_frame_labels() {
+    let src = "function f(byte a) -> byte\n    return a + 1\nend\nfunction f_end(byte a) -> byte\n    return f(a) * 2\nend\nprint(f_end(3))\n";
+    let mut files = selfhost_files();
+    files.push(("in.lz80n".into(), src.as_bytes().to_vec()));
+    let mos = run_stages(files, &["lexer", "codegen", "asm"]);
+    for e in ["lexer.err", "codegen.err", "asm.err"] {
+        if let Some(d) = mos.files.get(e) {
+            panic!("{e}: {}", String::from_utf8_lossy(d));
+        }
+    }
+    let mut m = Agon::new(&mos.files["out.bin"], Mos::default());
+    m.run(100_000_000).unwrap();
+    assert!(m.vdp.text().contains('8'), "{}", m.vdp.text());
+}

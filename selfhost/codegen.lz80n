@@ -4143,11 +4143,11 @@ function in_frame(word s) -> bool
     return (k == SK_PARAM or k == SK_LOCAL) and sown[s] ~= 0
 end
 
--- frame label of function f: `fr_name` / `fr_name_end`
+-- frame label of function f: `fr_name` / `fe_name` (not `fr_name_end`,
+-- which would be the frame of a function called name_end)
 function ofr(word f, bool at_end)
-    os("fr_")
+    if at_end then os("fe_") else os("fr_") end
     o_fnname(f)
-    if at_end then os("_end") end
 end
 
 function o_frame_size(string ins)
