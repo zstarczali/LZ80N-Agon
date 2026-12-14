@@ -18,17 +18,17 @@ const PAL_TEXT_2 = 7
 function pal_vdu(byte index, byte r, byte g, byte b)
     asm
         ld a,19
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_index)
-        rst.lis $10
+        call rt_vdu
         ld a,255
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_r)
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_g)
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_b)
-        rst.lis $10
+        call rt_vdu
     end
 end
 
@@ -585,6 +585,26 @@ end
 /// TRANSPARENT draws black.
 /// Coordinates may be off the screen: the VDP clips.
 pub const LAYER2_AGON: &str = r#"
+-- batched VDU output: the VDP runs a whole frame's commands from one of its
+-- buffers, without its keyboard and event work between two commands (about
+-- 40 us each). vsync(), a mode change, the program's end and the library's
+-- questions to the VDP send what was collected; vdu_flush() sends it now.
+-- An asm block that writes to the VDP itself (RST $10) calls vdu_flush()
+-- first, or writes with `call rt_vdu`
+function vdu_batch(bool on)
+    asm
+        call rt_vb_flush
+        ld a,(p_vdu_batch_on)
+        ld (rt_vb_on),a
+    end
+end
+
+function vdu_flush()
+    asm
+        call rt_vb_flush
+    end
+end
+
 const TRANSPARENT = 0xE3
 const L2_256 = 0
 const L2_320 = 1
@@ -611,24 +631,24 @@ end
 function l2_scroll(byte dir, byte n)
     asm
         ld a,17
-        rst.lis $10
+        call rt_vdu
         ld a,(rt_l2bg)
         or $80
-        rst.lis $10
+        call rt_vdu
         ld a,23
-        rst.lis $10
+        call rt_vdu
         ld a,7
-        rst.lis $10
+        call rt_vdu
         ld a,2
-        rst.lis $10
+        call rt_vdu
         ld a,(p_l2_scroll_dir)
-        rst.lis $10
+        call rt_vdu
         ld a,(p_l2_scroll_n)
-        rst.lis $10
+        call rt_vdu
         ld a,17                 ; the text background black again
-        rst.lis $10
+        call rt_vdu
         ld a,$80
-        rst.lis $10
+        call rt_vdu
     end
 end
 
@@ -1130,7 +1150,7 @@ pub fn uses_palette(src: &str) -> bool {
 
 /// Does the program use the graphics module?
 pub fn uses_layer2(src: &str) -> bool {
-    ["layer2", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
+    ["layer2", "vdu_batch", "vdu_flush", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
         .iter()
         .any(|w| src.contains(w))
 }
@@ -1150,7 +1170,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
         "graphics",
         &[
             "layer2_visible", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
-            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll",
+            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll", "vdu_batch", "vdu_flush",
             "fill_circle", "ellipse", "fill_ellipse", "triangle", "fill_triangle",
         ],
     ),

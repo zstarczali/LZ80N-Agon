@@ -3064,3 +3064,33 @@ fn recv_writes_the_files_the_vdp_hands_over() {
     assert_eq!(m.mos.files.get("TEST.BIN").map(|d| d.as_slice()), Some(data.as_slice()));
     assert!(m.vdp.text().contains("1 file(s), 2500 bytes"), "{}", m.vdp.text());
 }
+
+/// vdu_batch(true): the same picture, the VDU output sent as VDP buffers
+/// (VDU 23,0,&A0,&7E00;...) and run there.
+#[test]
+fn batched_vdu_output() {
+    let body = "layer2_mode(L2_320)\n\
+        word w = 0\nfor i = 0, 200 do\n    w = 300 - word(i)\n    fill_rect(word(i), byte(i), 7, 5, byte(i))\n    plot(w, byte(i), 0xE0)\nend\n\
+        at(2, 3)\nwrite(\"batched\")\nvsync()\n\
+        for i = 0, 50 do line(0, byte(i), 319, byte(239 - i), 0x1C) end\n\
+        vsync()\n";
+    let mut shots = vec![];
+    for batch in [false, true] {
+        let src = format!("{}{body}", if batch { "vdu_batch(true)\n" } else { "" });
+        let (bin, syms) = build_opts("batched", &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(20).unwrap();
+        let st = &m.vdp.stream;
+        let calls = st.windows(6).filter(|w| *w == [23, 0, 0xA0, 0x00, 0x7E, 1]).count();
+        if batch {
+            assert!(calls >= 2, "{calls} buffer calls");
+        } else {
+            assert_eq!(calls, 0);
+        }
+        let px: Vec<u8> = (0..240).flat_map(|y| (0..320).map(move |x| (x, y))).map(|(x, y)| m.vdp.pixel(x, y)).collect();
+        shots.push((px, m.vdp.text()));
+    }
+    assert!(shots[0].1.contains("batched"));
+    assert_eq!(shots[0].1, shots[1].1);
+    assert!(shots[0].0 == shots[1].0, "the pictures differ");
+}
