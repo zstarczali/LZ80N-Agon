@@ -3186,3 +3186,35 @@ fn vdp_sync_off_skips_the_catch_up() {
         assert_ne!(m.vdp.pixel(5, 1), 0);
     }
 }
+
+/// tools/sendhex: the name typed (key presses), the file written as hex
+/// lines with its size and CRC32.
+#[test]
+fn sendhex_writes_a_file_as_hex() {
+    use crate::agon_emu::SYSVARS;
+    let src = std::fs::read_to_string(examples().join("../tools/sendhex.lz80n")).unwrap();
+    let (bin, syms) = build_opts("sendhex", &src, false).unwrap();
+    let data: Vec<u8> = (0..77u32).map(|i| (i * 13 + 5) as u8).collect();
+    let mut m = machine(&bin, &syms, &[("DATA.BIN", &data)]);
+    m.run_frames(2).unwrap();
+    for &b in b"DATA.BIN\r" {
+        m.poke(SYSVARS + 0x05, b);
+        let c = m.peek(SYSVARS + 0x19);
+        m.poke(SYSVARS + 0x19, c.wrapping_add(1));
+        for _ in 0..3000 {
+            m.step().unwrap();
+        }
+    }
+    m.run(2_000_000_000).unwrap();
+    let mut c = !0u32;
+    for &b in &data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
+    let rows: Vec<String> = hex.as_bytes().chunks(64).map(|r| String::from_utf8(r.to_vec()).unwrap()).collect();
+    let want = format!("#SENDHEX 77\n{}\n#END {:08X}\n", rows.join("\n"), !c);
+    assert_eq!(m.printed, want);
+}

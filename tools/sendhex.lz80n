@@ -1,0 +1,148 @@
+-- sendhex.lz80n: send a file from the SD card to a computer over the
+-- Agon's USB cable, as text. For the VDP's console mode (VDU 23,0,254,1:
+-- what is written on the screen also goes out on the USB serial line, and
+-- what the computer sends comes in as key presses).
+--
+-- Type `sendhex`, then the file's name and Enter (the computer types them,
+-- e.g. FtpStar). It writes:
+--
+--   #SENDHEX <size>
+--   <the bytes in hex, 32 a line>
+--   #END <CRC32 of the bytes, 8 hex digits>
+--
+-- or `#ERR <message>`. Copy sendhex.bin to /bin.
+
+byte rb = 0             -- the key read last
+byte cnt = 0            -- sysvar_vkeycount as last seen
+byte buf[32]
+word blen = 0
+byte crc[4]             -- CRC32 so far (not inverted)
+
+-- the next key (each key press is a keyboard packet: MOS puts its ASCII in
+-- sysvar_keyascii and counts the packets in sysvar_vkeycount)
+function getb() -> byte
+    asm
+        ld.lil ix,(rt_sysvars)
+        ld a,(g_cnt)
+        ld b,a
+.w:
+        ld.lil a,(ix+$19)
+        cp b
+        jr z,.w
+        ld (g_cnt),a
+        ld.lil a,(ix+5)
+        ld (g_rb),a
+    end
+    return rb
+end
+
+-- the CRC32 (polynomial $EDB88320) of buf[0 .. blen-1] added to crc
+function crc_block()
+    asm
+        ld hl,(g_blen)
+        ld (g_crc_n),hl
+        ld a,h
+        or l
+        jr z,.e
+        ld bc,g_buf
+        ld hl,(g_crc)
+        ld de,(g_crc+2)
+.b:
+        ld a,(bc)
+        inc bc
+        xor l
+        ld l,a
+        push bc
+        ld b,8
+.t:
+        srl d
+        rr e
+        rr h
+        rr l
+        jr nc,.x
+        ld a,d
+        xor $ED
+        ld d,a
+        ld a,e
+        xor $B8
+        ld e,a
+        ld a,h
+        xor $83
+        ld h,a
+        ld a,l
+        xor $20
+        ld l,a
+.x:
+        djnz .t
+        pop bc
+        push hl
+        ld hl,(g_crc_n)
+        dec hl
+        ld (g_crc_n),hl
+        ld a,h
+        or l
+        pop hl
+        jr nz,.b
+        ld (g_crc),hl
+        ld (g_crc+2),de
+.e:
+    end
+end
+word crc_n = 0
+
+function digit(byte d) -> string
+    if d < 10 then return chr(48 + d) end
+    return chr(55 + d)
+end
+
+function hex2(byte b) -> string
+    return digit(b >> 4) .. digit(b & 15)
+end
+
+asm
+    ld.lil ix,(rt_sysvars)
+    ld.lil a,(ix+$19)
+    ld (g_cnt),a
+end
+-- the name, up to Enter (Escape: nothing)
+string name = ""
+bool quit = false
+bool reading = true
+while reading do
+    byte c = getb()
+    if c == 13 then
+        reading = false
+    elseif c == 27 then
+        reading = false
+        quit = true
+    elseif c >= 32 and c < 127 then
+        name = name .. chr(c)
+    end
+end
+if not quit then
+    byte h = file_open(name, FILE_READ)
+    if h == FILE_ERROR then
+        print("#ERR cannot read " .. name)
+    else
+        long size = file_size(h)
+        print("#SENDHEX " .. str(size))
+        for i = 0, 3 do crc[i] = 0xFF end
+        long left = size
+        while left > 0 do
+            word n = 32
+            if left < 32 then n = word(left) end
+            blen = file_read(h, addr(buf), n)
+            if blen == 0 then
+                left = 0
+            else
+                crc_block()
+                string row = ""
+                for i = 0, blen - 1 do row = row .. hex2(buf[i]) end
+                print(row)
+                left -= long(blen)
+            end
+        end
+        file_close(h)
+        print("#END " .. hex2(crc[3] ~ 0xFF) .. hex2(crc[2] ~ 0xFF) .. hex2(crc[1] ~ 0xFF) .. hex2(crc[0] ~ 0xFF))
+    end
+end
