@@ -3070,13 +3070,14 @@ fn recv_writes_the_files_the_vdp_hands_over() {
 #[test]
 fn batched_vdu_output() {
     let body = "layer2_mode(L2_320)\n\
+        asset pic = image(\"PIC\")\nfor i = 0, 3 do draw_image(pic, word(i) * 60, byte(i) * 30) end\n\
         word w = 0\nfor i = 0, 200 do\n    w = 300 - word(i)\n    fill_rect(word(i), byte(i), 7, 5, byte(i))\n    plot(w, byte(i), 0xE0)\nend\n\
         at(2, 3)\nwrite(\"batched\")\nvsync()\n\
         for i = 0, 50 do line(0, byte(i), 319, byte(239 - i), 0x1C) end\n\
         vsync()\n";
     let mut shots = vec![];
     for batch in [false, true] {
-        let src = format!("{}{body}", if batch { "vdu_batch(true)\n" } else { "" });
+        let src = format!("{}{}", if batch { "vdu_batch(true)\n" } else { "" }, body.replace("PIC", &test_picture()));
         let (bin, syms) = build_opts("batched", &src, false).unwrap();
         let mut m = machine(&bin, &syms, &[]);
         m.run_frames(20).unwrap();

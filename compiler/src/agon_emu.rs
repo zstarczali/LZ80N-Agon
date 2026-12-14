@@ -849,12 +849,19 @@ impl Vdp {
                     match c[5] {
                         0 => self.buffers.entry(id).or_default().extend_from_slice(&c[8..]),
                         1 => {
+                            // the VDP runs a buffer with a stream processor of
+                            // its own: a command must end in the buffer
                             let b = self.buffers.get(&id).cloned().unwrap_or_default();
+                            let outer = std::mem::take(&mut self.cmd);
                             for x in b {
                                 if let Some(a) = self.put(x)? {
                                     let _ = a; // (answers from a buffer: not used)
                                 }
                             }
+                            if !self.cmd.is_empty() {
+                                return Err(format!("buffer {id}: a command goes on past its end: {:?}", self.cmd));
+                            }
+                            self.cmd = outer;
                         }
                         2 => {
                             self.buffers.remove(&id);

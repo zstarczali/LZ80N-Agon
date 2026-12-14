@@ -375,6 +375,24 @@ rt_vb_part:
     ld (rt_vb_n),hl
     ret
 
+; batching off for a while (a command whose data follows by RST $18), and
+; back on; all registers kept
+rt_vb_off:
+    call rt_vb_flush
+    push af
+    ld a,(rt_vb_on)
+    ld (rt_vb_was2),a
+    xor a
+    ld (rt_vb_on),a
+    pop af
+    ret
+rt_vb_back:
+    push af
+    ld a,(rt_vb_was2)
+    ld (rt_vb_on),a
+    pop af
+    ret
+
 ; HL = address in the data segment, BC = count: RST $18
 rt_vb_send:
     call rt_hl24
@@ -2613,6 +2631,7 @@ rt_img_sel:
     ld de,rt_img_p          ; address and length (6 bytes)
     ld bc,6
     ldir
+    call rt_vb_off          ; (an upload is not batched: its data follows)
     ld hl,(rt_img_buf)      ; VDU 23,0,&A0,buf;2: clear the buffer
     ld (rt_spr_buf),hl
     call rt_buf_cmd
@@ -2623,7 +2642,6 @@ rt_img_sel:
     call rt_vdu
     ld hl,(rt_img_n)
     call rt_vdu16
-    call rt_vb_flush        ; (what was batched goes first)
     ld.lil hl,(rt_img_p)    ; the pixels, in one stream (RST $18)
     ld.lil bc,(rt_img_n)
     xor a                   ; (MOS takes all 24 bits of HL only with MB = 0)
@@ -2631,6 +2649,7 @@ rt_img_sel:
     rst.lis $18
     ld a,$04
     ld mb,a
+    call rt_vb_back
     ld hl,(rt_img_buf)
     call rt_bmp_select
     call rt_img_opaque      ; A = the format
@@ -2857,7 +2876,8 @@ rt_p24:     dw 0
             db $04          ; the data segment: upper byte of rt_hl24's result
 rt_vb_on:   db 0            ; vdu_batch: the VDU output is batched
 rt_vb_was:  db 0
-rt_vb_open: db 0            ; parts of the batch are on the VDP
+rt_vb_open: db 0
+rt_vb_was2: db 0            ; parts of the batch are on the VDP
 rt_vb_n:    dw 0
 rt_vb_hdr:  db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2
             db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,0,0,0
@@ -3130,8 +3150,13 @@ rt_smp_any:
     ld a,1
     ret
 
-; HL = descriptor of a sample not yet on the VDP: upload it
+; HL = descriptor of a sample not yet on the VDP: upload it (not batched:
+; the data follows its commands)
 rt_smp_up:
+    call rt_vb_off
+    call .up
+    jp rt_vb_back
+.up:
     ld (hl),1
     inc hl
     ld e,(hl)
@@ -3183,7 +3208,6 @@ rt_smp_up:
     add.lil hl,bc
     ld.lil (rt_smp_p),hl
     pop hl
-    call rt_vb_flush
     xor a                   ; (MOS takes all 24 bits of HL only with MB = 0)
     ld mb,a
     rst.lis $18
