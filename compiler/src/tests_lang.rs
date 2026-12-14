@@ -2856,9 +2856,11 @@ end
     let (_, m) = run_with("r_gate", &src, |_| {}).unwrap();
     let st = &m.vdp.stream;
     let count = |pat: &[u8]| st.windows(pat.len()).filter(|w| *w == pat).count();
-    assert!(count(&[23, 27, 7, 2, 23, 0, 0xC3, 23, 27, 7, 0]) >= 3, "on for each swap, then off");
-    // between two swaps no sprite is active while drawing
+    assert!(count(&[23, 27, 7, 2, 23, 0, 0xC3, 23, 27, 7, 1]) >= 3, "on for each swap, then only sprite 0");
+    // between two swaps only sprite 0 is active while drawing
     let swaps: Vec<usize> = st.windows(3).enumerate().filter(|(_, w)| *w == [23, 0, 0xC3]).map(|(i, _)| i).collect();
+    // after the setup the sprite list is never removed (VDU 23,27,7,0 races the VDP's scanline interrupt)
+    assert!(st[swaps[0]..].windows(4).all(|w| w != [23, 27, 7, 0]), "the sprite list is never removed");
     let between = &st[swaps[0] + 7..swaps[1] - 4];
     assert!(between.windows(3).all(|w| w != [23, 27, 7]), "no activation between swaps");
 }

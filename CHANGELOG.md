@@ -17,12 +17,20 @@
 * Sprites in a double-buffered mode: while sprites are active the VDP
   draws every visible one again after each drawing command (a `plot`, a
   box, a character of text), so 16 sprites halved the frame rate on the
-  hardware. The sprites are now active only for the buffer swap: switched
-  on just before it (drawn once, over the graphics and the text) and off
-  right after it.
+  hardware. The sprites are now all active only for the buffer swap:
+  switched on just before it (drawn once, over the graphics and the text);
+  right after it only sprite 0 stays active. (Switching them all off with
+  `VDU 23,27,7,0` every frame crashed the VDP within a few seconds: that
+  removes the sprite list while the VDP's scanline interrupt may be
+  walking it.) `shooter.lz80n` gives sprite 0 to the player's explosion,
+  hidden most of the time.
 * A new example, `shooter1.lz80n`: the shooter with one screen buffer.
   The stars are VDP sprites too (`assets/stars.png`), so the program only
   moves sprites and the VDP draws them; sprites need no double buffering.
+  The enemies have the lowest sprite numbers and the stars the highest:
+  at the start of each frame the VDP puts back and draws again every
+  sprite, which takes longer than the blank time, and the low numbers are
+  off the screen the shortest (the enemies near the top flickered).
 
 ## 1.4.1 — 2026-12-13
 

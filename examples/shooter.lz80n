@@ -18,13 +18,15 @@ const ARROW = 2
 const ORB = 3
 const BOMBER = 4
 
--- sprite numbers
-const S_PLAYER = 0       -- 0..3
-const S_MISSILE = 4      -- 4..9
-const S_ENEMY = 10       -- 10..15
-const S_BOOM = 16        -- 16..21, one per enemy
-const S_BULLET = 22      -- 22..27
-const S_PBOOM = 28
+-- sprite numbers. Between two flips the VDP keeps sprite 0 active (see
+-- layer2_flip in the manual) and draws it again after every drawing
+-- command, so sprite 0 is the one that is hidden almost all the time.
+const S_PBOOM = 0
+const S_PLAYER = 1       -- 1..4
+const S_MISSILE = 5      -- 5..10
+const S_ENEMY = 11       -- 11..16
+const S_BOOM = 17        -- 17..22, one per enemy
+const S_BULLET = 23      -- 23..28
 
 const NMISSILES = 6
 const NENEMIES = 6
@@ -364,7 +366,7 @@ function player()
             sprite[S_PBOOM].hide()
             if lives == 0 then
                 -- clear the sky: hide every sprite but the stars stay
-                for k = S_MISSILE, S_PBOOM do
+                for k = S_PBOOM, S_BULLET + NBULLETS - 1 do
                     sprite[k].hide()
                 end
                 -- centred on the 40-column text layer
