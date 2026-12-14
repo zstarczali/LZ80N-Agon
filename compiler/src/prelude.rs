@@ -593,7 +593,7 @@ pub const LAYER2_AGON: &str = r#"
 -- first, or writes with `call rt_vdu`
 function vdu_batch(bool on)
     asm
-        call rt_vb_flush
+        call rt_vb_nocb
         ld a,(p_vdu_batch_on)
         ld (rt_vb_on),a
     end
@@ -630,10 +630,13 @@ end
 
 -- vdp_sync(false): vsync() does not wait for the VDP to finish what was sent
 -- before it waits for the frame; the program then works on the next frame
--- while the VDP draws this one (single buffering: the VDP draws at its own
--- frame start). vdp_sync(true), the default: the VDP catches up first
+-- while the VDP draws this one. With vdu_batch(true) the VDP runs each
+-- frame's batch at its own VSYNC, so a picture never shows half a frame's
+-- changes. For single buffering (not with layer2_flip). vdp_sync(true), the
+-- default: the VDP catches up first
 function vdp_sync(bool on)
     asm
+        call rt_vb_nocb
         ld a,(p_vdp_sync_on)
         ld (rt_vs_wait),a
     end

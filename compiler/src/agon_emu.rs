@@ -166,6 +166,11 @@ pub struct Vdp {
     last: [(i32, i32); 2],
     /// Buffers (VDU 23,0,&A0) and bitmaps made from them.
     pub buffers: HashMap<u16, Vec<u8>>,
+    /// Buffers called at every VSYNC (VDU 23,0,&A0,id;&50,0;), and a VSYNC
+    /// that came while a command was being received (the VDP looks between
+    /// two commands).
+    pub vsync_calls: std::collections::BTreeSet<u16>,
+    pub vsync_due: bool,
     pub bitmaps: HashMap<u16, (usize, usize, Vec<u8>)>,
     cur_bitmap: u16,
     /// The colour the last VDU 23,0,&84 read.
@@ -216,6 +221,8 @@ impl Vdp {
             gvp: (0, 0, 0, 0),
             last: [(0, 0); 2],
             buffers: HashMap::new(),
+            vsync_calls: Default::default(),
+            vsync_due: false,
             bitmaps: HashMap::new(),
             cur_bitmap: 0,
             point_value: 0,
@@ -658,6 +665,37 @@ impl Vdp {
     }
 
     /// VDU 23,0,$A0,buffer;,command,...
+    /// Run a buffer: the VDP does it with a stream processor of its own, so
+    /// a command must end in the buffer.
+    fn call_buffer(&mut self, id: u16) -> Result<(), String> {
+        let b = self.buffers.get(&id).cloned().unwrap_or_default();
+        let outer = std::mem::take(&mut self.cmd);
+        for x in b {
+            if let Some(a) = self.put(x)? {
+                let _ = a; // (answers from a buffer: not used)
+            }
+        }
+        if !self.cmd.is_empty() {
+            return Err(format!("buffer {id}: a command goes on past its end: {:?}", self.cmd));
+        }
+        self.cmd = outer;
+        Ok(())
+    }
+
+    /// A VSYNC: the buffers registered for it are called, between two
+    /// commands.
+    pub fn vsync(&mut self) -> Result<(), String> {
+        if !self.cmd.is_empty() {
+            self.vsync_due = true;
+            return Ok(());
+        }
+        self.vsync_due = false;
+        for id in self.vsync_calls.clone() {
+            self.call_buffer(id)?;
+        }
+        Ok(())
+    }
+
     fn buffer_len(&self) -> Result<Option<usize>, String> {
         let c = &self.cmd;
         if c.len() < 6 {
@@ -671,7 +709,7 @@ impl Vdp {
                 8 + self.word(6)
             }
             1 | 2 | 4 => 6,
-            3 => 8,
+            3 | 0x50 | 0x51 => 8,
             k => return Err(format!("VDU 23,0,$A0,buffer,{k}: not known to the test VDP")),
         };
         Ok(Some(n))
@@ -848,20 +886,12 @@ impl Vdp {
                     let id = c[3] as u16 | (c[4] as u16) << 8;
                     match c[5] {
                         0 => self.buffers.entry(id).or_default().extend_from_slice(&c[8..]),
-                        1 => {
-                            // the VDP runs a buffer with a stream processor of
-                            // its own: a command must end in the buffer
-                            let b = self.buffers.get(&id).cloned().unwrap_or_default();
-                            let outer = std::mem::take(&mut self.cmd);
-                            for x in b {
-                                if let Some(a) = self.put(x)? {
-                                    let _ = a; // (answers from a buffer: not used)
-                                }
-                            }
-                            if !self.cmd.is_empty() {
-                                return Err(format!("buffer {id}: a command goes on past its end: {:?}", self.cmd));
-                            }
-                            self.cmd = outer;
+                        1 => self.call_buffer(id)?,
+                        0x50 if c[6] == 0 && c[7] == 0 => {
+                            self.vsync_calls.insert(id);
+                        }
+                        0x51 if c[6] == 0 && c[7] == 0 => {
+                            self.vsync_calls.remove(&id);
                         }
                         2 => {
                             self.buffers.remove(&id);
@@ -955,6 +985,8 @@ pub struct Agon {
     pub halted: bool,
     pub mem: Vec<u8>,
     pub cycles: u64,
+    /// An error of a buffer the VDP ran at a VSYNC (reported by `step`).
+    vdp_error: Option<String>,
     next_frame: u64,
     pub frames: u32,
     pub mos: Mos,
@@ -1010,6 +1042,7 @@ impl Agon {
             mem: vec![0; 1 << 24],
             cycles: 0,
             next_frame: FRAME_CYCLES,
+            vdp_error: None,
             frames: 0,
             mos,
             vdp: Vdp::new(),
@@ -1414,6 +1447,9 @@ impl Agon {
         if self.cycles >= self.next_frame {
             self.next_frame += FRAME_CYCLES;
             self.frame();
+            if let Some(e) = self.vdp_error.take() {
+                return Err(e);
+            }
         }
         if self.halted {
             // HALT: until the next interrupt
@@ -1511,6 +1547,9 @@ impl Agon {
     fn frame(&mut self) {
         self.frames += 1;
         self.vdp.frame = self.frames;
+        if let Err(e) = self.vdp.vsync() {
+            self.vdp_error = Some(e);
+        }
         let t = self.peek24(SYSVARS) | (self.peek(SYSVARS + 3) as u32) << 24;
         let t = t.wrapping_add(2);
         self.poke_n(SYSVARS, t, 4);
@@ -2091,6 +2130,9 @@ impl Agon {
     pub fn vdu(&mut self, b: u8) -> Result<(), String> {
         let swaps = self.vdp.swaps;
         let ans = self.vdp.put(b)?;
+        if self.vdp.vsync_due && self.vdp.cmd.is_empty() {
+            self.vdp.vsync()?;
+        }
         if self.vdp.swaps != swaps {
             self.vdp_held = true;
         }

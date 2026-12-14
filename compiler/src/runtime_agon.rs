@@ -61,7 +61,7 @@ pub const AGON: &str = r#"
 ; program (RT_RET)
 __main_end:
 rt_exit:
-    call rt_vb_flush
+    call rt_vb_nocb
     xor a
     ld (rt_vb_on),a
     ld.lil a,(RT_RET)
@@ -316,13 +316,13 @@ rt_vdu:
     pop af
     ret
 
-; the batch to the VDP: VDU 23,0,&A0,id;2 (clear) before the first part,
-; 23,0,&A0,id;0,n; and the n bytes (RST $18) for each part, then
-; 23,0,&A0,id;1 (call). A full batch is sent as a part, without the call:
-; the VDP runs the parts as one stream, so a command may go on in the next
-; part. All registers kept.
-RT_VB_SIZE  equ 1024
+; the batch to the VDP: 23,0,&A0,id;0,n; and the n bytes (RST $18) for each
+; part, then 23,0,&A0,id;1 (call) and 23,0,&A0,id;2 (clear). A full batch is
+; sent as a part, without the call: the VDP runs the parts as one stream, so
+; a command may go on in the next part. All registers kept.
+RT_VB_SIZE  equ 2048
 RT_VB_ID    equ $7E00
+RT_VB_CB    equ $7E01       ; called by the VDP at its VSYNC: call, clear
 rt_vb_flush:
     push af
     ld a,(rt_vb_open)
@@ -334,8 +334,8 @@ rt_vb_flush:
     push bc
     push de
     call rt_vb_part
-    ld hl,rt_vb_hdr+14      ; call
-    ld bc,6
+    ld hl,rt_vb_cc          ; call, clear
+    ld bc,12
     call rt_vb_send
     xor a
     ld (rt_vb_open),a
@@ -346,26 +346,78 @@ rt_vb_flush:
     pop af
     ret
 
-; the collected bytes as a part of the batch (AF BC DE HL changed)
-rt_vb_part:
-    ld a,(rt_vb_open)
+; vsync()'s flush: with vdp_sync(false) the batch is only written; the VDP
+; runs it at its next VSYNC (buffer RT_VB_CB, set up the first time), so
+; every frame shows one whole batch. All registers kept.
+rt_vb_frame:
+    push af
+    ld a,(rt_vs_wait)
+    or a
+    jr nz,.now
+    ld a,(rt_vb_on)
+    or a
+    jr z,.now
+    push bc
+    push de
+    push hl
+    ld a,(rt_vb_cb)
     or a
     jr nz,.w
     inc a
-    ld (rt_vb_open),a
-    ld hl,rt_vb_hdr         ; clear
-    ld bc,6
+    ld (rt_vb_cb),a
+    ld hl,rt_vb_cbset
+    ld bc,34
     call rt_vb_send
 .w:
+    call rt_vb_part
+    xor a
+    ld (rt_vb_open),a
+    pop hl
+    pop de
+    pop bc
+    pop af
+    ret
+.now:
+    pop af
+    jp rt_vb_flush
+
+; the VSYNC call off (vdp_sync(true), vdu_batch(false), the end): what was
+; written goes, and is run now. All registers kept.
+rt_vb_nocb:
+    push af
+    ld a,(rt_vb_cb)
+    or a
+    jr z,.e
+    push bc
+    push de
+    push hl
+    call rt_vb_part
+    ld hl,rt_vb_cbdel       ; no callback; call, clear
+    ld bc,20
+    call rt_vb_send
+    xor a
+    ld (rt_vb_open),a
+    ld (rt_vb_cb),a
+    pop hl
+    pop de
+    pop bc
+.e:
+    pop af
+    jp rt_vb_flush
+
+; the collected bytes as a part of the batch (AF BC DE HL changed)
+rt_vb_part:
     ld hl,(rt_vb_n)
     ld a,h
     or l
     ret z
+    ld a,1
+    ld (rt_vb_open),a
     ld a,l
-    ld (rt_vb_hdr+12),a
+    ld (rt_vb_hdr+6),a
     ld a,h
-    ld (rt_vb_hdr+13),a
-    ld hl,rt_vb_hdr+6       ; write n
+    ld (rt_vb_hdr+7),a
+    ld hl,rt_vb_hdr         ; write n
     ld bc,8
     call rt_vb_send
     ld hl,rt_vb_buf
@@ -538,7 +590,7 @@ rt_sysix:
 
 ; wait for the next frame (sysvar_time grows by 2 every VBLANK)
 rt_vsync:
-    call rt_vb_flush
+    call rt_vb_frame
     ld a,(rt_tsh_on)
     or a
     call nz,rt_tsh_idle
@@ -2892,9 +2944,16 @@ rt_vb_was:  db 0
 rt_vb_open: db 0
 rt_vb_was2: db 0            ; parts of the batch are on the VDP
 rt_vb_n:    dw 0
-rt_vb_hdr:  db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2
-            db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,0,0,0
+rt_vb_cb:   db 0            ; the VSYNC call is set up
+rt_vb_hdr:  db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,0,0,0     ; write n
+rt_vb_cbdel: db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,$51,0,0 ; no VSYNC call
+rt_vb_cc:   db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,1         ; call
+            db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2         ; clear
+rt_vb_cbset: db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,2        ; 34 bytes
+            db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,0,12,0
             db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,1
+            db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2
+            db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,$50,0,0
 rt_vb_buf:  ds RT_VB_SIZE
 rt_vs_wait: db 1            ; vsync() lets the VDP catch up first (vdp_sync)
 rt_gfx:     db 0            ; 1: a graphics mode with the RGB222 palette
