@@ -24,6 +24,17 @@
   removes the sprite list while the VDP's scanline interrupt may be
   walking it.) `shooter.lz80n` gives sprite 0 to the player's explosion,
   hidden most of the time.
+* Games with animated sprites got slower and slower on the hardware the
+  longer they ran. A sprite's new bitmap was sent by clearing its frames
+  and adding the bitmap (`VDU 23,27,5` and `23,27,&26`); the VDP keeps a
+  list of the sprites using each bitmap that only grows, and clearing a
+  sprite's frames walks all of it. Every sprite now keeps the bitmaps it
+  had as VDP frames (up to 16) and an old one is shown again with
+  `VDU 23,27,10,k`: the shooter sends a few dozen of them in a game
+  instead of ~80 a second.
+* `shooter.lz80n`, `shooter1.lz80n` and `christmas.lz80n` show the
+  pictures a second (FPS) on the top line. `fps.lz80n` uses sprites from
+  number 1 (sprite 0 stays active between flips).
 * A new example, `shooter1.lz80n`: the shooter with one screen buffer.
   The stars are VDP sprites too (`assets/stars.png`), so the program only
   moves sprites and the VDP draws them; sprites need no double buffering.
