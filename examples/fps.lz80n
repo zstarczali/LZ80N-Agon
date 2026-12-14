@@ -93,6 +93,92 @@ function move_boxes()
     end
 end
 
+-- the boxes' moves only, nothing drawn (what the eZ80 computes)
+function move_boxes_only()
+    for i = 0, MAX_BOXES - 1 do
+        sword x = bx[i] + bdx[i]
+        sword y = by[i] + bdy[i]
+        if x < 0 or x > W - SIZE then
+            bdx[i] = -bdx[i]
+            x = bx[i]
+        end
+        if y < TOP or y > H - SIZE then
+            bdy[i] = -bdy[i]
+            y = by[i]
+        end
+        bx[i] = x
+        by[i] = y
+    end
+end
+
+-- n bytes of VDU 0 (the VDP ignores them), one MOS call (RST $10) each
+function send_bytes(word n)
+    asm
+        ld bc,(p_send_bytes_n)
+.l:
+        push bc
+        xor a
+        rst.lis $10
+        pop bc
+        dec bc
+        ld a,b
+        or c
+        jr nz,.l
+    end
+end
+
+-- k x 256 bytes of VDU 0, one MOS call (RST $18) for every 256
+byte zeros[256]
+function send_blocks(byte k)
+    asm
+        ld a,(p_send_blocks_k)
+.l:
+        push af
+        ld hl,g_zeros
+        ld bc,256
+        rst.lis $18
+        pop af
+        dec a
+        jr nz,.l
+    end
+end
+
+-- where the time goes: each test's frames (60 a second), measured from
+-- one vsync() to the next (the VDP has caught up by then)
+word bench_t = 0
+function bench_start()
+    vsync()
+    bench_t = frames()
+end
+function bench_end(byte row, string what)
+    vsync()
+    word f = frames() - bench_t - 1
+    at(row, 0)
+    write(what, f, " frames   ")
+end
+function bench()
+    at(17, 0)
+    write("where the time goes (frames):")
+    bench_start()
+    send_bytes(12000)
+    bench_end(18, "12000 bytes, RST $10: ")
+    bench_start()
+    send_blocks(47)
+    bench_end(19, "12032 bytes, RST $18: ")
+    bench_start()
+    for k = 1, 1000 do fill_rect(100, 100, SIZE, SIZE, 0xE0) end
+    bench_end(20, "1000 fill_rects:      ")
+    bench_start()
+    for k = 1, 1000 do plot(100, 100, 0xE0) end
+    bench_end(21, "1000 plots:           ")
+    bench_start()
+    for k = 1, 20 do move_boxes_only() end
+    bench_end(22, "20 x 240 box moves:   ")
+    bench_start()
+    for k = 1, 30 do move_sprites(byte(k)) end
+    bench_end(23, "30 x sprites moved:   ")
+end
+
 -- the sprites go round in a ring; the ones no longer needed are hidden.
 -- They are sprites 1, 2, ...: sprite 0 stays hidden, because between two
 -- flips the VDP keeps sprite 0 active and draws it after every box.
@@ -210,7 +296,11 @@ function measure_all()
     write("frames a picture: F/P = DRAW+VSYN+FLIP")
     at(14, 0)
     write("SPR h: hardware sprites, s: software")
-    at(16, 0)
+    sprites = 32
+    bench()
+    sprites = 0
+    move_sprites(0)
+    at(25, 0)
     write("SPACE: on, by hand")
     while key(KEY_SPACE) do picture() end
     while not key(KEY_SPACE) do picture() end
