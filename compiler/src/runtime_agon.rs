@@ -544,6 +544,9 @@ rt_vsync:
     call nz,rt_tsh_idle
     push ix
     call rt_sysix
+    ld a,(rt_vs_wait)       ; (vdp_sync(false): no)
+    or a
+    jr z,.t
     ld a,(rt_gfx)           ; graphics: first let the VDP catch up (a cursor
     or a                    ; position request is answered after everything
     jr z,.t                 ; sent before it), so what is drawn after the
@@ -2743,16 +2746,7 @@ rt_draw_part:
     ld de,(rt_vp_l)
     call rt_slt
     ret c
-    ld a,24                 ; VDU 24,left;bottom;right;top;
-    call rt_vdu
-    ld hl,(rt_vp_l)
-    call rt_vdu16
-    ld hl,(rt_vp_b)
-    call rt_vdu16
-    ld hl,(rt_vp_r)
-    call rt_vdu16
-    ld hl,(rt_vp_t)
-    call rt_vdu16
+    call rt_vp_set
     ld hl,(rt_img_x)        ; the picture at (x - px, y - py)
     ld de,(rt_img_px)
     or a
@@ -2766,19 +2760,38 @@ rt_draw_part:
     pop hl
     ld a,$ED
     call rt_plot_xy
-    ld a,24                 ; the whole screen again
+    jp rt_vp_full
+
+; the graphics viewport (rt_vp_l), (rt_vp_t) .. (rt_vp_r), (rt_vp_b): two
+; moves and VDU 23,0,&9D (VDU 24 would make the VDP send its mode packet)
+rt_vp_set:
+    ld hl,(rt_vp_l)
+    ld de,(rt_vp_t)
+    ld a,4
+    call rt_plot_xy
+    ld hl,(rt_vp_r)
+    ld de,(rt_vp_b)
+    ld a,4
+    call rt_plot_xy
+    ld a,23
     call rt_vdu
+    xor a
+    call rt_vdu
+    ld a,$9D
+    jp rt_vdu
+; the whole screen again
+rt_vp_full:
     ld hl,0
-    call rt_vdu16
+    ld (rt_vp_l),hl
+    ld (rt_vp_t),hl
+    ld hl,(rt_l2wid)
+    dec hl
+    ld (rt_vp_r),hl
     ld a,(rt_l2hmax)
     ld l,a
     ld h,0
-    call rt_vdu16
-    ld hl,(rt_l2wid)
-    dec hl
-    call rt_vdu16
-    ld hl,0
-    jp rt_vdu16
+    ld (rt_vp_b),hl
+    jp rt_vp_set
 
 ; signed: HL = max(HL, 0)
 rt_smax0:
@@ -2883,6 +2896,7 @@ rt_vb_hdr:  db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2
             db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,0,0,0
             db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,1
 rt_vb_buf:  ds RT_VB_SIZE
+rt_vs_wait: db 1            ; vsync() lets the VDP catch up first (vdp_sync)
 rt_gfx:     db 0            ; 1: a graphics mode with the RGB222 palette
 rt_l2mode:  db 0
 rt_l2wid:   dw 0

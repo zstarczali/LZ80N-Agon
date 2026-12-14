@@ -558,7 +558,7 @@ impl Vdp {
                         }
                         match c[2] {
                             0x80 | 0x81 | 0x8A | 0xC0 | 0xC1 | 0xFE => 4,
-                            0x82 | 0x86 | 0x91 | 0xC3 | 0xFF => 3,
+                            0x82 | 0x86 | 0x91 | 0x9D | 0xC3 | 0xFF => 3,
                             0x83 | 0x84 => 7,
                             0x87 => {
                                 if c.len() < 4 {
@@ -870,6 +870,17 @@ impl Vdp {
                     }
                 }
                 0xC0 => self.logical = c[3],
+                0x9D => {
+                    // the graphics viewport: the last two points (on the screen)
+                    let (a, b) = (self.last[0], self.last[1]);
+                    let (ox, oy) = self.origin;
+                    let (w, h) = (self.width as i32 - 1, self.height as i32 - 1);
+                    let (l, t) = ((a.0.min(b.0) + ox).max(0), (a.1.min(b.1) + oy).max(0));
+                    let (r, bo) = ((a.0.max(b.0) + ox).min(w), (a.1.max(b.1) + oy).min(h));
+                    if r >= l && bo >= t {
+                        self.gvp = (l, t, r, bo);
+                    }
+                }
                 0xC3 => {
                     self.swaps += 1;
                     if self.mode >= 128 {

@@ -3095,3 +3095,94 @@ fn batched_vdu_output() {
     assert_eq!(shots[0].1, shots[1].1);
     assert!(shots[0].0 == shots[1].0, "the pictures differ");
 }
+
+/// band_scroll(y, h, dx): only the band moves (VDU 23,7 in a viewport set by
+/// two moves and VDU 23,0,&9D, never VDU 24); the viewport is the whole
+/// screen again after it; draw_image_part clips the same way.
+#[test]
+fn band_scroll_moves_one_band() {
+    let src = "layer2_mode(L2_320)\n\
+        for i = 0, 31 do fill_rect(word(i) * 10, 50, 10, 30, byte(i) + 1) end\n\
+        band_scroll(50, 10, -7)\nband_scroll(60, 10, 5)\n\
+        fill_rect(300, 200, 30, 30, 0x1F)\n\
+        asset pic = image(\"PIC\")\ndraw_image_part(pic, 100, 150, 1, 0, 2, 2)\n";
+    let (bin, syms) = build_opts("band", &src.replace("PIC", &test_picture()), false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(5).unwrap();
+    let p = |x: i32, y: i32| m.vdp.pixel(x, y);
+    for x in [0, 13, 100, 305, 312] {
+        // rows 50..59: 7 to the left (the strip on the right: background)
+        let want = if x + 7 < 320 { p(x + 7, 75) } else { p(0, 0) };
+        assert_eq!(p(x, 52), want, "row 52, x {x}");
+        // rows 60..69: 5 to the right (rows 70..79 did not move)
+        if x >= 5 {
+            assert_eq!(p(x, 65), p(x - 5, 75), "row 65, x {x}");
+        }
+    }
+    assert_ne!(p(0, 75), p(10, 75));
+    assert_eq!(p(2, 65), p(0, 0), "the strip on the left");
+    // the whole screen again: the last fill reaches the right edge
+    assert_ne!(p(319, 229), p(0, 0));
+    // the part: 2 x 2 pixels at 100, 150, nothing around it
+    // (picture column 1 is black on the screen: red 1 loses its low bit)
+    assert_ne!(p(101, 150), p(0, 0));
+    assert_eq!(p(99, 150), p(0, 0));
+    assert_eq!(p(102, 150), p(0, 0));
+    assert_eq!(p(100, 152), p(0, 0));
+    assert_eq!(m.vdp.gvp, (0, 0, 319, 239));
+}
+
+/// christmas scrolls its bands (band_scroll + the strip that comes in): after
+/// any number of frames every band is its picture, shifted as a whole.
+#[test]
+fn christmas_bands_stay_whole() {
+    let src = std::fs::read_to_string(examples().join("christmas.lz80n")).unwrap();
+    let (bin, syms) = build_opts("christmas", &src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    let bands = [("clouds", 22), ("mount", 48), ("hills", 99), ("trees", 144), ("ground", 195)];
+    let pics: Vec<_> = bands
+        .iter()
+        .map(|(n, _)| crate::assets::load_image(&examples().join(format!("assets/winter_{n}.png"))).unwrap())
+        .collect();
+    // (a picture's pixels are RRRGGGBB; the screen's, RRGGBB)
+    let px = |b: u8| (b >> 6) << 4 | (b >> 3 & 3) << 2 | b & 3;
+    for (step, frames) in [30, 37, 160, 0, 25, 90].into_iter().enumerate() {
+        if step == 3 {
+            // O 20 times: from 8 to -12 pixels a frame (backwards)
+            for _ in 0..20 {
+                m.press(54);
+                m.run_frames(1).unwrap();
+                for i in 0..16 {
+                    m.poke(crate::agon_emu::KBMAP + i, 0);
+                }
+                m.run_frames(1).unwrap();
+            }
+        }
+        m.run_frames(frames).unwrap();
+        for ((name, y0), pic) in bands.iter().zip(&pics) {
+            let w = pic.width as usize;
+            let fits = |o: usize| {
+                (0..pic.height as usize).all(|r| {
+                    (0..320).all(|x| m.vdp.pixel(x as i32, *y0 + r as i32) == px(pic.pixels[r * w + (o + x) % w]))
+                })
+            };
+            assert!((0..w).any(fits), "{name} after {frames} more frames");
+        }
+    }
+}
+
+
+/// vdp_sync(false): vsync() asks the VDP nothing (VDU 23,0,&82), it only
+/// waits for the frame; the default asks first, so the VDP catches up.
+#[test]
+fn vdp_sync_off_skips_the_catch_up() {
+    for (on, want) in [("true", true), ("false", false)] {
+        let src = format!("layer2_mode(L2_320)\nvdp_sync({on})\nfor i = 1, 5 do\n    plot(word(i), 1, 0xFF)\n    vsync()\nend\n");
+        let (bin, syms) = build_opts("vdpsync", &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(20).unwrap();
+        let asks = m.vdp.stream.windows(3).filter(|w| *w == [23, 0, 0x82]).count();
+        assert_eq!(asks >= 5, want, "vdp_sync({on}): {asks} questions");
+        assert_ne!(m.vdp.pixel(5, 1), 0);
+    }
+}

@@ -628,6 +628,59 @@ function layer2_scroll(sbyte dx, sbyte dy)
     if dy < 0 then l2_scroll(3, byte(-dy)) end
 end
 
+-- vdp_sync(false): vsync() does not wait for the VDP to finish what was sent
+-- before it waits for the frame; the program then works on the next frame
+-- while the VDP draws this one (single buffering: the VDP draws at its own
+-- frame start). vdp_sync(true), the default: the VDP catches up first
+function vdp_sync(bool on)
+    asm
+        ld a,(p_vdp_sync_on)
+        ld (rt_vs_wait),a
+    end
+end
+
+-- the rows y .. y + h - 1 (the whole width) dx pixels to the right (dx < 0:
+-- to the left): the VDP moves the pixels in its own memory (VDU 23,7 in a
+-- graphics viewport around the band), the strip left behind is filled with
+-- the layer2_clear colour; a parallax layer moves with it, and only the
+-- strip is drawn again
+function band_scroll(word y, word h, sword dx)
+    if h == 0 or dx == 0 then return end
+    l2_band(y, y + h - 1)
+    if dx > 0 then l2_scroll(0, byte(dx)) else l2_scroll(1, byte(-dx)) end
+    l2_band(0, 0xFFFF)
+end
+
+-- a graphics viewport: rows y0 .. y1, the whole width (two moves and
+-- VDU 23,0,&9D; VDU 24 would make the VDP send its mode packet)
+function l2_band(word y0, word y1)
+    asm
+        ld hl,0
+        ld de,(p_l2_band_y0)
+        ld a,4
+        call rt_plot_xy
+        ld de,(p_l2_band_y1)
+        ld a,d                  ; 0xFFFF: the last row
+        and e
+        inc a
+        jr nz,.y1
+        ld a,(rt_l2hmax)
+        ld e,a
+        ld d,0
+.y1:
+        ld hl,(rt_l2wid)
+        dec hl
+        ld a,4
+        call rt_plot_xy
+        ld a,23
+        call rt_vdu
+        xor a
+        call rt_vdu
+        ld a,$9D
+        call rt_vdu
+    end
+end
+
 function l2_scroll(byte dir, byte n)
     asm
         ld a,17
@@ -1150,7 +1203,7 @@ pub fn uses_palette(src: &str) -> bool {
 
 /// Does the program use the graphics module?
 pub fn uses_layer2(src: &str) -> bool {
-    ["layer2", "vdu_batch", "vdu_flush", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
+    ["layer2", "vdu_batch", "vdu_flush", "vdp_sync", "band_scroll", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
         .iter()
         .any(|w| src.contains(w))
 }
@@ -1170,7 +1223,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
         "graphics",
         &[
             "layer2_visible", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
-            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll", "vdu_batch", "vdu_flush",
+            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll", "band_scroll", "vdp_sync", "vdu_batch", "vdu_flush",
             "fill_circle", "ellipse", "fill_ellipse", "triangle", "fill_triangle",
         ],
     ),
