@@ -367,6 +367,7 @@ end
 function idle()
     vsync()
     stars()
+    fps_tick()
 end
 
 function player_hit()

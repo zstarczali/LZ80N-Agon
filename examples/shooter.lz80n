@@ -363,6 +363,7 @@ function idle()
     vsync()
     layer2_flip()
     stars()
+    fps_tick()
 end
 
 function player_hit()
