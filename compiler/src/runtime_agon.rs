@@ -1673,16 +1673,88 @@ rt_spr_select:
     ret
 
 ; HL = buffer id: the sprite's only frame
+; HL = a bitmap, rt_spr_fid = the sprite (selected on the VDP): show that
+; bitmap. Every sprite keeps the bitmaps it had as frames on the VDP (up to
+; 16, rt_spr_fr / rt_spr_fn): one it had before is shown again with VDU
+; 23,27,10,k. (Clearing the frames and adding the bitmap on every change
+; made the VDP slower and slower: its list of the sprites using a bitmap
+; only grows, and clearing a sprite's frames walks all of it.)
+; A = 1 when the frames were cleared (that hides the sprite on the VDP).
 rt_spr_frame:
+    ld (rt_spr_fb),hl
+    xor a
+    ld (rt_spr_fc),a
+    ld a,(rt_spr_fid)
+    ld e,a
+    ld d,0
+    ld hl,rt_spr_fn
+    add hl,de
+    ld b,(hl)               ; B = its frames on the VDP (0: not known)
+    ex de,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,rt_spr_fr
+    add hl,de               ; HL = its bitmaps
+    ld de,(rt_spr_fb)
+    ld c,0
+    ld a,b
+    or a
+    jr z,.clr
+.f:
+    ld a,(hl)
+    inc hl
+    cp e
+    jr nz,.n
+    ld a,(hl)
+    cp d
+    jr z,.show              ; frame C
+.n:
+    inc hl
+    inc c
+    djnz .f
+    ld a,c                  ; not there: HL = the next free place
+    cp 16
+    jr c,.add
+    ld de,-32               ; full: start again
+    add hl,de
+.clr:
     ld a,5                  ; clear frames
     call rt_spr_cmd
-    ld a,$26                ; add bitmap HL
+    ld a,1
+    ld (rt_spr_fc),a
+    ld c,0
+    ld de,(rt_spr_fb)
+.add:
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    ld a,c
+    ld (rt_spr_fk),a
+    ld a,(rt_spr_fid)
+    ld e,a
+    ld d,0
+    ld hl,rt_spr_fn
+    add hl,de
+    ld a,c
+    inc a
+    ld (hl),a
+    ld a,$26                ; add bitmap
     call rt_spr_cmd
+    ld hl,(rt_spr_fb)
     call rt_vdu16
-    ld a,10                 ; frame 0
+    ld a,(rt_spr_fk)
+    ld c,a
+.show:
+    ld a,c
+    ld (rt_spr_fk),a
+    ld a,10                 ; frame k
     call rt_spr_cmd
-    xor a
+    ld a,(rt_spr_fk)
     rst.lis $10
+    ld a,(rt_spr_fc)
     ret
 
 ; define the sprites rt_spr_n .. A (hidden, blank), then activate them
@@ -1715,6 +1787,7 @@ rt_spr_define:
 .def:
     ld a,(rt_spr_n)
     ld b,a
+    ld (rt_spr_fid),a
     push bc
     call rt_spr_select
     ld hl,SPR_BLANK
@@ -1836,10 +1909,16 @@ rt_spr_update:
     ld (hl),d
     ex de,hl
     call rt_spr_sel
+    ld a,(rt_spr_id)
+    ld (rt_spr_fid),a
     call rt_spr_frame
+    ld e,a
     ld a,1
     ld (rt_spr_dirty),a
-    ld a,(rt_spr_id)        ; (clearing the frames may hide it: its
+    ld a,e
+    or a
+    jr z,.same
+    ld a,(rt_spr_id)        ; (clearing the frames hid it: its
     ld e,a                  ; visibility is sent again)
     ld d,0
     ld hl,rt_spr_st
@@ -1966,10 +2045,14 @@ rt_spr_forget:
     ld a,$FF
     ld (rt_spr_selid),a
     ld hl,rt_spr_st
+    ld de,rt_spr_fn
     ld b,128
 .z:
     ld (hl),0
     inc hl
+    xor a
+    ld (de),a
+    inc de
     djnz .z
     ret
 
@@ -2584,6 +2667,12 @@ rt_spr_size: dw 0
 rt_spr_pat: ds 128          ; a pointer for every pattern (0: not loaded)
 rt_spr_up:  ds 256          ; uploaded variants: 32 bits a pattern
 rt_spr_cur: ds 256          ; every sprite's bitmap
+rt_spr_fn:  ds 128          ; every sprite's frames on the VDP (0: not known)
+rt_spr_fr:  ds 4096         ; ... and their bitmaps, 16 a sprite
+rt_spr_fb:  dw 0            ; rt_spr_frame: the bitmap,
+rt_spr_fid: db 0            ; the sprite,
+rt_spr_fk:  db 0            ; the frame,
+rt_spr_fc:  db 0            ; 1: the frames were cleared
 rt_spr_selid: db $FF        ; the sprite selected on the VDP ($FF: not known)
 rt_spr_stp: dw 0
 rt_spr_nx:  dw 0            ; the position being sent (x, then y)

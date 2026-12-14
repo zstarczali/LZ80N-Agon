@@ -1206,7 +1206,9 @@ sprite[1].update()                 -- send the changed fields to the VDP
   the last time: a sprite that stays where it is, or stays hidden, costs
   the VDP nothing. The VDP takes only so many commands a frame (on the
   hardware about 70–80 drawing commands), so this keeps games with many
-  sprites at 60 pictures a second longer.
+  sprites at 60 pictures a second longer. A sprite keeps the patterns it
+  had on the VDP (up to 16), so an animation switches between them
+  without sending the pattern again.
 * In a double-buffered mode (`layer2_flip`) the VDP draws the sprites into
   the picture once, at the flip, over the graphics and the text: while
   the picture is drawn the library keeps only sprite 0 active on the VDP,
@@ -1698,7 +1700,7 @@ of values that are still in a register).
 | `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
-| `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music |
+| `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (`draw_image_part`), snow, music, FPS on the top line |
 | `fps.lz80n` | an FPS meter for the real Agon: at the start it measures eight set-ups (boxes, VDP sprites, `vsync()` on / off) and shows a table of pictures a second and the frames spent drawing, in `vsync()` and in `layer2_flip()`; then boxes and sprites by hand |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
@@ -1710,7 +1712,7 @@ of values that are still in a register).
 | `bignum.lz80n` | `long` and `fixed16`: big scores, 12!, a cannonball's path |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
-| `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound |
+| `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound, FPS on the top line |
 | `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are VDP sprites too, so the program only moves sprites and draws nothing into the picture |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |

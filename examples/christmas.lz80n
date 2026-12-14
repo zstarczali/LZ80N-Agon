@@ -137,6 +137,20 @@ init_snow()
 music()
 
 bool flying_left = false
+-- FPS meter: the pictures shown in the last second (top right)
+word fps_t = 0
+byte fps_n = 0
+byte fps_v = 0
+function fps_tick()
+    fps_n += 1
+    word now = frames()
+    if now - fps_t >= 60 then
+        fps_v = fps_n
+        fps_n = 0
+        fps_t = now
+    end
+end
+
 bool was_o = false
 bool was_p = false
 bool was_m = false
@@ -176,6 +190,9 @@ while not key(KEY_Q) do
     draw_snow()
     at(29, 3)
     write("O/P slower/faster  M music  Q quit")
+    at(0, 32)
+    write("FPS ", fps_v, " ")
+    fps_tick()
     vsync()                             -- (plays the music too)
     layer2_flip()
 end

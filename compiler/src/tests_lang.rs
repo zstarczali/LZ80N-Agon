@@ -2790,6 +2790,23 @@ fn example_fps_meter() {
 }
 
 #[test]
+fn example_games_show_their_fps() {
+    // the shooters and the christmas demo show the pictures a second; in
+    // the emulator 60, and the shooters' sprites do not pile up frames
+    for name in ["shooter", "shooter1", "christmas"] {
+        let src = std::fs::read_to_string(examples().join(format!("{name}.lz80n"))).unwrap();
+        let (bin, syms) = build_opts(name, &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(600).unwrap();
+        let text = m.vdp.text();
+        assert!(text.contains("FPS 60"), "{name}: {text}");
+        let st = &m.vdp.stream;
+        let adds = st.windows(3).filter(|w| *w == [23, 27, 0x26]).count();
+        assert!(adds < 400, "{name}: {adds} frames added");
+    }
+}
+
+#[test]
 fn unchanged_sprites_and_colours_not_sent_again() {
     // the VDP takes only so many commands a frame: a sprite's selection,
     // position and visibility, and the graphics colour, go only when changed
@@ -2827,6 +2844,33 @@ plot(9, 2, 0xE0)
     assert_eq!(count(&[18, 0, 0x30]), 2, "red: once, again after green");
     assert_eq!(count(&[18, 0, 0x0C]), 1);
     assert_eq!(m.vdp.shown_pixel(5, 1), 0x30);
+}
+
+#[test]
+fn sprite_frames_kept_on_the_vdp() {
+    // a sprite that changes its pattern again and again gets each bitmap
+    // as a frame once; after that only VDU 23,27,10,k (no clear, no add:
+    // on the VDP those slow down more and more)
+    let png = write_test_png("frames.png");
+    let src = format!(
+        r#"
+asset s = "{}"
+sprite_load(0, s)
+sprites_visible(true, false)
+for i = 1, 60 do
+    sprite[0].show(byte(i % 2))
+    vsync()
+end
+"#,
+        png.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+    );
+    let (_, m) = run_with("r_frames", &src, |_| {}).unwrap();
+    let st = &m.vdp.stream;
+    let count = |pat: &[u8]| st.windows(pat.len()).filter(|w| *w == pat).count();
+    assert!(count(&[23, 27, 5]) <= 2, "clears: {}", count(&[23, 27, 5]));
+    assert!(count(&[23, 27, 0x26]) <= 3, "adds: {}", count(&[23, 27, 0x26]));
+    // frame 0 is the blank bitmap of the definition
+    assert!(count(&[23, 27, 10, 1]) >= 25 && count(&[23, 27, 10, 2]) >= 25);
 }
 
 #[test]

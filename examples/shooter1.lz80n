@@ -303,6 +303,21 @@ function hud()
     write("LIVES ", lives)
 end
 
+-- FPS meter: the pictures shown in the last second, on the top line
+word fps_t = 0
+byte fps_n = 0
+function fps_tick()
+    fps_n += 1
+    word now = frames()
+    if now - fps_t >= 60 then
+        at(0, 17)
+        ink(BRIGHT_GREEN)
+        write("FPS ", fps_n, " ")
+        fps_n = 0
+        fps_t = now
+    end
+end
+
 function new_game()
     score = 0
     lives = 3
@@ -483,5 +498,6 @@ while true do
     end
     collisions()
     sfx_tick()
+    fps_tick()
     stars()
 end

@@ -1219,7 +1219,9 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
   ami a legutóbbi óta változott: a helyben maradó vagy rejtve maradó sprite
   nem terheli a VDP-t. A VDP képkockánként csak korlátozott számú parancsot
   bír (a valódi gépen kb. 70–80 rajzolóparancsot), így a sok sprite-os
-  játékok tovább maradnak másodpercenként 60 képen.
+  játékok tovább maradnak másodpercenként 60 képen. Egy sprite megtartja
+  a VDP-n a mintáit, amelyeket már használt (legfeljebb 16-ot), így egy
+  animáció újraküldés nélkül vált közöttük.
 * Kettős pufferelésű módban (`layer2_flip`) a VDP egyszer, a cserénél
   rajzolja bele a sprite-okat a képbe, a grafika és a szöveg fölé: a
   kép rajzolása közben a könyvtár csak a 0-s sprite-ot hagyja aktívan a
@@ -1717,7 +1719,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
-| `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene |
+| `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (`draw_image_part`), hóesés, zene, FPS a felső sorban |
 | `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor nyolc beállítást mér (dobozok, VDP-sprite-ok, `vsync()` be / ki), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
@@ -1729,7 +1731,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, egy ágyúgolyó pályája |
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |
 | `modules.lz80n` | egy program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
-| `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang |
+| `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang, FPS a felső sorban |
 | `shooter1.lz80n` | ugyanez a játék egy képernyőpufferrel (`layer2_flip` nélkül): a csillagok is VDP-sprite-ok, így a program csak sprite-okat mozgat, a képbe semmit sem rajzol |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
 | `sprites.lz80n` | sprite-ok, PNG erőforrások |

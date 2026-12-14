@@ -377,7 +377,10 @@ rotated and scaled variants are made on first use into buffer
 mirror_y << 1 | rotate). Changes are shown at the next `vsync()`
 (`VDU 23,27,15`). `update()` sends only what differs from what the VDP
 has: the selection (`VDU 23,27,4`) when another sprite was selected, the
-frame when the bitmap changed, the move (`13`) when the position changed
+frame when the bitmap changed (every sprite keeps up to 16 bitmaps it had
+as VDP frames and shows an old one with `VDU 23,27,10,k`; the frames are
+cleared only when full or not known: clearing them and adding a bitmap on
+every change slows the VDP down more and more), the move (`13`) when the position changed
 and the sprite is shown, show / hide (`11` / `12`) when the visibility
 changed (also after a new frame). A mode change or `cls()` forgets it all.
 In a double-buffered mode all the sprites are active on the VDP only for

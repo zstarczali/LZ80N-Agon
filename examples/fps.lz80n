@@ -90,23 +90,26 @@ function move_boxes()
     end
 end
 
--- the sprites go round in a ring; the ones no longer needed are hidden
+-- the sprites go round in a ring; the ones no longer needed are hidden.
+-- They are sprites 1, 2, ...: sprite 0 stays hidden, because between two
+-- flips the VDP keeps sprite 0 active and draws it after every box.
 function move_sprites(byte t)
     byte i = 0
     while i < sprites do
         byte a = t * 2 + i * 8
         word x = word(152 + sword(cos(a) * 100))
         word y = word(130 + sword(sin(a) * 70))
-        sprite[i].x = x
-        sprite[i].y = y
-        sprite[i].pattern = 12 + i % 10
-        sprite[i].visible = true
-        sprite[i].update()
+        byte s = i + 1
+        sprite[s].x = x
+        sprite[s].y = y
+        sprite[s].pattern = 12 + i % 10
+        sprite[s].visible = true
+        sprite[s].update()
         i += 1
     end
     while shown > sprites do
         shown -= 1
-        sprite[shown].hide()
+        sprite[shown + 1].hide()
     end
     if sprites > shown then shown = sprites end
 end
