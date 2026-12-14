@@ -1222,8 +1222,18 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
   játékok tovább maradnak másodpercenként 60 képen.
 * Kettős pufferelésű módban (`layer2_flip`) a VDP egyszer, a cserénél
   rajzolja bele a sprite-okat a képbe, a grafika és a szöveg fölé: a
-  könyvtár a kép rajzolása közben kikapcsolva tartja őket a VDP-n, mert az
-  minden rajzolóparancs után újra kirajzolná az összes sprite-ot.
+  kép rajzolása közben a könyvtár csak a 0-s sprite-ot hagyja aktívan a
+  VDP-n, mert az minden rajzolóparancs után újra kirajzolja az összes aktív
+  sprite-ot. Ezért a 0-s sprite olyasmi legyen, ami többnyire rejtett
+  (például egy robbanás). (Egyet sem hagyni nem lehet: ha a VDP sprite-listáját
+  minden frame-ben ki- és bekapcsoljuk, a VDP lefagyhat.)
+* Egy képernyőpufferrel a VDP minden frame elején visszarakja, ami a
+  sprite-ok alatt volt, és újra kirajzolja őket: az utolsó sprite-ot rakja
+  vissza először, és az elsőt rajzolja ki először. Sok sprite-tal ez
+  tovább tart, mint a frame üres sávja, ezért a kis sorszámú sprite-ok
+  vannak a legrövidebb ideig eltűnve: ezeket a képernyő teteje felé járó
+  sprite-ok kapják (`shooter1.lz80n`: előbb az ellenségek, a csillagok a
+  végén).
 * Egy tükrözött, elforgatott vagy nagyított minta első használatkor saját
   VDP bitmapet kap; utána nem kerül többe.
 * A `palette` mező létezik, de nincs használva.

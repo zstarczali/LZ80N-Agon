@@ -948,13 +948,17 @@ rt_l2_swap:
     ; double-buffered: the VDP draws every visible sprite into the buffer
     ; again after each drawing command while sprites are active, so they are
     ; active only for the swap: switched on just before it (which draws them
-    ; once, over the graphics and the text), off right after it
+    ; once, over the graphics and the text), and right after it only
+    ; sprite 0 stays active. (Not none: VDU 23,27,7,0 removes the sprite
+    ; list, and the VDP's scanline interrupt may still be walking it on the
+    ; other core: switching it off and on every frame crashed the VDP after
+    ; a few seconds. With 1 the list stays, only its length changes.)
     ld a,(rt_tsh_on)
     or a
     jr z,.s
     ld a,(rt_spr_gate)
-    or a
-    call nz,rt_spr_count
+    cp 2
+    call nc,rt_spr_count
 .s:
     ld a,23
     rst.lis $10
@@ -966,9 +970,9 @@ rt_l2_swap:
     or a
     ret z
     ld a,(rt_spr_gate)
-    or a
-    ret z
-    xor a
+    cp 2
+    ret c
+    ld a,1
 ; VDU 23,27,7,A: the first A sprites active on the VDP
 rt_spr_count:
     push af

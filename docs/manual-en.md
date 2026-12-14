@@ -1208,10 +1208,18 @@ sprite[1].update()                 -- send the changed fields to the VDP
   hardware about 70–80 drawing commands), so this keeps games with many
   sprites at 60 pictures a second longer.
 * In a double-buffered mode (`layer2_flip`) the VDP draws the sprites into
-  the picture once, at the flip, over the graphics and the text: the
-  library keeps them switched off on the VDP while the picture is drawn,
-  because the VDP would draw every sprite again after each drawing
-  command.
+  the picture once, at the flip, over the graphics and the text: while
+  the picture is drawn the library keeps only sprite 0 active on the VDP,
+  because the VDP draws every active sprite again after each drawing
+  command. So give sprite 0 to something that is hidden most of the time
+  (an explosion, say). (Not none at all: switching the VDP's sprite list
+  off and on every frame can crash the VDP.)
+* With one screen buffer the VDP puts back what was under each sprite and
+  draws them again at the start of every frame, the last sprite put back
+  first and the first one drawn first. With many sprites this outlasts
+  the frame's blank time, so the low numbers are off the screen the
+  shortest: give them to the sprites near the top of the screen
+  (`shooter1.lz80n`: the enemies first, the stars last).
 * A mirrored, rotated or scaled pattern is made into its own VDP bitmap the
   first time it is used; after that it costs nothing extra.
 * The `palette` field exists and is not used.
