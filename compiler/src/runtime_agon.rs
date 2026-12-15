@@ -1178,6 +1178,8 @@ rt_l2_clear:
     ld a,(rt_spr_hw)
     or a
     jr nz,.v
+    ld a,2                  ; (the text outside the picture too)
+    ld (rt_tsh_bd),a
     xor a
     ld (rt_vp_nar),a
     ld hl,rt_l2_full
@@ -1489,6 +1491,8 @@ rt_tsh_put:
     inc (hl)
     ld a,1
     ld (rt_tsh_dirty),a
+    inc a                   ; the border rows: into both buffers
+    ld (rt_tsh_bd),a
     pop hl
     pop de
     pop bc
@@ -1573,6 +1577,8 @@ rt_tsh_idle:
     ret
 
 rt_tsh_cls:
+    ld a,2
+    ld (rt_tsh_bd),a
     ld a,1
     ld (rt_tsh_dirty),a
     ld a,$FF                ; no row has text
@@ -1595,10 +1601,34 @@ rt_tsh_draw:
     ld (rt_tsh_ink),a
     ld a,(rt_tsh_lo)        ; only the rows that may have text
     ld b,a
-    ld hl,rt_tsh_hi
+    ld a,(rt_tsh_hi)
+    ld c,a
+    ; L2_256: rows 0..2 and 27..29 are outside the picture, where no
+    ; drawing reaches (the graphics viewport): drawn into each buffer once
+    ; after a change (rt_tsh_bd), then only the rows over the picture
+    ld hl,rt_tsh_bd
     ld a,(hl)
+    or a
+    jr z,.pic
+    dec (hl)
+    jr .rng
+.pic:
+    ld a,(rt_l2mode)
+    or a
+    jr nz,.rng
+    ld a,b
+    cp 3
+    jr nc,.lo3
+    ld b,3
+.lo3:
+    ld a,c
+    cp 27
+    jr c,.rng
+    ld c,26
+.rng:
+    ld a,c
     cp b
-    jp c,.end
+    ret c                   ; (nothing drawn: the cursor and ink as they are)
     inc a
     ld (rt_tsh_end),a
     call rt_tsh_off0        ; HL = row B
@@ -3057,6 +3087,7 @@ rt_tsh_run: db 0
 rt_tsh_lo:  db $FF          ; the rows with text: lo .. hi (none: lo > hi)
 rt_tsh_hi:  db 0
 rt_tsh_end: db 0
+rt_tsh_bd:  db 2            ; flips that still draw the border rows (L2_256)
 rt_vp_l:    dw 0
 rt_vp_t:    dw 0
 rt_vp_r:    dw 0

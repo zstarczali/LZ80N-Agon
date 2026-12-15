@@ -3235,6 +3235,23 @@ fn batched_flips_use_no_vsync_callback() {
     }
 }
 
+/// Double-buffered L2_256: text in the border rows (outside the picture,
+/// where no drawing reaches) goes into each buffer once after a change;
+/// text over the picture is drawn again at every flip.
+#[test]
+fn border_text_drawn_twice_only() {
+    let src = "layer2_mode(L2_256)\nat(0, 1)\nwrite(\"QZX\")\nat(10, 1)\nwrite(\"JKW\")\n\
+        for i = 1, 10 do\n    layer2_clear(0)\n    layer2_flip()\n    vsync()\nend\n";
+    let (bin, syms) = build_opts("bordertext", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(30).unwrap();
+    let st = &m.vdp.stream;
+    let n = |w: &[u8]| st.windows(3).filter(|x| *x == w).count();
+    assert_eq!(n(b"QZX"), 3, "border: written, then into both buffers");
+    assert!(n(b"JKW") >= 11, "over the picture: every flip");
+    assert!(m.vdp.text().contains("QZX"));
+}
+
 /// tools/sendhex: the name typed (key presses), the file written as hex
 /// lines with its size and CRC32.
 #[test]
