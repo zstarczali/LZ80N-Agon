@@ -155,7 +155,7 @@
         {
           "comment": "standard library (written in LZ80N, always reserved)",
           "name": "support.function.library.lz80n",
-          "match": "\\b(sprites_visible|sprites_hardware|sprite_collision|layer2_visible|rgb|vline|line|rect|fill_rect|circle|fill_circle|ellipse|fill_ellipse|triangle|fill_triangle|layer2_scroll|palette|palette9|rgb9|sound_reset|sound_mix|tone|noise|volume|sound_off|beep|play|play_loop|playing|sound_tick)\\b(?=\\s*\\()"
+          "match": "\\b(sprites_visible|sprites_hardware|sprite_collision|layer2_visible|rgb|vline|line|rect|fill_rect|circle|fill_circle|ellipse|fill_ellipse|triangle|fill_triangle|layer2_scroll|band_scroll|vdu_batch|vdu_flush|vdp_sync|palette|palette9|rgb9|sound_reset|sound_mix|tone|noise|volume|sound_off|beep|play|play_loop|playing|sound_tick)\\b(?=\\s*\\()"
         },
         { "name": "support.class.library.lz80n", "match": "\\bSprite\\b" }
       ]

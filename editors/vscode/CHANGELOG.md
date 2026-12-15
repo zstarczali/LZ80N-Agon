@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+* For LZ80N for the Agon 1.6.0: hover, completion and highlighting for
+  `band_scroll`, `vdu_batch`, `vdu_flush` and `vdp_sync`.
+
 ## 1.3.0
 
 * For LZ80N for the Agon 1.5.0: hover, completion and highlighting for

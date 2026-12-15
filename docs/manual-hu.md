@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.5.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.6.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -197,7 +197,7 @@ hogy a program elkezdi használni a modult:
 | Modul | Nevek |
 |-------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprites_hardware` `sprite_collision` |
-| grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
+| grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `band_scroll` `vdu_batch` `vdu_flush` `vdp_sync` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (és a többi `PAL_` név) |
 | hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
 | fájl | a `file_` és `FILE_` kezdetű nevek |
@@ -954,7 +954,8 @@ end
 A `vsync()` a képkocka munkáját is elvégezteti a könyvtárral: megjelennek a
 sprite-ok változásai, és lejátszik a hangmeghajtó (17. fejezet). Grafikus
 módban előbb megvárja, hogy a VDP mindent kirajzoljon, amit előtte kapott,
-így a következő kép egy képkocka elején indul.
+így a következő kép egy képkocka elején indul (a `vdp_sync(false)` után
+nem, 14.3).
 
 Időmérés:
 
@@ -999,6 +1000,9 @@ rajzol.
 | `layer2_flip()` | kettős pufferelés: megmutatja az eddig rajzolt képet, a rajzolás a másik pufferben folytatódik |
 | `layer2_mode(m)` | `L2_256`, `L2_320`, `L2_640` vagy `L2_200` (14.1) |
 | `layer2_scroll(dx, dy)` | a kép eltolása `dx` képponttal jobbra (negatívval balra) és `dy`-nal lefelé (felfelé) (14.2) |
+| `band_scroll(y, h, dx)` | csak az `y` … `y + h - 1` sorok eltolása `dx` képponttal jobbra (negatívval balra) (14.2) |
+| `vdu_batch(on)` / `vdu_flush()` | a képkocka VDP-parancsai egy VDP-pufferként mennek / az eddig gyűjtöttek most mennek (14.3) |
+| `vdp_sync(on)` | a `vsync()` megvárja-e, hogy a VDP utolérje (`true`, ez az alap) vagy nem (14.3) |
 | `layer2_width()` / `layer2_height()` → word | az aktuális mód mérete |
 | `layer2_visible(on)` | a teljesség kedvéért elfogadott: a képernyő mindig látszik |
 
@@ -1073,6 +1077,61 @@ utána írd ki újra. A `dx` és a `dy` `sbyte` (-128…127). Kettős
 pufferelésnél csak a rajzolás alatt álló puffer mozdul.
 
 Az `examples/scroll.lz80n` egy tájat görget 320 × 200-ban, mintákkal.
+
+**Sávok (parallax).** A `band_scroll(y, h, dx)` csak az `y` … `y + h - 1`
+sorokat tolja el (a teljes szélességben) `dx` képponttal jobbra (negatívval
+balra), a többi sor marad. A parallax táj egymást nem fedő sávokból áll,
+mindegyik a saját sebességével mozog, és csak a beúszó csíkot kell
+megrajzolni, `draw_image_part`-tal. Az `examples/christmas.lz80n` így
+mozgat öt sávot, az Agonon másodpercenként 60 képpel.
+
+```lua
+band_scroll(144, 51, -4)                        -- a fák 4 képponttal balra
+draw_image_part(trees, 316, 144, sx, 0, 4, 51)  -- a beúszott 4 oszlop
+```
+
+### 14.3 Sebesség az Agonon: a VDP
+
+Minden rajzolás egy parancs, amelyet az eZ80 soros vonalon küld a VDP-nek
+(kb. 115 KB másodpercenként, képkockánként mintegy 1900 bájt). A gépen
+mérve:
+
+* **A parancsok száma többet számít, mint a méretük.** A vonalon érkező
+  két parancs között a VDP billentyűzetet, egeret és kurzort kezel: egy
+  parancs kb. 50–90 µs-ba kerül neki, bármit csinál. VDP-pufferből futtatva
+  ugyanaz a parancs kb. 2,5-ször olcsóbb.
+* **`vdu_batch(true)`**: a program VDP-parancsait összegyűjti, és egy
+  VDP-pufferként küldi el, amelyet aztán a VDP lefuttat: a `layer2_flip()`
+  hívásakor (a cserével együtt), a `vsync()`-nél, a `vdu_flush()`-nál, és
+  ha 2 KB összegyűlt. A képek és a minták továbbra is azonnal mennek. A
+  képkocka közepén hívott `vdu_flush()`-sal a VDP már rajzol egy részt,
+  miközben a program a következőt készíti.
+* **`vdp_sync(false)`**: a `vsync()` nem várja meg, hogy a VDP kirajzolja,
+  amit kapott (csak a képkockát várja), így az eZ80 már a következő képet
+  készíti, amíg a VDP ezt rajzolja. Egy képernyővel és `vdu_batch`-csel a
+  VDP minden képkocka parancsait a saját VSYNC-jénél futtatja, így egy kép
+  sem mutat félkész képkockát.
+* **A csere a `vsync()` előtt legyen, ne utána.** A csere a VDP-n megvárja
+  a VSYNC-et. Ha közvetlenül egy VSYNC után kérjük (`vsync()`, aztán
+  `layer2_flip()`), majdnem egy egész képkockát vár, és minden kép két
+  képkockáig tart.
+
+Egy gyors, kettős pufferelésű játék ciklusa:
+
+```lua
+vdu_batch(true)
+vdp_sync(false)
+while true do
+    move_things()
+    draw()                  -- a rejtett pufferbe, gyűjtve
+    layer2_flip()           -- a parancsok és a csere egy pufferként mennek
+    vsync()                 -- a következő képkocka
+end
+```
+
+Ezzel a shooter másodpercenként 30 helyett 57–60 képet rajzol, a karácsonyi
+demó 30 helyett 58–60-at. Az `examples/fps.lz80n` gyűjtéssel és anélkül is
+mér beállításokat (B).
 
 ---
 
@@ -1604,7 +1663,8 @@ is gyors. Ezek a szabályok akkor segítenek, amikor minden ciklus számít:
    `fixed + fixed` egyetlen 16 bites összeadás.
 6. **Rajzolj kevesebbet.** Minden rajzoló hívás egy VDP parancs a soros
    vonalon: egy `fill_rect` sokkal olcsóbb sok `plot`-nál, és egy már a
-   VDP-hez küldött kép (`draw_image`) egyetlen rövid parancs.
+   VDP-hez küldött kép (`draw_image`) egyetlen rövid parancs. Számold meg
+   egy képkocka parancsait, és gyűjtsd őket (`vdu_batch`, 14.3).
 7. **Kerüld a hosszú stringeket a belső ciklusokban.** Minden
    stringértékadás lemásolja a szöveget.
 8. **Nézd meg a generált kódot.** Az `lz80nc -S` megírja az `.asm` fájlt, a
@@ -1697,7 +1757,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
-| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `band_scroll`, `vdu_batch`, `vdu_flush`, `vdp_sync`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
@@ -1737,8 +1797,8 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
 | `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
-| `christmas.lz80n` | karácsonyi demó: ötrétegű parallax görgetés (az átlátszatlan részek külön, gyorsabb képek), hardveres sprite-okból álló szán, hóesés, zene, FPS a felső sorban |
-| `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor tíz beállítást mér (dobozok, hardveres vagy szoftveres VDP-sprite-ok, `vsync()` be / ki), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
+| `christmas.lz80n` | karácsonyi demó: öt parallax sáv, amelyet a VDP tol el (`band_scroll`, csak a beúszó csík rajzolódik), kettős pufferelés és gyűjtött parancsok (60 FPS az Agonon), hardveres sprite-okból álló szán, hold és hó, zene, FPS a felső sorban |
+| `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor tizenkét beállítást mér (dobozok, hardveres vagy szoftveres VDP-sprite-ok, `vsync()` be / ki, gyűjtéssel vagy anélkül), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
 | `strings.lz80n` | stringek és stringfüggvények, futó felirat |
 | `tables.lz80n` | tömb-kezdőértékek: menü, oszlopdiagram és színtáblák, `/=` `%=` |
 | `life.lz80n` | életjáték 2D tömbökön, 2D kezdőértékek |
@@ -1749,7 +1809,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `bignum.lz80n` | `long` és `fixed16`: nagy pontszámok, 12!, egy ágyúgolyó pályája |
 | `recursion.lz80n` | rekurzió: fraktálfa, Hanoi tornyai, kölcsönös rekurzió |
 | `modules.lz80n` | egy program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
-| `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang, FPS a felső sorban |
+| `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang, FPS a felső sorban; gyűjtött parancsok, a csere a `vsync()` előtt (57–60 FPS az Agonon) |
 | `shooter1.lz80n` | ugyanez a játék egy képernyőpufferrel (`layer2_flip` nélkül): a csillagok is hardveres sprite-ok, összesen 77, így a program csak sprite-okat mozgat, a képbe semmit sem rajzol |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
 | `sprites.lz80n` | sprite-ok, PNG erőforrások |
