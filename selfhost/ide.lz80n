@@ -112,10 +112,6 @@ const HT1_N = 15280
 const HL_N = 2500
 const MACHINE = "Agon"
 
--- the compiled program, the first stage of the compiler
-function out_file() -> string
-    return "out.bin"
-end
 
 function lexer_file() -> string
     return "lexer.bin"
@@ -855,6 +851,16 @@ end
 
 string fname = ""
 string main_name = ""       -- the program compiled (fname may be an include)
+
+-- the compiled program: named after the program compiled (christmas.lz80n
+-- -> christmas.bin, next to it), as asm.bin names it
+function out_file() -> string
+    string src = main_name
+    byte n = len(src)
+    if n == 0 or src == "in.lz80n" then return "out.bin" end
+    if n > 6 and sub(src, n - 6, 6) == ".lz80n" then return sub(src, 0, n - 6) .. ".bin" end
+    return src .. ".bin"
+end
 bool modified = false
 word cy = 0                 -- cursor line
 byte cx = 0                 -- cursor column
