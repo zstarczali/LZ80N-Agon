@@ -2791,6 +2791,138 @@ rt_snd_run:
 rt_ay_vol:  db 0,1,2,2,3,4,6,8,12,17,24,34,48,68,96,127
 "#;
 
+/// Tracker music (`.pt3`, rendered by pt3::encode_agon): a step every 1/50 s
+/// written to the virtual AY (`rt_ay_write`), five steps in six frames, run
+/// from rt_vsync with the sound driver.
+pub const MUS: &str = r#"
+; ---- music ----
+; HL = descriptor (dl stream; dl loop step), A = 1: loop, D = AY chip 0..2
+rt_mus_play:
+    push af
+    push de
+    push hl
+    call rt_mus_stop
+    pop hl
+    pop de
+    pop af
+    ld (rt_mus_loop),a
+    ld a,d
+    ld (rt_mus_chip),a
+    ld (rt_mus_desc),hl
+    ld de,rt_mus_ptr
+    ld bc,3
+    ldir
+    xor a
+    ld (rt_mus_wait),a
+    ld (rt_mus_time),a
+    inc a
+    ld (rt_mus_on),a
+    ret
+
+; stop and silence the chip
+rt_mus_stop:
+    ld a,(rt_mus_on)
+    or a
+    ret z
+    xor a
+    ld (rt_mus_on),a
+rt_mus_quiet:
+    ld a,(rt_mus_chip)
+    ld d,a
+    ld e,$3F
+    ld a,7
+    call rt_ay_write
+    ld e,8
+.v:
+    push de
+    ld a,(rt_mus_chip)
+    ld d,a
+    ld a,e
+    ld e,0
+    call rt_ay_write
+    pop de
+    inc e
+    ld a,e
+    cp 11
+    jr nz,.v
+    ret
+
+; one 60 Hz frame (from rt_snd_run): a step in five of six
+rt_mus_frame:
+    ld a,(rt_mus_on)
+    or a
+    ret z
+    ld a,(rt_mus_time)
+    add a,5
+    cp 6
+    jr c,.k
+    sub 6
+    ld (rt_mus_time),a
+    jr rt_mus_step
+.k:
+    ld (rt_mus_time),a
+    ret
+
+; one step of the song
+rt_mus_step:
+    ld a,(rt_mus_wait)
+    or a
+    jr z,.r
+    dec a
+    ld (rt_mus_wait),a
+    ret
+.r:
+    call .byte
+    cp 128
+    jr c,.reg
+    cp 255
+    jr z,.end
+    sub 129                 ; 128 + n: this step and n - 1 more
+    ld (rt_mus_wait),a
+    ret
+.reg:
+    push af
+    call .byte
+    ld e,a
+    ld a,(rt_mus_chip)
+    ld d,a
+    pop af
+    call rt_ay_write
+    jr .r
+.end:
+    ld a,(rt_mus_loop)
+    or a
+    jr z,.stop
+    ld hl,(rt_mus_desc)
+    inc hl
+    inc hl
+    inc hl
+    ld de,rt_mus_ptr
+    ld bc,3
+    ldir
+    jr .r
+.stop:
+    xor a
+    ld (rt_mus_on),a
+    jp rt_mus_quiet
+.byte:
+    ld.lil hl,(rt_mus_ptr)
+    ld.lil a,(hl)
+    inc.lil hl
+    ld.lil (rt_mus_ptr),hl
+    ret
+"#;
+
+pub const MUS_DATA: &str = r#"
+rt_mus_on:   db 0
+rt_mus_loop: db 0
+rt_mus_chip: db 0
+rt_mus_wait: db 0
+rt_mus_time: db 0
+rt_mus_desc: dw 0
+rt_mus_ptr:  dl 0
+"#;
+
 /// Sound work areas.
 pub const SND_DATA: &str = r#"
 rt_ay_on:   db 0

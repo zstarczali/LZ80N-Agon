@@ -3284,3 +3284,45 @@ fn sendhex_writes_a_file_as_hex() {
     let want = format!("#SENDHEX 77\n{}\n#END {:08X}\n", rows.join("\n"), !c);
     assert_eq!(m.printed, want);
 }
+
+/// Tracker music: every step of the module reaches the virtual AY (chip 1
+/// here), five in six frames; music_once ends silent, music_stop silences.
+#[test]
+fn run_music_pt3() {
+    let src = r#"
+asset tune = "../examples/assets/tune.pt3"
+music_play(tune, 1)
+while not key(KEY_S) do vsync() end
+music_stop()
+print(music_playing())
+music_once(tune)
+print(music_playing())
+while music_playing() do vsync() end
+print("end")
+"#;
+    let song = crate::pt3::load(&examples().join("assets/tune.pt3")).unwrap();
+    let state = |r: &[u8]| -> Vec<u8> { r[..11].iter().enumerate().map(|(i, &v)| if (8..11).contains(&i) && v & 16 != 0 { 13 } else { v }).collect() };
+    let mut want: Vec<Vec<u8>> = song.frames.iter().map(|f| state(&f.regs)).collect();
+    want.dedup();
+    let (bin, syms) = build_opts("r_music", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    let mut seen: Vec<Vec<u8>> = vec![];
+    for _ in 0..360 {
+        m.run_frames(1).unwrap();
+        let s = state(&ay_regs(&m, &syms)[1]);
+        if seen.last() != Some(&s) {
+            seen.push(s);
+        }
+    }
+    assert!(seen.len() > 20, "{seen:?}");
+    let first = seen.iter().position(|s| *s == want[0]).expect("the first step");
+    assert!(first <= 2, "{seen:?}");
+    let seen = &seen[first..];
+    assert_eq!(seen[..], want[..seen.len()], "the steps in order");
+    assert!(ay_regs(&m, &syms)[0][8..11].iter().all(|&v| v == 0), "chip 0 untouched");
+    m.press(81);
+    m.run(2_000_000_000).unwrap();
+    assert_eq!(m.printed, "false\ntrue\nend\n");
+    assert!(ay_regs(&m, &syms)[0][8..11].iter().all(|&v| v == 0), "silent after music_once");
+    assert_eq!(ay_regs(&m, &syms)[0][7], 0x3F);
+}

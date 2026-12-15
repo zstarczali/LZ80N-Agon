@@ -195,6 +195,8 @@ struct Gen {
     agon_far_arrays: Vec<String>,
     /// The labels of the sample assets (`.wav`).
     samples: Vec<String>,
+    /// The labels of the music assets (`.pt3`).
+    music: Vec<String>,
     /// Contents of the 8K blocks after the code (pictures, far arrays): (block, bytes, note).
     far_pages: Vec<(u32, Vec<u8>, String)>,
     /// pages of `far noinit` arrays: not cleared at startup
@@ -213,8 +215,6 @@ struct Gen {
     uses_long: bool,
 }
 
-/// Built-in functions the Agon does not have: tracker music.
-const AGON_MISSING: &[&str] = &["music_play", "music_once", "music_playing", "music_stop"];
 
 const INTRINSICS: &[&str] = &[
     "print", "write", "vsync", "border", "sprite_load", "memory", "nextreg", "port",
@@ -871,7 +871,15 @@ impl Gen {
             return Ok(());
         }
         if ext("pt3") {
-            return Err(Diag::new(pos, ".pt3 music is not available on the Agon"));
+            // music: the AY registers of every step, rendered now, above the
+            // data segment; a descriptor (the stream, its loop step) in it
+            let song = crate::pt3::load(&full).map_err(|e| Diag::new(pos, e))?;
+            let (bytes, loop_off) = crate::pt3::encode_agon(&song);
+            let _ = writeln!(self.data, "{label}: dl {label}_mus\n    dl {label}_mus + {loop_off}");
+            self.agon_far.push((format!("{label}_mus"), bytes));
+            self.music.push(label.clone());
+            self.globals.insert(name.to_string(), Sym::Asset { label, patterns: None, image: None });
+            return Ok(());
         }
         let mut a = crate::assets::load(&full).map_err(|e| Diag::new(pos, e))?;
         if a.patterns.is_some() {
@@ -4852,9 +4860,6 @@ impl Gen {
             self.gen_expr(&args[0], Ty::Byte)?;
             return Ok(None);
         }
-        if AGON_MISSING.contains(&name) && !self.funcs.contains_key(name) {
-            return Err(Diag::new(pos, format!("`{name}` is not available on the Agon (yet)")));
-        }
         match name {
             "print" | "write" => {
                 let is_print = name == "print";
@@ -5320,6 +5325,38 @@ impl Gen {
                 self.e("call rt_smp_play");
                 return Ok(None);
             }
+            "music_play" | "music_once" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(Diag::new(pos, format!("`{name}` takes a music asset and an optional AY chip (0-2)")));
+                }
+                let label = match &args[0].kind {
+                    ExprKind::Name(n) => match self.lookup(n) {
+                        Some(Sym::Asset { label, .. }) if self.music.contains(&label) => label,
+                        _ => return Err(Diag::new(args[0].pos, format!("`{n}` is not music (`asset name = \"file.pt3\"`)"))),
+                    },
+                    _ => return Err(Diag::new(args[0].pos, "expected the name of a music asset")),
+                };
+                if let Some(chip) = args.get(1) {
+                    self.gen_expr(chip, Ty::Byte)?;
+                    self.e("ld d,a");
+                } else {
+                    self.e("ld d,0");
+                }
+                self.e(&format!("ld hl,{label}"));
+                self.e(if name == "music_play" { "ld a,1" } else { "xor a" });
+                self.e("call rt_mus_play");
+                return Ok(None);
+            }
+            "music_stop" => {
+                argc(0)?;
+                self.e("call rt_mus_stop");
+                return Ok(None);
+            }
+            "music_playing" => {
+                argc(0)?;
+                self.e("ld a,(rt_mus_on)");
+                return Ok(Some(Ty::Bool));
+            }
             "sample_stop" | "sample_playing" => {
                 if args.len() > 1 {
                     return Err(Diag::new(pos, format!("`{name}` takes a voice (0-2), or nothing for all")));
@@ -5653,20 +5690,28 @@ impl Gen {
         if pictures {
             out.push_str(rt::IMG);
         }
-        let sound = uses("call rt_ay_write");
+        let music = uses("rt_mus_");
+        let sound = uses("call rt_ay_write") || music;
         if sound {
             out.push_str(rt::SND);
+        }
+        if music {
+            out.push_str(rt::MUS);
         }
         let samples = uses("call rt_smp_");
         if samples {
             out.push_str(rt::SMP);
         }
         // the sound module's driver runs from vsync
-        match self.funcs.get("sound_tick") {
-            Some(f) if sound => {
-                let _ = writeln!(out, "rt_snd_hook:\n    jp rt_snd_run\nrt_snd_tick:\n    jp {}\n", f.label);
+        // (and the music's)
+        if sound {
+            out.push_str("rt_snd_hook:\n    jp rt_snd_run\nrt_snd_tick:\n");
+            if let Some(f) = self.funcs.get("sound_tick") {
+                let _ = writeln!(out, "    call {}", f.label);
             }
-            _ => out.push_str("rt_snd_hook:\n    ret\n"),
+            out.push_str(if music { "    jp rt_mus_frame\n\n" } else { "    ret\n\n" });
+        } else {
+            out.push_str("rt_snd_hook:\n    ret\n");
         }
         // `interrupt frame`: the VBLANK interrupt (GPIO port B pin 1) chained
         // in front of MOS's handler
@@ -5700,6 +5745,9 @@ impl Gen {
         }
         if samples {
             out.push_str(rt::SMP_DATA);
+        }
+        if music {
+            out.push_str(rt::MUS_DATA);
         }
         if pictures {
             out.push_str(rt::IMG_DATA);

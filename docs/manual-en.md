@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.6.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.7.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1434,6 +1434,34 @@ sample_stop(0)               -- only the engine
 * Memory: a second at 8000 Hz takes 8000 bytes. 8000–16000 Hz is plenty
   for effects.
 
+### 17.4 Tracker music (`.pt3`)
+
+```lua
+asset tune = "assets/tune.pt3"
+
+music_play(tune)             -- over and over (from the module's loop position)
+music_once(tune)             -- once
+if music_playing() then ... end
+music_stop()
+music_play(tune, 1)          -- on the second group of channels (3-5)
+```
+
+* A `.pt3` file is a ProTracker 3 or Vortex Tracker II module. The
+  compiler plays it through once and stores the sound registers of every
+  step (50 a second) after the program code, only those that change.
+* `vsync()` (and `pause`, `wait_key`) sends the changes to the VDP, five
+  steps in every six frames, so the tempo is the module's. A program that
+  calls `vsync()` every frame hears it without gaps.
+* The second argument is the group of three channels (0–2, default 0):
+  channels 0–2, 3–5 or 6–8. Sound effects on the other channels play
+  alongside it; `beep` and `play` on the music's channels interfere with it.
+* The Agon has no AY envelope: a voice that uses the envelope sounds at a
+  steady volume.
+* `music_stop()` and the end of `music_once` silence the music's channels.
+* The compiler on the Agon (the IDE) does not take `.pt3` files yet.
+
+See `examples/music.lz80n`.
+
 ---
 
 ## 18. The frame interrupt
@@ -1717,7 +1745,7 @@ Not supported yet:
 
 * more than 64 KB of variables, strings and the stack together (big tables,
   strings and arrays of structs belong in `far` arrays, 19.1)
-* tracker music (`.pt3`)
+* `.pt3` music in the compiler on the Agon (the IDE); `lz80nc` takes it
 
 Planned: an intermediate representation and register allocation in the
 code generator (a register cache in the optimiser already drops the loads
@@ -1788,6 +1816,7 @@ of values that are still in a register).
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound, FPS on the top line; batched, the swap before `vsync()` (57–60 FPS on the Agon) |
 | `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are hardware sprites too, 77 in all, so the program only moves sprites and draws nothing into the picture |
+| `music.lz80n` | ProTracker 3 music (`music_play`, `music_once`, `music_stop`) |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |
 | `benchmarks/benchmark.lz80n` | speed measurement |
