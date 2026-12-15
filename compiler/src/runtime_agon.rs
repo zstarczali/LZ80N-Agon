@@ -1166,12 +1166,16 @@ rt_l2_clear:
     call rt_rgb222
     ld (rt_l2bg),a          ; (layer2_scroll fills with it)
     push af
-    ; double-buffered 256x192: the border too (the VDP draws the sprites
-    ; into the buffer, where only a clear takes them away again)
+    ; double-buffered 256x192: the border too (the VDP draws software
+    ; sprites into the buffer, where only a clear takes them away again;
+    ; hardware sprites are not in it)
     ld a,(rt_tsh_on)
     or a
     jr z,.v
     ld a,(rt_l2mode)
+    or a
+    jr nz,.v
+    ld a,(rt_spr_hw)
     or a
     jr nz,.v
     xor a
