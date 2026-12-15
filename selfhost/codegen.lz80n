@@ -1699,17 +1699,7 @@ end
 -- HL = HL * sz
 function scale_n(word sz)
     if sz == 1 then return end
-    if sz == 2 then
-        oi("add hl,hl")
-    elseif sz == 4 then
-        oi("add hl,hl")
-        oi("add hl,hl")
-    else
-        os("    ld de,")
-        odec(sz)
-        onl()
-        oi("call rt_mul16")
-    end
+    mul_const(sz)
 end
 
 -- the address of a variable, element or field in HL; its type in pl_ty,
@@ -1826,6 +1816,15 @@ end
 
 -- operands: left -> DE, right -> HL, both at (w, sg) (16-bit)
 function gen_pair(word l, word r, byte w, bool sg)
+    if const_eval(r) and const_fits(w) then
+        word k = const_word(w, sg)
+        gen(l, w, sg)
+        oi("ex de,hl")
+        os("    ld hl,")
+        odec(k)
+        onl()
+        return
+    end
     gen(l, w, sg)
     oi("push hl")
     gen(r, w, sg)
@@ -1920,8 +1919,201 @@ function gen_arith(byte op, word l, word r, byte w, bool sg)
         gen_arith32(op, l, r)
         return
     end
+    -- a constant on the right (or a constant factor on either side): no
+    -- call, no loop (as compiler/src/codegen.rs does)
+    if const_eval(r) and const_fits(w) and const_right(op, sg) then
+        word k = const_word(w, sg)
+        gen(l, w, sg)
+        arith_const(op, k, sg)
+        fix(w, sg)
+        return
+    end
+    if op == B_MUL and const_eval(l) and const_fits(w) then
+        word k = const_word(w, sg)
+        gen(r, w, sg)
+        mul_const(k)
+        fix(w, sg)
+        return
+    end
     gen_pair(l, r, w, sg)
     arith_tail(op, w, sg)
+end
+
+-- the constant cv as an operand of width w: a byte one only when it is
+-- one (as gen would load it)
+function const_fits(byte w) -> bool
+    if w ~= 1 then return w == 2 end
+    return cv >= -128 and cv <= 255
+end
+
+-- cv in HL as gen loads it at width w
+function const_word(byte w, bool sg) -> word
+    word k = word(cv)
+    if w == 1 then
+        k = k & 255
+        if sg and k >= 128 then k = k | 0xFF00 end
+    end
+    return k
+end
+
+-- does op with a constant right side have a form without a call?
+function const_right(byte op, bool sg) -> bool
+    if op == B_MUL or op == B_SHL or op == B_SHR then return true end
+    if op == B_ADD or op == B_SUB or op == B_AND or op == B_OR or op == B_XOR then return true end
+    if op == B_DIV or op == B_MOD then
+        if sg then return false end
+        long v = cv & 0xFFFF
+        return v ~= 0 and v & (v - 1) == 0
+    end
+    return false
+end
+
+-- HL = HL op k (k constant; for / and %: unsigned, a power of two)
+function arith_const(byte op, word k, bool sg)
+    if op == B_SUB then
+        op = B_ADD
+        k = 0 - k
+    end
+    if op == B_ADD then
+        if k <= 3 then
+            while k > 0 do
+                oi("inc hl")
+                k -= 1
+            end
+        elseif k >= 0xFFFD then
+            while k ~= 0 do
+                oi("dec hl")
+                k += 1
+            end
+        else
+            os("    ld de,")
+            odec(k)
+            onl()
+            oi("add hl,de")
+        end
+    elseif op == B_AND or op == B_OR or op == B_XOR then
+        string ins = "and "
+        if op == B_OR then ins = "or " end
+        if op == B_XOR then ins = "xor " end
+        byte hi = byte(k >> 8)
+        byte lo = byte(k & 255)
+        -- (a byte that does not change is left as it is)
+        bool skip_h = (op == B_AND and hi == 255) or (op ~= B_AND and hi == 0)
+        bool skip_l = (op == B_AND and lo == 255) or (op ~= B_AND and lo == 0)
+        if op == B_AND and hi == 0 then
+            oi("ld h,0")
+        elseif not skip_h then
+            oi("ld a,h")
+            os("    " .. ins)
+            odec(hi)
+            onl()
+            oi("ld h,a")
+        end
+        if op == B_AND and lo == 0 then
+            oi("ld l,0")
+        elseif not skip_l then
+            oi("ld a,l")
+            os("    " .. ins)
+            odec(lo)
+            onl()
+            oi("ld l,a")
+        end
+    elseif op == B_MUL then
+        mul_const(k)
+    elseif op == B_SHL then
+        k = k & 31
+        if k >= 16 then
+            oi("ld hl,0")
+            return
+        end
+        while k > 0 do
+            oi("add hl,hl")
+            k -= 1
+        end
+    elseif op == B_SHR then
+        k = k & 31
+        if k >= 16 then
+            if sg then
+                oi("ld a,h")
+                oi("rla")
+                oi("sbc a,a")
+                oi("ld h,a")
+                oi("ld l,a")
+            else
+                oi("ld hl,0")
+            end
+            return
+        end
+        shr_const(k, sg)
+    elseif op == B_DIV then
+        word n = 0
+        while k > 1 do
+            k = k >> 1
+            n += 1
+        end
+        shr_const(n, false)
+    else
+        -- % 2^n: the low n bits
+        word m = k - 1
+        oi("ld a,h")
+        os("    and ")
+        odec(m >> 8)
+        onl()
+        oi("ld h,a")
+        oi("ld a,l")
+        os("    and ")
+        odec(m & 255)
+        onl()
+        oi("ld l,a")
+    end
+end
+
+-- HL = HL >> n (0..15), signed or not
+function shr_const(word n, bool sg)
+    while n > 0 do
+        if sg then oi("sra h") else oi("srl h") end
+        oi("rr l")
+        n -= 1
+    end
+end
+
+-- HL = HL * v (16 bits): shifts and adds when they are few, as
+-- compiler/src/codegen.rs mul_const
+function mul_const(word v)
+    if v == 0 then
+        oi("ld hl,0")
+        return
+    end
+    word bits = 0
+    word ones = 0
+    word t = v
+    while t ~= 0 do
+        bits += 1
+        if t & 1 == 1 then ones += 1 end
+        t = t >> 1
+    end
+    if ones == 1 then
+        while v > 1 do
+            oi("add hl,hl")
+            v = v >> 1
+        end
+        return
+    end
+    if bits - 1 + ones - 1 <= 9 then
+        oi("ld d,h")
+        oi("ld e,l")
+        byte b = byte(bits - 1)
+        while b > 0 do
+            b -= 1
+            oi("add hl,hl")
+            if (v >> b) & 1 == 1 then oi("add hl,de") end
+        end
+        return
+    end
+    os("    ld de,")
+    odec(v)
+    onl()
+    oi("call rt_mul16")
 end
 
 -- DE = left, HL = right -> HL = left op right
