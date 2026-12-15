@@ -3080,8 +3080,8 @@ if failed then
         log_exec(stage("ide"))
     end
 else
-    -- the MOS executable
-    string name = "out.bin"
+    -- the MOS executable: named after the program (out.bin without the IDE)
+    string name = bin_name(ide_program())
     agon_write(name)
     log_s("asm: ")
     log_n(pass)

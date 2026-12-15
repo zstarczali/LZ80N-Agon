@@ -350,3 +350,25 @@ function log_show()
     log_len = 0
 end
 
+-- the program the IDE compiles (the first line of ide.on), "" without it
+function ide_program() -> string
+    string nm = ""
+    byte h = file_open("ide.on", FILE_READ)
+    if h == FILE_ERROR then return nm end
+    word ch = file_getc(h)
+    while ch ~= FILE_EOF and ch ~= 10 and len(nm) < 64 do
+        nm = nm .. chr(byte(ch))
+        ch = file_getc(h)
+    end
+    file_close(h)
+    return nm
+end
+
+-- the MOS executable of program src: its .lz80n replaced by .bin, next to
+-- it (christmas.lz80n -> christmas.bin); out.bin without a name (in.lz80n)
+function bin_name(string src) -> string
+    byte n = len(src)
+    if n == 0 or src == "in.lz80n" then return "out.bin" end
+    if n > 6 and sub(src, n - 6, 6) == ".lz80n" then return sub(src, 0, n - 6) .. ".bin" end
+    return src .. ".bin"
+end

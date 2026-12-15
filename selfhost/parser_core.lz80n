@@ -181,7 +181,7 @@ const B_LOR = 18
 
 -- The limits: the Agon has 444K for a stage and its tables
 const MAX_TOKENS = 8000
-const POOL_MAX = 16000     -- names and texts
+const POOL_MAX = 14000     -- names and texts
 const MAX_IDENTS = 2000     -- different names
 far noinit byte tk[MAX_TOKENS]          -- kind
 -- (words as two byte arrays: a far array holds at most 64K bytes, so a

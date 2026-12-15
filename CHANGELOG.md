@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.6.1 — 2026-12-15
+
+* The compiler on the Agon compiles `christmas.lz80n`, `shooter.lz80n` and
+  `shooter1.lz80n` again ("program too large: more than 12000 bytes of
+  names and texts"): the modules' `asm` text goes to the Agon without its
+  comments and indentation (the sound module 9466 -> 5862 bytes), and the
+  room is 14000 bytes. The largest examples need about 9000.
+* The IDE names the compiled program after its source, next to it:
+  `examples/christmas.lz80n` -> `examples/christmas.bin` (`out.bin` only
+  without the IDE).
+* Faster code from the compiler on the Agon: a constant operand of `*`,
+  `<<`, `>>`, `+`, `-`, `&`, `|`, `^`, and of unsigned `/` and `%` by a
+  power of two, needs no call, loop or push / pop, as with `lz80nc`; an
+  array element's address scales by shifts and adds. `christmas.lz80n`:
+  117000 -> 96000 eZ80 cycles a frame.
+* A faster batched `rt_vdu` (a pointer into the batch): `christmas.lz80n`
+  94000 -> 84000 eZ80 cycles a frame with `lz80nc`.
+
 ## 1.6.0 — 2026-12-15
 
 Faster graphics on the Agon, measured on the hardware: a VDP command that

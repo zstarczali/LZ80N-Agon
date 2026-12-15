@@ -294,26 +294,38 @@ rt_vdu:
     ret
 .b:
     pop af
-    push af
     push hl
-    push de
-    ld hl,(rt_vb_n)
-    ld de,rt_vb_buf
-    add hl,de
+    ld hl,(rt_vb_p)         ; (the next free byte)
     ld (hl),a
-    ld hl,(rt_vb_n)
     inc hl
-    ld (rt_vb_n),hl
+    ld (rt_vb_p),hl
+    push af
+    ld a,l                  ; full?
+    cp RT_VB_END_L
+    jr z,.f
+.n:
+    pop af
+    pop hl
+    ret
+.f:
     ld a,h
-    cp RT_VB_SIZE / 256
+    cp RT_VB_END_H
     jr nz,.n
     push bc
+    push de
     call rt_vb_part
-    pop bc
-.n:
     pop de
-    pop hl
-    pop af
+    pop bc
+    jr .n
+
+; HL = the number of bytes collected (A kept)
+rt_vb_count:
+    push de
+    ld hl,(rt_vb_p)
+    ld de,rt_vb_buf
+    or a
+    sbc hl,de
+    pop de
     ret
 
 ; the batch to the VDP: 23,0,&A0,id;0,n; and the n bytes (RST $18) for each
@@ -327,7 +339,7 @@ rt_vb_flush:
     push af
     ld a,(rt_vb_open)
     push hl
-    ld hl,(rt_vb_n)
+    call rt_vb_count
     or h
     or l
     jr z,.e
@@ -413,7 +425,7 @@ rt_vb_nocb:
 
 ; the collected bytes as a part of the batch (AF BC DE HL changed)
 rt_vb_part:
-    ld hl,(rt_vb_n)
+    call rt_vb_count
     ld a,h
     or l
     ret z
@@ -426,11 +438,13 @@ rt_vb_part:
     ld hl,rt_vb_hdr         ; write n
     ld bc,8
     call rt_vb_send
+    call rt_vb_count
+    push hl
+    pop bc
     ld hl,rt_vb_buf
-    ld bc,(rt_vb_n)
     call rt_vb_send
-    ld hl,0
-    ld (rt_vb_n),hl
+    ld hl,rt_vb_buf
+    ld (rt_vb_p),hl
     ret
 
 ; batching off for a while (a command whose data follows by RST $18), and
@@ -3054,7 +3068,7 @@ rt_vb_on:   db 0            ; vdu_batch: the VDU output is batched
 rt_vb_was:  db 0
 rt_vb_open: db 0
 rt_vb_was2: db 0            ; parts of the batch are on the VDP
-rt_vb_n:    dw 0
+rt_vb_p:    dw rt_vb_buf & $FFFF   ; the next free byte of rt_vb_buf
 rt_vb_cb:   db 0            ; the VSYNC call is set up
 rt_vb_hdr:  db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,0,0,0     ; write n
 rt_vb_cbdel: db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,$51,0,0 ; no VSYNC call
@@ -3066,6 +3080,8 @@ rt_vb_cbset: db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,2        ; 34 bytes
             db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2
             db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,$50,0,0
 rt_vb_buf:  ds RT_VB_SIZE
+RT_VB_END_L equ (rt_vb_buf + RT_VB_SIZE) & $FF   ; (its end, for rt_vdu)
+RT_VB_END_H equ ((rt_vb_buf + RT_VB_SIZE) >> 8) & $FF
 rt_vs_wait: db 1            ; vsync() lets the VDP catch up first (vdp_sync)
 rt_gfx:     db 0            ; 1: a graphics mode with the RGB222 palette
 rt_l2mode:  db 0

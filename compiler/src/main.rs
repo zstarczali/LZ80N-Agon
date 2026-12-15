@@ -399,7 +399,7 @@ Copy this folder to the SD card, go into it (cd) and start the IDE:\r\n\
 \r\n\
 Build -> Compile runs the stages one after the other: lexer.bin ->\r\n\
 tokens.bin, then (when the program has assets) assets.bin -> a_*.bin, then\r\n\
-codegen.bin -> out.asm, then asm.bin -> out.bin, and back to the IDE.\r\n\
+codegen.bin -> out.asm, then asm.bin -> the program (christmas.lz80n ->\r\nchristmas.bin, next to it; out.bin without the IDE), and back to the IDE.\r\n\
 Errors: codegen.err, assets.err, asm.err; build.log: the times.\r\n\
 Without the IDE: write the program to in.lz80n, then load lexer.bin and run.\r\n";
 

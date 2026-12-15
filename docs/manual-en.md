@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.6.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.6.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -1931,7 +1931,9 @@ the word under the cursor.
 The compiler runs as stages, each a MOS program that starts the next one:
 `lexer.bin` (tokens, includes and modules) -> `assets.bin` (pictures,
 sprite patterns and samples; only when the program has assets) -> `codegen.bin` (the
-assembly, `out.asm`) -> `asm.bin` (`out.bin`). By hand, without the IDE:
+assembly, `out.asm`) -> `asm.bin` (the program, named after its source
+and next to it: `examples/christmas.lz80n` gives `examples/christmas.bin`;
+`out.bin` without the IDE). By hand, without the IDE:
 save the program as `in.lz80n`, then
 
 ```
@@ -1947,9 +1949,10 @@ assembles only the program and the parts of the runtime it uses. Only
 the functions the program can call are compiled (a module has many it does
 not use), and the standard modules come lexed (`lib/*.tok`).
 
-Limits: a program of up to 8000 tokens, 5200 syntax tree nodes and 1500
-names (the compiler's own sources are larger: it does not compile itself
-on the Agon).
+Limits: a program of up to 8000 tokens, 5200 syntax tree nodes, 1500
+names and 14000 bytes of names and texts, the modules it uses included
+(the compiler's own sources are larger: it does not compile itself on the
+Agon). The examples fit: the largest need about 9000 bytes.
 
 The language is the same as with `lz80nc` on a PC (`selfhost/README.md`
 lists the details).

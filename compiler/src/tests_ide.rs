@@ -720,7 +720,8 @@ fn selfhost_ide_keyboard() {
 /// The whole chain on the SD card --export-selfhost writes: the editor
 /// types a program, saves it, Build -> Compile; ide.bin runs lexer.bin,
 /// codegen.bin and asm.bin (each loads the next one), which comes back to
-/// the editor; it shows the result. out.bin prints what it should.
+/// the editor; it shows the result. prog.bin (named after prog.lz80n)
+/// prints what it should.
 #[test]
 fn selfhost_ide_chain() {
     let ext = |c: u8| 0x80 | c;
@@ -743,7 +744,7 @@ fn selfhost_ide_chain() {
     let mut back = false;
     for _ in 0..400 {
         cpu.run_frames(50).unwrap_or_else(|e| panic!("{e}\n{}", cpu.vdp.text()));
-        if cpu.mos.files.contains_key("out.bin") && ide_row(&cpu, STATUS).contains("compiled") {
+        if cpu.mos.files.contains_key("prog.bin") && ide_row(&cpu, STATUS).contains("compiled") {
             back = true;
             break;
         }
@@ -765,8 +766,10 @@ fn selfhost_ide_chain() {
     assert!(!fs.contains_key("ide.on"), "ide.on left behind");
     let status = ide_row(&cpu, STATUS);
     assert!(status.contains("compiled"), "status: {status}\n{}", cpu.vdp.text());
-    // out.bin: the program
-    let mut m = Agon::new(&fs["out.bin"], Mos::default());
+    // prog.bin: the program, named after prog.lz80n
+    assert!(!fs.contains_key("out.bin"));
+    assert!(status.contains("prog.bin"), "status: {status}");
+    let mut m = Agon::new(&fs["prog.bin"], Mos::default());
     m.run(2_000_000_000).unwrap();
     assert!(m.vdp.text().contains("sq 144"), "{}", m.vdp.text());
 }
@@ -817,7 +820,7 @@ fn selfhost_ide_run_returns() {
     // the IDE's own end goes to MOS, not to itself again
     assert_ne!(cpu.peek(0x0AF100), 0xA5, "the return marker is still set");
     // started from MOS, a marker left behind (a reset) does not count
-    let mut m = Agon::new(&cpu.mos.files["out.bin"], Mos::default());
+    let mut m = Agon::new(&cpu.mos.files["prog.bin"], Mos::default());
     m.poke(0x0AF100, 0xA5);
     m.run(2_000_000_000).unwrap();
     assert!(m.vdp.text().contains("hi 42") && !m.vdp.text().contains("Press a key"), "{}", m.vdp.text());
