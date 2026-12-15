@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.6.1-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.7.0-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1455,6 +1455,34 @@ sample_stop(0)               -- csak a motor
 * Memória: egy másodperc 8000 Hz-en 8000 bájt. Effektekhez 8000–16000 Hz
   bőven elég.
 
+### 17.4 Tracker-zene (`.pt3`)
+
+```lua
+asset tune = "assets/tune.pt3"
+
+music_play(tune)             -- újra és újra (a modul ismétlési pontjától)
+music_once(tune)             -- egyszer
+if music_playing() then ... end
+music_stop()
+music_play(tune, 1)          -- a második csatornacsoporton (3-5)
+```
+
+* A `.pt3` fájl ProTracker 3 vagy Vortex Tracker II modul. A fordító egyszer
+  végigjátssza, és minden lépés (másodpercenként 50) hangregisztereit a
+  programkód után tárolja, csak azokat, amelyek változnak.
+* A `vsync()` (és a `pause`, a `wait_key`) küldi el a változásokat a
+  VDP-nek, hat képkockánként öt lépést, így a tempó a modulé. Az a program,
+  amely minden képkockában meghívja a `vsync()`-et, szünet nélkül hallja.
+* A második argumentum a háromcsatornás csoport (0–2, alapból 0): a 0–2.,
+  3–5. vagy 6–8. csatorna. A többi csatornán a hangeffektek mellette
+  szólnak; a zene csatornáin a `beep` és a `play` belezavar.
+* Az Agonnak nincs AY-burkológörbéje: a burkológörbét használó szólam
+  egyenletes hangerővel szól.
+* A `music_stop()` és a `music_once` vége elnémítja a zene csatornáit.
+* Az Agonon futó fordító (az IDE) még nem fogad `.pt3` fájlt.
+
+Lásd: `examples/music.lz80n`.
+
 ---
 
 ## 18. A képkocka-megszakítás
@@ -1740,7 +1768,7 @@ Még nem támogatott:
 
 * a változók, a stringek és a verem együtt több mint 64 KB-ja (a nagy
   táblák, a sztringek és a struktúratömbök `far` tömbbe valók, 19.1)
-* tracker-zene (`.pt3`)
+* `.pt3` zene az Agonon futó fordítóban (az IDE-ben); az `lz80nc` fordítja
 
 Tervben: köztes reprezentáció és regiszterallokáció a kódgenerátorban (az
 optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
@@ -1811,6 +1839,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `modules.lz80n` | egy program három fájlban: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
 | `shooter.lz80n` | kis űrlövölde: képből kivágott játékos, ötféle 16x16-os pixel-art ellenfél, csillagok, hang, FPS a felső sorban; gyűjtött parancsok, a csere a `vsync()` előtt (57–60 FPS az Agonon) |
 | `shooter1.lz80n` | ugyanez a játék egy képernyőpufferrel (`layer2_flip` nélkül): a csillagok is hardveres sprite-ok, összesen 77, így a program csak sprite-okat mozgat, a képbe semmit sem rajzol |
+| `music.lz80n` | ProTracker 3 zene (`music_play`, `music_once`, `music_stop`) |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
 | `sprites.lz80n` | sprite-ok, PNG erőforrások |
 | `benchmarks/benchmark.lz80n` | sebességmérés |

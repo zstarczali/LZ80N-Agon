@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
 
 <p align="center">
-  <img alt="version: 1.6.1" src="https://img.shields.io/badge/version-1.6.1-brightgreen">
+  <img alt="version: 1.7.0" src="https://img.shields.io/badge/version-1.7.0-brightgreen">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -23,7 +23,7 @@
   <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
   <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
   <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
-  <a href="examples/"><img alt="examples: 25 programs" src="https://img.shields.io/badge/examples-25%20programs-2ea44f"></a>
+  <a href="examples/"><img alt="examples: 26 programs" src="https://img.shields.io/badge/examples-26%20programs-2ea44f"></a>
 </p>
 
 A statically typed, Lua-inspired language that compiles to native eZ80
@@ -32,13 +32,13 @@ VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
 that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
 64 KB.
 
-Status: **1.6.1** — a complete command-line compiler, and the same compiler
+Status: **1.7.0** — a complete command-line compiler, and the same compiler
 with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
 variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics
 through the VDP (lines, circles, ellipses, triangles, PNG pictures,
 double buffering, hardware scrolling), palettes, VDP sprites (hardware sprites), sound on 9 VDP
-audio channels with background music, three `.wav` sample voices beside
+audio channels with background music and ProTracker 3 (`.pt3`) music, three `.wav` sample voices beside
 them, a frame interrupt, `far` arrays (of structs and strings too) in the
 Agon's 512 KB, files on the SD card, inline eZ80 `asm`, an optimizer, a
 built-in eZ80 assembler, and a test suite that runs the compiled programs in
@@ -127,6 +127,7 @@ Examples:
 | `shooter.lz80n` | a little space shooter with sprites cut from a picture |
 | `shooter1.lz80n` | the same shooter with one screen buffer: the stars are hardware sprites too (77 in all), the program draws nothing |
 | `strings.lz80n` | string values, `..`, `sub`/`find`/`upper`/`str`, user string functions, a ticker |
+| `music.lz80n` | ProTracker 3 music: `music_play`, `music_once`, `music_stop` |
 | `sound.lz80n` | 9 channels: background music (`play_loop`), `beep` piano, laser and noise effects |
 | `sprites.lz80n` | VDP sprites, PNG `asset` conversion, a class driving sprites |
 

@@ -332,7 +332,22 @@ address (dl), length (dl), length in frames of 1/50 s (dw, at most 32767).
 | `sample_playing([v])` → bool | after `sample_loop`: true until `sample_stop`; after `sample_play`: `frames()` has not reached the start + its length in frames; no argument: any voice |
 
 Runtime: `SMP` / `SMP_DATA` (`rt_smp_*`), compiled in when one of the
-four is used. Tracker music (`music_*`, `.pt3`) is an error on the Agon.
+four is used.
+
+Tracker music: `asset m = "file.pt3"` is rendered by `pt3::encode_agon`
+after the code (`a_m_mus`): `r, v` = register r (0..10) = v, `128 + n` =
+wait n steps (1..126), `255` = end; a voice using the AY envelope gets
+volume 13. Descriptor in the data segment: `dl stream; dl loop step`.
+
+| Call | |
+|------|---|
+| `music_play(m[, g])` / `music_once(m[, g])` | group `g` 0..2 (default 0) of `rt_ay_write`; loops from the loop step / stops at the end |
+| `music_stop()` | stop; mixer `$3F`, volumes 0 on the group |
+| `music_playing()` → bool | `rt_mus_on` |
+
+Runtime: `MUS` / `MUS_DATA` (`rt_mus_*`), with `SND`; `rt_snd_tick` runs
+`sound_tick` and `rt_mus_frame` (five steps in six frames) for every frame
+`rt_snd_run` counts. The self-hosted compiler rejects `.pt3`.
 
 ## Assets
 

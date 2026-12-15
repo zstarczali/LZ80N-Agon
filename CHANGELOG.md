@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0 — 2026-12-15
+
+* Tracker music on the Agon: `asset m = "file.pt3"` (ProTracker 3 /
+  Vortex Tracker II), `music_play`, `music_once`, `music_stop`,
+  `music_playing`. `lz80nc` plays the module through when compiling and
+  stores the sound registers of every step after the code; `vsync()` sends
+  the changes to the VDP, five steps in six frames, on a group of three
+  channels (0-2 by default). No AY envelope: such voices sound steadily.
+  New example: `examples/music.lz80n`. (The compiler on the Agon does not
+  take `.pt3` yet.)
+
 ## 1.6.1 — 2026-12-15
 
 * The compiler on the Agon compiles `christmas.lz80n`, `shooter.lz80n` and

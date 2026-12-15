@@ -1,0 +1,51 @@
+-- music.lz80n -- ProTracker 3 music
+--
+--  * asset tune = "assets/tune.pt3": a .pt3 module (ProTracker 3 or
+--    Vortex Tracker II). The compiler plays it through once and stores the
+--    AY registers of every step (50 a second) after the program; vsync()
+--    sends the changes to the VDP's sound channels, five steps in every six
+--    frames.
+--  * music_play(tune) loops (from the module's loop position),
+--    music_once(tune) plays it once; music_stop(); music_playing()
+--  * an optional second argument picks the AY chip (0-2, default 0): its
+--    channels 0-2, 3-5 or 6-8; the others stay free for sound effects
+--  * the Agon has no AY envelope: a voice that uses it sounds steadily
+--
+-- Keys: SPACE = stop / start, O = once, B = a beep on channel 3
+
+asset tune = "assets/tune.pt3"
+
+cls()
+ink(BRIGHT_CYAN)
+at(1, 2)
+write("PT3 music on channels 0-2")
+ink(BRIGHT_WHITE)
+at(3, 2)
+write("SPACE  stop / start")
+at(4, 2)
+write("O      play once")
+at(5, 2)
+write("B      beep on channel 3")
+
+music_play(tune)
+bool was = false
+
+while true do
+    vsync()
+    if key(KEY_SPACE) then
+        if music_playing() then music_stop() else music_play(tune) end
+        while key(KEY_SPACE) do vsync() end
+    end
+    if key(KEY_O) then
+        music_once(tune)
+        while key(KEY_O) do vsync() end
+    end
+    if key(KEY_B) then
+        beep(3, 60, 10)
+    end
+    if music_playing() ~= was then
+        was = music_playing()
+        at(8, 2)
+        if was then write("playing ") else write("stopped ") end
+    end
+end

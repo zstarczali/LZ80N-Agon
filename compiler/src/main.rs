@@ -13,6 +13,7 @@ mod lexer;
 mod parser;
 mod peephole;
 mod prelude;
+mod pt3;
 mod runtime;
 mod runtime_agon;
 

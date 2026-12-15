@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0
+
+* For LZ80N for the Agon 1.7.0: hover, completion and highlighting for
+  `music_play`, `music_once`, `music_stop` and `music_playing`.
+
 ## 1.4.0
 
 * For LZ80N for the Agon 1.6.0: hover, completion and highlighting for
