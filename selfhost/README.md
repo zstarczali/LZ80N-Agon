@@ -45,7 +45,9 @@ the next (`file_run`):
    `compiler/src/runtime_agon.rs` and `runtime.rs`). The modules come
    from `lib/lib_*.lz80n`. Only the functions the program can call are
    compiled. Errors: `codegen.err` (`error LINE:COL message`).
-4. `asm.bin`: assembles `out.asm` into `out.bin` (errors: `asm.err`,
+4. `asm.bin`: assembles `out.asm` into the program, named after the
+   source in `ide.on` and next to it (`examples/christmas.lz80n` ->
+   `examples/christmas.bin`), `out.bin` without it (errors: `asm.err`,
    `LINE: message`). The same subset as the Rust assembler: the eZ80
    instructions in ADL mode with the `.SIS` / `.LIL` suffixes (`.SIS`
    added to 16-bit memory accesses as the Rust assembler does), labels and
@@ -56,7 +58,7 @@ the next (`file_run`):
    arrays and written with 24-bit block copies.
 
 `build.log` has the messages of the stages with their times; they also
-appear on the screen. With `run.on` the stages start `out.bin` at the end;
+appear on the screen. With `run.on` the stages start the program at the end;
 with `ide.on` they go back to the IDE. When the IDE started the compile,
 `asm.bin` also puts a marker and the IDE's name at `$0AF100` (in the memory
 the runtime keeps for `rt_run`) and writes `ide.ret`: at its end the

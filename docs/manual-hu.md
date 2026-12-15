@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.6.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.6.1-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -1957,7 +1957,9 @@ során az ENTER megnyitja a fejezetét, F szöveget keres, N újra keresi. Az F1
 A fordító lépésekben fut, mindegyik egy MOS-program, amely elindítja a
 következőt: `lexer.bin` (tokenek, include-ok és modulok) -> `assets.bin`
 (képek, sprite-minták és hangminták; csak ha a programnak vannak erőforrásai) ->
-`codegen.bin` (az assembly, `out.asm`) -> `asm.bin` (`out.bin`). Kézzel, az
+`codegen.bin` (az assembly, `out.asm`) -> `asm.bin` (a program, a forrása
+nevén és mellette: az `examples/christmas.lz80n`-ből
+`examples/christmas.bin` lesz; IDE nélkül `out.bin`). Kézzel, az
 IDE nélkül: mentsd a programot `in.lz80n` néven, aztán
 
 ```
@@ -1974,9 +1976,11 @@ futtatórendszer általa használt részeit fordítja le. Csak azok a függvény
 amelyeket a program meghívhat (egy modulban sok olyan van, amit nem
 használ), és a szabványos modulok tokenizálva érkeznek (`lib/*.tok`).
 
-Korlátok: egy program legfeljebb 8000 token, 5200 szintaxisfa-csomópont és
-1500 név lehet (a fordító saját forrása ennél nagyobb: az Agonon nem tudja
-lefordítani önmagát).
+Korlátok: egy program legfeljebb 8000 token, 5200 szintaxisfa-csomópont,
+1500 név és 14000 bájtnyi név és szöveg lehet, az általa használt
+modulokkal együtt (a fordító saját forrása ennél nagyobb: az Agonon nem
+tudja lefordítani önmagát). A példák beleférnek: a legnagyobbaknak kb. 9000
+bájt kell.
 
 A nyelv ugyanaz, mint az `lz80nc`-vel a PC-n (a részleteket a
 `selfhost/README.md` sorolja fel).
