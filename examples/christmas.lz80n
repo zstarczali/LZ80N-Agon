@@ -13,14 +13,19 @@
 --    VDP move a band's pixels in its memory, and only the strip that comes
 --    in (as wide as the band moved, 0..12 pixels) is drawn
 --    (draw_image_part)
---  * the sky, the stars and the text are drawn once: one screen, no double
---    buffering
+--  * the sky and the stars are drawn once in each of the two screens
+--    (double buffering, layer2_flip: no picture shows a band half moved);
+--    the screen drawn into was shown two frames ago, so each keeps where
+--    its bands are
 --  * the sleigh (12), the moon (9) and the snow (18) are hardware sprites:
 --    the VDP puts them on the picture as it sends it out, it costs no
 --    drawing
 --  * a frame's VDU commands go to the VDP as one buffer (vdu_batch), and
 --    vsync() does not wait for the VDP to draw them (vdp_sync(false)): the
 --    eZ80 makes the next frame meanwhile
+--  * the last 8 rows are black, as the top of the screen: when the VDP is
+--    late with the first lines of a picture it shows the last ones there
+--    again (a bright line at the top)
 --  * "Jingle Bells" (J. L. Pierpont, 1857) on three channels
 --
 -- Keys: O / P or the joystick = slower / faster (and backwards),
@@ -46,7 +51,10 @@ const LAYERS = 5
 byte shift[LAYERS] = {4, 3, 2, 1, 0}
 byte band_y[LAYERS] = {22, 48, 99, 144, 195}    -- (as the pictures were made)
 byte band_h[LAYERS] = {15, 51, 45, 51, 33}
-byte shown[LAYERS]          -- the picture's column at the left edge now
+-- the picture's column at the left edge, in each of the two screens (the
+-- one drawn into was shown two frames ago)
+byte shown[2 * LAYERS]
+byte buf = 0                -- the screen drawn into: shown[buf * LAYERS + n]
 
 -- the sprites: the sleigh 0..11, the moon 12..20, the snow 21..
 const MOON = 12
@@ -97,7 +105,7 @@ end
 -- screen columns x .. x + w - 1 of layer n (the picture repeats)
 function draw_cols(byte n, word x, word w)
     while w > 0 do
-        word c = (word(shown[n]) + x) & 0xFF
+        word c = (word(shown[buf * LAYERS + n]) + x) & 0xFF
         word k = min(w, STRIP_W - c)
         draw_part(n, x, c, k)
         x += k
@@ -108,11 +116,12 @@ end
 -- layer n where the camera puts it: the band moves, the strip that comes
 -- in is drawn
 function move_layer(byte n)
+    byte k = buf * LAYERS + n
     byte now = byte((camera >> shift[n]) & 0xFF)
-    sword d = sword(byte(now - shown[n]))
-    if d >= 128 then d -= 256 end       -- (at most MAX_SPEED either way)
+    sword d = sword(byte(now - shown[k]))
+    if d >= 128 then d -= 256 end       -- (two frames: 2 * MAX_SPEED at most)
     if d == 0 then return end
-    shown[n] = now
+    shown[k] = now
     band_scroll(band_y[n], band_h[n], -d)
     if d > 0 then
         draw_cols(n, SCREEN_W - word(d), word(d))
@@ -126,17 +135,18 @@ function star_colour(byte i) -> byte
     return rgb(7, 7, 3)
 end
 
--- the screen once: the sky, the stars, the layers, the ground's flat end
+-- a screen once: the sky, the stars, the layers, the ground's flat end
 function draw_scene()
     fill_rect(0, 0, SCREEN_W, 20, 0x00)
     fill_rect(0, 20, SCREEN_W, 24, 0x01)
     fill_rect(0, 44, SCREEN_W, 4, 0x41)
     fill_rect(0, 228, SCREEN_W, 4, rgb(4, 4, 3))
+    fill_rect(0, 232, SCREEN_W, 8, 0x00)   -- (see the end)
     for i = 0, STARS - 1 do
         plot(stars[i].x, stars[i].y, star_colour(byte(i)))
     end
     for n = 0, LAYERS - 1 do
-        shown[n] = byte((camera >> shift[n]) & 0xFF)
+        shown[buf * LAYERS + n] = byte((camera >> shift[n]) & 0xFF)
         draw_cols(n, 0, SCREEN_W)
     end
 end
@@ -226,13 +236,15 @@ sprite_load(P_MOON, extra)
 sprites_visible(true, false)
 seed(frames())
 init()
-draw_scene()
-at(29, 1)
-write("O/P speed  M music  Q quit")
+for k = 0, 1 do             -- both screens
+    draw_scene()
+    layer2_flip()
+    buf = 1 - buf
+end
 music()
 
 bool flying_left = false
--- FPS meter: the pictures shown in the last second (bottom right); the
+-- FPS meter: the pictures shown in the last second (top left); the
 -- text changes only when the number does
 word fps_t = 0
 byte fps_n = 0
@@ -291,10 +303,14 @@ while not key(KEY_Q) do
     camera += word(speed)
     t += 1
 
-    for n = 0, LAYERS - 1 do move_layer(n) end
+    -- (vdu_flush: the VDP draws a part while the next one is made and sent)
+    for n = 0, LAYERS - 1 do
+        move_layer(n)
+        vdu_flush()
+    end
 
-    -- one star a frame: its twinkle
-    byte i = t % 32
+    -- one star every two frames: its twinkle, in both screens
+    byte i = (t >> 1) % 32
     if i < STARS then plot(stars[i].x, stars[i].y, star_colour(i)) end
 
     -- the sleigh goes up and down on a sine wave; the reindeer run
@@ -304,13 +320,12 @@ while not key(KEY_Q) do
     byte angle = t * 2
     sword bob = sword(sin(angle) * 12)
     draw_sleigh(112, 80 + bob, picture)
+    vdu_flush()
     move_snow()
 
     if fps_new then
         fps_new = false
-        -- (columns 30..38: a character in the last column of the last row
-        -- would make the screen scroll up)
-        at(29, 30)
+        at(0, 0)
         if show_fps then
             write("FPS ", fps_v, " ")
             if batch then write("b ") else write("  ") end
@@ -319,6 +334,8 @@ while not key(KEY_Q) do
         end
     end
     fps_tick()
+    layer2_flip()
+    buf = 1 - buf
     vsync()                             -- (plays the music too)
 end
 sound_reset()

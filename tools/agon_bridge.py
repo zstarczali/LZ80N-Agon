@@ -88,11 +88,31 @@ def main():
         txt.write("".join(chr(b) if 32 <= b < 127 or b in (10, 13) else "" for b in data).replace("\r\n", "\n").replace("\r", "\n"))
 
     while True:
-        r, _, _ = select.select([s.fileno(), fd], [], [], 1.0)
-        if s.fileno() in r:
-            data = s.read(4096)
-            if data:
-                log(data)
+        try:
+            r, _, _ = select.select([s.fileno(), fd], [], [], 1.0)
+            if s.fileno() in r:
+                data = s.read(4096)
+                if data:
+                    log(data)
+        except (serial.SerialException, OSError) as e:
+            # the USB adapter went away for a moment (a reset can do it):
+            # open the port again when it is back
+            txt.write(f"\n[bridge] port lost ({e}); waiting for it\n")
+            print(f"port lost: {e}", flush=True)
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                pass
+            while True:
+                time.sleep(1)
+                try:
+                    s.open()
+                    break
+                except (serial.SerialException, OSError):
+                    pass
+            txt.write("\n[bridge] port open again\n")
+            print("port open again", flush=True)
+            continue
         if fd in r:
             chunk = os.read(fd, 4096)
             if not chunk:                    # the writer closed: reopen

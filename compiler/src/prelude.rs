@@ -650,14 +650,19 @@ end
 function band_scroll(word y, word h, sword dx)
     if h == 0 or dx == 0 then return end
     l2_band(y, y + h - 1)
-    if dx > 0 then l2_scroll(0, byte(dx)) else l2_scroll(1, byte(-dx)) end
-    l2_band(0, 0xFFFF)
+    if dx > 0 then l2_scr(0, byte(dx)) else l2_scr(1, byte(-dx)) end
+    asm
+        ld a,1                  ; the band's viewport stays until a drawing
+        ld (rt_vp_nar),a        ; needs the whole screen (rt_vp_chk)
+    end
 end
 
 -- a graphics viewport: rows y0 .. y1, the whole width (two moves and
 -- VDU 23,0,&9D; VDU 24 would make the VDP send its mode packet)
 function l2_band(word y0, word y1)
     asm
+        xor a                   ; (no whole screen first)
+        ld (rt_vp_nar),a
         ld hl,0
         ld de,(p_l2_band_y0)
         ld a,4
@@ -686,25 +691,42 @@ end
 
 function l2_scroll(byte dir, byte n)
     asm
+        call rt_vp_chk          ; (the whole screen's viewport)
+    end
+    l2_scr(dir, n)
+end
+
+-- VDU 23,7,2,dir,n in the graphics viewport as it is; what comes in is
+-- the background colour (the text background's, black again after it)
+function l2_scr(byte dir, byte n)
+    asm
+        ld a,(rt_l2bg)
+        or a
+        jr z,.k                 ; (black: the text background already)
         ld a,17
         call rt_vdu
         ld a,(rt_l2bg)
         or $80
         call rt_vdu
+.k:
         ld a,23
         call rt_vdu
         ld a,7
         call rt_vdu
         ld a,2
         call rt_vdu
-        ld a,(p_l2_scroll_dir)
+        ld a,(p_l2_scr_dir)
         call rt_vdu
-        ld a,(p_l2_scroll_n)
+        ld a,(p_l2_scr_n)
         call rt_vdu
+        ld a,(rt_l2bg)
+        or a
+        jr z,.e
         ld a,17                 ; the text background black again
         call rt_vdu
         ld a,$80
         call rt_vdu
+.e:
     end
 end
 

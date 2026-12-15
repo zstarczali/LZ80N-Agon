@@ -3097,8 +3097,9 @@ fn batched_vdu_output() {
 }
 
 /// band_scroll(y, h, dx): only the band moves (VDU 23,7 in a viewport set by
-/// two moves and VDU 23,0,&9D, never VDU 24); the viewport is the whole
-/// screen again after it; draw_image_part clips the same way.
+/// two moves and VDU 23,0,&9D, never VDU 24); the next drawing makes the
+/// viewport the whole screen again (not before: fewer VDP commands);
+/// draw_image_part clips the same way.
 #[test]
 fn band_scroll_moves_one_band() {
     let src = "layer2_mode(L2_320)\n\
@@ -3129,7 +3130,28 @@ fn band_scroll_moves_one_band() {
     assert_eq!(p(99, 150), p(0, 0));
     assert_eq!(p(102, 150), p(0, 0));
     assert_eq!(p(100, 152), p(0, 0));
-    assert_eq!(m.vdp.gvp, (0, 0, 319, 239));
+    // the part's viewport stays until a drawing needs the whole screen
+    assert_eq!(m.vdp.gvp, (100, 150, 101, 151));
+}
+
+/// After band_scroll / draw_image_part the viewport is narrow; a clear, a
+/// layer2_scroll and a fill made afterwards work on the whole screen.
+#[test]
+fn whole_screen_after_a_band() {
+    let src = "layer2_mode(L2_320)\n\
+        band_scroll(50, 10, 3)\nlayer2_clear(rgb(7, 0, 0))\n\
+        band_scroll(50, 10, 3)\nfill_rect(0, 0, 8, 240, rgb(0, 7, 0))\nlayer2_scroll(8, 0)\n\
+        band_scroll(50, 10, 3)\nplot(319, 239, rgb(0, 0, 3))\n";
+    let (bin, syms) = build_opts("band2", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(5).unwrap();
+    let p = |x: i32, y: i32| m.vdp.pixel(x, y);
+    let (red, green) = (p(100, 0), p(10, 239));
+    assert_ne!(red, green);
+    assert_eq!(p(100, 239), red, "cleared everywhere");
+    assert_eq!(p(10, 0), green, "scrolled everywhere");
+    assert_eq!(p(2, 0), p(2, 239));
+    assert_ne!(p(319, 239), red, "plotted at the corner");
 }
 
 /// christmas scrolls its bands (band_scroll + the strip that comes in): after
@@ -3184,6 +3206,32 @@ fn vdp_sync_off_skips_the_catch_up() {
         let asks = m.vdp.stream.windows(3).filter(|w| *w == [23, 0, 0x82]).count();
         assert_eq!(asks >= 5, want, "vdp_sync({on}): {asks} questions");
         assert_ne!(m.vdp.pixel(5, 1), 0);
+    }
+}
+
+/// vdu_batch + vdp_sync(false): one screen runs each frame's batch at the
+/// VDP's VSYNC (a buffer callback); with layer2_flip no callback (the swap
+/// waits for the VSYNC itself; a callback could run a swap written but not
+/// yet called, and the next call would swap again), and every frame's batch
+/// is run with its swap.
+#[test]
+fn batched_flips_use_no_vsync_callback() {
+    for (flip, want) in [("", true), ("layer2_flip()\n    ", false)] {
+        let src = format!(
+            "layer2_mode(L2_320)\nvdu_batch(true)\nvdp_sync(false)\nfor i = 1, 6 do\n    plot(word(i), 1, 0xFF)\n    {flip}vsync()\nend\n"
+        );
+        let (bin, syms) = build_opts("batchflip", &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(20).unwrap();
+        let st = &m.vdp.stream;
+        let cb = st.windows(8).filter(|w| *w == [23, 0, 0xA0, 0x01, 0x7E, 0x50, 0, 0]).count();
+        assert_eq!(cb > 0, want, "{flip:?}: {cb} callbacks");
+        if !want {
+            let swaps = st.windows(3).filter(|w| *w == [23, 0, 0xC3]).count();
+            let calls = st.windows(6).filter(|w| *w == [23, 0, 0xA0, 0x00, 0x7E, 1]).count();
+            assert_eq!(swaps, 12, "each swap written once and run once");
+            assert!(calls >= 6, "{calls} calls");
+        }
     }
 }
 

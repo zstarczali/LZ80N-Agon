@@ -351,7 +351,10 @@ rt_vb_flush:
 ; every frame shows one whole batch. All registers kept.
 rt_vb_frame:
     push af
-    ld a,(rt_vs_wait)
+    ld a,(rt_swapped)       ; a swap this frame (double-buffered): it waited
+    or a                    ; for the VSYNC itself; a VSYNC call could run
+    jr nz,.sw               ; a swap written but not yet called, and wait
+    ld a,(rt_vs_wait)       ; for one more
     or a
     jr nz,.now
     ld a,(rt_vb_on)
@@ -380,6 +383,9 @@ rt_vb_frame:
 .now:
     pop af
     jp rt_vb_flush
+.sw:
+    pop af
+    jp rt_vb_nocb
 
 ; the VSYNC call off (vdp_sync(true), vdu_batch(false), the end): what was
 ; written goes, and is run now. All registers kept.
@@ -989,9 +995,64 @@ rt_gcol:
     call rt_vdu
     ret
 
+; the graphics viewport (rt_vp_l), (rt_vp_t) .. (rt_vp_r), (rt_vp_b): two
+; moves and VDU 23,0,&9D (VDU 24 would make the VDP send its mode packet)
+rt_vp_set:
+    xor a
+    ld (rt_vp_nar),a
+    ld hl,(rt_vp_l)
+    ld de,(rt_vp_t)
+    ld a,4
+    call rt_plot_xy
+    ld hl,(rt_vp_r)
+    ld de,(rt_vp_b)
+    ld a,4
+    call rt_plot_xy
+    ld a,23
+    call rt_vdu
+    xor a
+    call rt_vdu
+    ld a,$9D
+    jp rt_vdu
+; the whole screen again
+rt_vp_full:
+    ld hl,0
+    ld (rt_vp_l),hl
+    ld (rt_vp_t),hl
+    ld hl,(rt_l2wid)
+    dec hl
+    ld (rt_vp_r),hl
+    ld a,(rt_l2hmax)
+    ld l,a
+    ld h,0
+    ld (rt_vp_b),hl
+    jp rt_vp_set
+
+; the graphics viewport the whole screen again, if a band operation left
+; it narrow. All registers but AF kept.
+rt_vp_chk:
+    ld a,(rt_vp_nar)
+    or a
+    ret z
+    push hl
+    push de
+    call rt_vp_full
+    pop de
+    pop hl
+    ret
+
 ; A = PLOT code, HL = x, DE = y: VDU 25, code, x; y; (registers preserved but A)
 rt_plot_xy:
     push af
+    ld a,(rt_vp_nar)        ; a narrow graphics viewport left by a band
+    or a                    ; operation: the whole screen first
+    jr z,.go
+    push hl
+    push de
+    call rt_vp_full
+    pop de
+    pop hl
+.go:
     ld a,25
     call rt_vdu
     pop af
@@ -1113,6 +1174,8 @@ rt_l2_clear:
     ld a,(rt_l2mode)
     or a
     jr nz,.v
+    xor a
+    ld (rt_vp_nar),a
     ld hl,rt_l2_full
     ld b,17
 .f:
@@ -1129,6 +1192,7 @@ rt_l2_clear:
     call rt_vdu
     xor a
     call rt_vdu
+    call rt_vp_chk
     pop af
     or $80
     call rt_vdu
@@ -1327,6 +1391,8 @@ rt_l2_view:
     ld hl,rt_l2_modes
     add hl,de
 rt_l2_view0:
+    xor a                   ; (VDU 24 below)
+    ld (rt_vp_nar),a
     ld a,29                 ; VDU 29, x; y;: graphics origin
     call rt_vdu
     ld b,4
@@ -1361,6 +1427,17 @@ rt_l2_full:
 ; HL = rt_tcy * 80 + rt_tcx (rows are 80 bytes apart in every mode)
 rt_tsh_off:
     ld a,(rt_tcy)
+    call rt_tsh_row
+    ld d,0
+    ld a,(rt_tcx)
+    ld e,a
+    add hl,de
+    ret
+; HL = row B * 80
+rt_tsh_off0:
+    ld a,b
+; HL = row A * 80
+rt_tsh_row:
     ld l,a
     ld h,0
     add hl,hl
@@ -1372,10 +1449,6 @@ rt_tsh_off:
     add hl,hl
     add hl,hl               ; * 64
     add hl,de               ; * 80
-    ld d,0
-    ld a,(rt_tcx)
-    ld e,a
-    add hl,de
     ret
 
 ; the character in rt_tsh_ch, in ink rt_tink, at the cursor
@@ -1388,6 +1461,17 @@ rt_tsh_put:
     ld a,(rt_tcx)
     cp b
     call nc,rt_tsh_nl0
+    ld a,(rt_tcy)           ; (the rows with text: rt_tsh_lo .. rt_tsh_hi)
+    ld hl,rt_tsh_lo
+    cp (hl)
+    jr nc,.lo
+    ld (hl),a
+.lo:
+    inc hl
+    cp (hl)
+    jr c,.hi
+    ld (hl),a
+.hi:
     call rt_tsh_off
     ld de,(rt_lk_tsh)
     add hl,de
@@ -1427,6 +1511,18 @@ rt_tsh_nl0:
     ld (rt_tcy),a
     ret
 .scroll:
+    ld hl,rt_tsh_lo         ; (the rows with text move up too)
+    ld a,(hl)
+    or a
+    jr z,.l0
+    dec (hl)
+.l0:
+    inc hl
+    ld a,(hl)
+    or a
+    jr z,.h0
+    dec (hl)
+.h0:
     ld hl,(rt_lk_tsh)       ; the characters, then the inks, up a row
     call .up
     ld hl,(rt_lk_tsh)
@@ -1475,6 +1571,10 @@ rt_tsh_idle:
 rt_tsh_cls:
     ld a,1
     ld (rt_tsh_dirty),a
+    ld a,$FF                ; no row has text
+    ld (rt_tsh_lo),a
+    xor a
+    ld (rt_tsh_hi),a
     ld hl,(rt_lk_tsh)
     ld d,h
     ld e,l
@@ -1489,8 +1589,17 @@ rt_tsh_cls:
 rt_tsh_draw:
     ld a,$FF
     ld (rt_tsh_ink),a
-    ld hl,(rt_lk_tsh)
-    ld b,0                  ; row
+    ld a,(rt_tsh_lo)        ; only the rows that may have text
+    ld b,a
+    ld hl,rt_tsh_hi
+    ld a,(hl)
+    cp b
+    jp c,.end
+    inc a
+    ld (rt_tsh_end),a
+    call rt_tsh_off0        ; HL = row B
+    ld de,(rt_lk_tsh)
+    add hl,de
 .row:
     ld c,0                  ; column
     ld a,1
@@ -1545,9 +1654,10 @@ rt_tsh_draw:
     add hl,de
     pop de
     inc b
-    ld a,(rt_trows)
+    ld a,(rt_tsh_end)
     cp b
     jr nz,.row
+.end:
     ld a,17
     call rt_vdu
     ld a,(rt_tink)
@@ -2812,38 +2922,9 @@ rt_draw_part:
     pop hl
     ld a,$ED
     call rt_plot_xy
-    jp rt_vp_full
-
-; the graphics viewport (rt_vp_l), (rt_vp_t) .. (rt_vp_r), (rt_vp_b): two
-; moves and VDU 23,0,&9D (VDU 24 would make the VDP send its mode packet)
-rt_vp_set:
-    ld hl,(rt_vp_l)
-    ld de,(rt_vp_t)
-    ld a,4
-    call rt_plot_xy
-    ld hl,(rt_vp_r)
-    ld de,(rt_vp_b)
-    ld a,4
-    call rt_plot_xy
-    ld a,23
-    call rt_vdu
-    xor a
-    call rt_vdu
-    ld a,$9D
-    jp rt_vdu
-; the whole screen again
-rt_vp_full:
-    ld hl,0
-    ld (rt_vp_l),hl
-    ld (rt_vp_t),hl
-    ld hl,(rt_l2wid)
-    dec hl
-    ld (rt_vp_r),hl
-    ld a,(rt_l2hmax)
-    ld l,a
-    ld h,0
-    ld (rt_vp_b),hl
-    jp rt_vp_set
+    ld a,1                  ; (the viewport stays: the next drawing that
+    ld (rt_vp_nar),a        ; needs the whole screen sets it, rt_plot_xy)
+    ret
 
 ; signed: HL = max(HL, 0)
 rt_smax0:
@@ -2890,10 +2971,6 @@ rt_img_px:  dw 0
 rt_img_py:  dw 0
 rt_img_pw:  dw 0
 rt_img_ph:  dw 0
-rt_vp_l:    dw 0
-rt_vp_t:    dw 0
-rt_vp_r:    dw 0
-rt_vp_b:    dw 0
 "#;
 
 /// What the core (STARTUP, the runtime, DATA) takes from the program: a
@@ -2973,6 +3050,15 @@ rt_spr_gate: db 0           ; sprites active (0: none): only for a swap
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0
 rt_tsh_run: db 0
+rt_tsh_lo:  db $FF          ; the rows with text: lo .. hi (none: lo > hi)
+rt_tsh_hi:  db 0
+rt_tsh_end: db 0
+rt_vp_l:    dw 0
+rt_vp_t:    dw 0
+rt_vp_r:    dw 0
+rt_vp_b:    dw 0
+rt_vp_nar:  db 0            ; 1: the graphics viewport is a band's, not the
+                            ; whole screen (rt_vp_chk)
 rt_tink:    db 15
 rt_tcx:     db 0
 rt_tcy:     db 0
