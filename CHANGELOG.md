@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.6.0 — 2026-12-15
+
+Faster graphics on the Agon, measured on the hardware: a VDP command that
+comes over the serial line costs the VDP about 50–90 µs whatever it does
+(it does keyboard and cursor work between two commands), one run from a
+VDP buffer about 2.5 times less; so the number of commands counts.
+
+* `vdu_batch(on)` / `vdu_flush()`: a frame's VDP commands collected and sent
+  as one VDP buffer, run by the VDP at `layer2_flip()` (with the swap),
+  `vsync()`, `vdu_flush()` or when 2 KB are full. Picture and sample uploads
+  are not batched.
+* `vdp_sync(on)`: with `false`, `vsync()` does not wait for the VDP to catch
+  up, so the eZ80 makes the next picture while the VDP draws. With one
+  screen and `vdu_batch`, the VDP runs each frame's batch at its VSYNC
+  (a buffer callback), so no picture shows half a frame; with
+  `layer2_flip` no callback (it ran a swap twice: a faint second picture).
+* `band_scroll(y, h, dx)`: only rows `y` … `y + h - 1` move (VDU 23,7 in a
+  graphics viewport set with two moves and `VDU 23,0,&9D`).
+* A band's (and `draw_image_part`'s) graphics viewport stays until a drawing
+  needs the whole screen: fewer commands.
+* Double-buffered text is redrawn only in its rows that have text; in
+  `L2_256` the rows outside the picture go into each buffer once after a
+  change. `layer2_clear` clears the border only with software sprites.
+* `christmas.lz80n`: five bands that do not overlap, moved by the VDP,
+  only the strip that comes in drawn; double-buffered and batched: 58–60
+  FPS on the Agon (was 15–19), no band shown half moved.
+* `shooter.lz80n`: batched, and the swap asked before `vsync()` (after a
+  VSYNC it waited a whole frame on the VDP): 57–60 FPS (was 30).
+* `fps.lz80n`: twelve set-ups, two of them batched; B switches by hand.
+* Tools: `tools/recv.lz80n` and `tools/agon_send.py` (files to the Agon over the
+  USB cable, YMODEM), `tools/agon_bridge.py` (the Agon's console over the
+  USB cable; it opens the port again when the adapter goes away for a
+  moment), `tools/sendhex.lz80n` (a file from the SD card to the computer
+  as hex lines).
+* The test VDP knows VDP buffers, VSYNC callbacks and `VDU 23,0,&9D`.
+
 ## 1.5.0 — 2026-12-14
 
 * Hardware sprites, on by default: the VDP puts them on every line of the

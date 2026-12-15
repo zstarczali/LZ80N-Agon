@@ -9,7 +9,7 @@
 //!   after the stack the main program and the functions, which may grow
 //!   beyond $050000 (ADL calls and jumps are 24-bit)
 //!
-//! MOS is called with `rst.lis $08` / `rst.lis $10` (the MOS RST handlers
+//! MOS is called with `rst.lis $08` / `call rt_vdu` (the MOS RST handlers
 //! return to the mode they were called from); MOS API calls need MB = 0 and
 //! 24-bit pointers, which `rt_mos` and `rt_hl24` provide.
 //!
@@ -61,6 +61,9 @@ pub const AGON: &str = r#"
 ; program (RT_RET)
 __main_end:
 rt_exit:
+    call rt_vb_nocb
+    xor a
+    ld (rt_vb_on),a
     ld.lil a,(RT_RET)
     cp RT_RET_ON
     jr z,rt_exit_ret
@@ -68,11 +71,11 @@ rt_exit_mos:
     call rt_lk_irqr
     call rt_kbv_off
     ld a,23                 ; the text cursor back on
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     ld sp,(rt_mos_sp)
     pop af
     ld mb,a
@@ -99,7 +102,7 @@ rt_exit_ret:
     ld a,(hl)
     or a
     jr z,.k
-    rst.lis $10
+    call rt_vdu
     inc hl
     jr .m
 .k:
@@ -169,11 +172,11 @@ rt_run_24:
     call rt_lk_irqr
     call rt_kbv_off
     ld a,23                 ; the text cursor back on
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     jp RT_TR
 ; (runs at RT_TR: no labels inside)
 rt_tr_code:
@@ -227,6 +230,7 @@ rt_kbv_off:
 ; MOS API call: A = function, other registers as it takes them (24-bit
 ; pointers, see rt_hl24). MB is 0 during the call. Returns what MOS returns.
 rt_mos:
+    call rt_vb_flush
     ld (rt_mos_fn),a
     xor a
     ld mb,a
@@ -264,14 +268,204 @@ rt_agon_init:
 ; VDU 23,1,0: no text cursor
 rt_nocursor:
     ld a,23
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; ---- VDU output ----
+; A to the VDP at once, also while the output is batched
+rt_vdu_now:
+    db $49,$D7              ; rst.lis $10
+    ret
+
+; A to the VDP: at once (MOS RST $10), or into the batch (vdu_batch) that
+; rt_vb_flush sends as one VDP buffer and runs there: the VDP then does not
+; do its keyboard and event work between the commands. All registers kept.
+rt_vdu:
+    push af
+    ld a,(rt_vb_on)
+    or a
+    jr nz,.b
+    pop af
+    db $49,$D7              ; rst.lis $10
+    ret
+.b:
+    pop af
+    push af
+    push hl
+    push de
+    ld hl,(rt_vb_n)
+    ld de,rt_vb_buf
+    add hl,de
+    ld (hl),a
+    ld hl,(rt_vb_n)
+    inc hl
+    ld (rt_vb_n),hl
+    ld a,h
+    cp RT_VB_SIZE / 256
+    jr nz,.n
+    push bc
+    call rt_vb_part
+    pop bc
+.n:
+    pop de
+    pop hl
+    pop af
+    ret
+
+; the batch to the VDP: 23,0,&A0,id;0,n; and the n bytes (RST $18) for each
+; part, then 23,0,&A0,id;1 (call) and 23,0,&A0,id;2 (clear). A full batch is
+; sent as a part, without the call: the VDP runs the parts as one stream, so
+; a command may go on in the next part. All registers kept.
+RT_VB_SIZE  equ 2048
+RT_VB_ID    equ $7E00
+RT_VB_CB    equ $7E01       ; called by the VDP at its VSYNC: call, clear
+rt_vb_flush:
+    push af
+    ld a,(rt_vb_open)
+    push hl
+    ld hl,(rt_vb_n)
+    or h
+    or l
+    jr z,.e
+    push bc
+    push de
+    call rt_vb_part
+    ld hl,rt_vb_cc          ; call, clear
+    ld bc,12
+    call rt_vb_send
+    xor a
+    ld (rt_vb_open),a
+    pop de
+    pop bc
+.e:
+    pop hl
+    pop af
+    ret
+
+; vsync()'s flush: with vdp_sync(false) the batch is only written; the VDP
+; runs it at its next VSYNC (buffer RT_VB_CB, set up the first time), so
+; every frame shows one whole batch. All registers kept.
+rt_vb_frame:
+    push af
+    ld a,(rt_swapped)       ; a swap this frame (double-buffered): it waited
+    or a                    ; for the VSYNC itself; a VSYNC call could run
+    jr nz,.sw               ; a swap written but not yet called, and wait
+    ld a,(rt_vs_wait)       ; for one more
+    or a
+    jr nz,.now
+    ld a,(rt_vb_on)
+    or a
+    jr z,.now
+    push bc
+    push de
+    push hl
+    ld a,(rt_vb_cb)
+    or a
+    jr nz,.w
+    inc a
+    ld (rt_vb_cb),a
+    ld hl,rt_vb_cbset
+    ld bc,34
+    call rt_vb_send
+.w:
+    call rt_vb_part
+    xor a
+    ld (rt_vb_open),a
+    pop hl
+    pop de
+    pop bc
+    pop af
+    ret
+.now:
+    pop af
+    jp rt_vb_flush
+.sw:
+    pop af
+    jp rt_vb_nocb
+
+; the VSYNC call off (vdp_sync(true), vdu_batch(false), the end): what was
+; written goes, and is run now. All registers kept.
+rt_vb_nocb:
+    push af
+    ld a,(rt_vb_cb)
+    or a
+    jr z,.e
+    push bc
+    push de
+    push hl
+    call rt_vb_part
+    ld hl,rt_vb_cbdel       ; no callback; call, clear
+    ld bc,20
+    call rt_vb_send
+    xor a
+    ld (rt_vb_open),a
+    ld (rt_vb_cb),a
+    pop hl
+    pop de
+    pop bc
+.e:
+    pop af
+    jp rt_vb_flush
+
+; the collected bytes as a part of the batch (AF BC DE HL changed)
+rt_vb_part:
+    ld hl,(rt_vb_n)
+    ld a,h
+    or l
+    ret z
+    ld a,1
+    ld (rt_vb_open),a
+    ld a,l
+    ld (rt_vb_hdr+6),a
+    ld a,h
+    ld (rt_vb_hdr+7),a
+    ld hl,rt_vb_hdr         ; write n
+    ld bc,8
+    call rt_vb_send
+    ld hl,rt_vb_buf
+    ld bc,(rt_vb_n)
+    call rt_vb_send
+    ld hl,0
+    ld (rt_vb_n),hl
+    ret
+
+; batching off for a while (a command whose data follows by RST $18), and
+; back on; all registers kept
+rt_vb_off:
+    call rt_vb_flush
+    push af
+    ld a,(rt_vb_on)
+    ld (rt_vb_was2),a
+    xor a
+    ld (rt_vb_on),a
+    pop af
+    ret
+rt_vb_back:
+    push af
+    ld a,(rt_vb_was2)
+    ld (rt_vb_on),a
+    pop af
+    ret
+
+; HL = address in the data segment, BC = count: RST $18
+rt_vb_send:
+    call rt_hl24
+    ld a,c                  ; BC(U) = 0:B:C
+    ld e,b
+    ld bc,0
+    ld c,a
+    ld b,e
+    xor a
+    ld mb,a                 ; (MOS takes all 24 bits of HL only with MB = 0)
+    rst.lis $18
+    ld a,$04
+    ld mb,a
+    ret
+
 rt_space:
     ld a,' '
 ; A = character (10 = new line); the VDU control codes are not printable
@@ -290,7 +484,7 @@ rt_putc:
     or a
     call nz,rt_tsh_put
     ld a,(rt_tsh_ch)
-    rst.lis $10
+    call rt_vdu
     ret
 
 rt_newline:
@@ -298,14 +492,14 @@ rt_newline:
     or a
     call nz,rt_tsh_nl
     ld a,13
-    rst.lis $10
+    call rt_vdu
     ld a,10
-    rst.lis $10
+    call rt_vdu
     ret
 
 rt_cls:
     ld a,12
-    rst.lis $10
+    call rt_vdu
     call rt_lk_spr        ; (VDU 12 turns the sprites off: on again)
     xor a
     ld (rt_row),a
@@ -344,11 +538,11 @@ rt_set_col:
     ld a,(rt_row)
     ld (rt_tcy),a
     ld a,31
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_col)
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_row)
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; A = ink 0..15 (LZ80N's colour order) -> VDU 17, colour
@@ -364,10 +558,10 @@ rt_set_ink:
 .t:
     add hl,de
     ld a,17
-    rst.lis $10
+    call rt_vdu
     ld a,(hl)
     ld (rt_tink),a
-    rst.lis $10
+    call rt_vdu
     ret
 ; LZ80N's colours (black, blue, red, magenta, green, cyan, yellow, white)
 ; -> the Agon's default palette (black, red, green, yellow, blue, magenta, cyan, white)
@@ -402,23 +596,27 @@ rt_sysix:
 
 ; wait for the next frame (sysvar_time grows by 2 every VBLANK)
 rt_vsync:
+    call rt_vb_frame
     ld a,(rt_tsh_on)
     or a
     call nz,rt_tsh_idle
     push ix
     call rt_sysix
+    ld a,(rt_vs_wait)       ; (vdp_sync(false): no)
+    or a
+    jr z,.t
     ld a,(rt_gfx)           ; graphics: first let the VDP catch up (a cursor
     or a                    ; position request is answered after everything
     jr z,.t                 ; sent before it), so what is drawn after the
     ld.lil a,(ix+4)         ; frame starts is drawn at once, not while the
     and $FE                 ; frame is being shown
     ld.lil (ix+4),a
-    ld a,23
-    rst.lis $10
+    ld a,23                 ; (a question to the VDP goes at once, not
+    call rt_vdu_now         ; batched)
     xor a
-    rst.lis $10
+    call rt_vdu_now
     ld a,$82
-    rst.lis $10
+    call rt_vdu_now
     ld bc,0
 .s:
     ld.lil a,(ix+4)
@@ -451,11 +649,11 @@ rt_vsync:
     xor a
     ld (rt_spr_dirty),a
     ld a,23                 ; VDU 23,27,15: the sprites' changes on screen
-    rst.lis $10
+    call rt_vdu
     ld a,27
-    rst.lis $10
+    call rt_vdu
     ld a,15
-    rst.lis $10
+    call rt_vdu
     jp rt_lk_snd
 
 ; `far` arrays: HL = offset (16 bits), DE = the array (24 bits) -> HL =
@@ -749,9 +947,9 @@ pub const GFX: &str = r#"
 ; HL = a 16-bit value to the VDP, low byte first
 rt_vdu16:
     ld a,l
-    rst.lis $10
+    call rt_vdu
     ld a,h
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; A = RRRGGGBB -> A = 00RRGGBB (TRANSPARENT $E3 -> black)
@@ -790,20 +988,75 @@ rt_gcol:
     ld (rt_gcol_c),a
     push af
     ld a,18
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     pop af
-    rst.lis $10
+    call rt_vdu
+    ret
+
+; the graphics viewport (rt_vp_l), (rt_vp_t) .. (rt_vp_r), (rt_vp_b): two
+; moves and VDU 23,0,&9D (VDU 24 would make the VDP send its mode packet)
+rt_vp_set:
+    xor a
+    ld (rt_vp_nar),a
+    ld hl,(rt_vp_l)
+    ld de,(rt_vp_t)
+    ld a,4
+    call rt_plot_xy
+    ld hl,(rt_vp_r)
+    ld de,(rt_vp_b)
+    ld a,4
+    call rt_plot_xy
+    ld a,23
+    call rt_vdu
+    xor a
+    call rt_vdu
+    ld a,$9D
+    jp rt_vdu
+; the whole screen again
+rt_vp_full:
+    ld hl,0
+    ld (rt_vp_l),hl
+    ld (rt_vp_t),hl
+    ld hl,(rt_l2wid)
+    dec hl
+    ld (rt_vp_r),hl
+    ld a,(rt_l2hmax)
+    ld l,a
+    ld h,0
+    ld (rt_vp_b),hl
+    jp rt_vp_set
+
+; the graphics viewport the whole screen again, if a band operation left
+; it narrow. All registers but AF kept.
+rt_vp_chk:
+    ld a,(rt_vp_nar)
+    or a
+    ret z
+    push hl
+    push de
+    call rt_vp_full
+    pop de
+    pop hl
     ret
 
 ; A = PLOT code, HL = x, DE = y: VDU 25, code, x; y; (registers preserved but A)
 rt_plot_xy:
     push af
+    ld a,(rt_vp_nar)        ; a narrow graphics viewport left by a band
+    or a                    ; operation: the whole screen first
+    jr z,.go
+    push hl
+    push de
+    call rt_vp_full
+    pop de
+    pop hl
+.go:
     ld a,25
-    rst.lis $10
+    call rt_vdu
     pop af
-    rst.lis $10
+    call rt_vdu
     call rt_vdu16
     ex de,hl
     call rt_vdu16
@@ -841,17 +1094,29 @@ rt_hline:
 ; HL = x, D = y -> A = colour (RRRGGGBB) of the pixel; 0 if the VDP does
 ; not answer
 rt_point:
+    call rt_vb_flush        ; (a question to the VDP: not batched)
+    ld a,(rt_vb_on)
+    push af
+    xor a
+    ld (rt_vb_on),a
+    call .q
+    ld b,a
+    pop af
+    ld (rt_vb_on),a
+    ld a,b
+    ret
+.q:
     push ix
     call rt_sysix
     ld.lil a,(ix+4)         ; sysvar_vpd_pflags: clear the "point" flag
     and $FB
     ld.lil (ix+4),a
     ld a,23
-    rst.lis $10
+    call rt_vdu_now
     xor a
-    rst.lis $10
+    call rt_vdu_now
     ld a,$84
-    rst.lis $10
+    call rt_vdu_now
     call rt_vdu16
     ld l,d
     ld h,0
@@ -901,35 +1166,44 @@ rt_l2_clear:
     call rt_rgb222
     ld (rt_l2bg),a          ; (layer2_scroll fills with it)
     push af
-    ; double-buffered 256x192: the border too (the VDP draws the sprites
-    ; into the buffer, where only a clear takes them away again)
+    ; double-buffered 256x192: the border too (the VDP draws software
+    ; sprites into the buffer, where only a clear takes them away again;
+    ; hardware sprites are not in it)
     ld a,(rt_tsh_on)
     or a
     jr z,.v
     ld a,(rt_l2mode)
     or a
     jr nz,.v
+    ld a,(rt_spr_hw)
+    or a
+    jr nz,.v
+    ld a,2                  ; (the text outside the picture too)
+    ld (rt_tsh_bd),a
+    xor a
+    ld (rt_vp_nar),a
     ld hl,rt_l2_full
     ld b,17
 .f:
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
     inc hl
     djnz .f
     ld a,16                 ; CLG (black)
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_l2mode)
     call rt_l2_view
 .v:
     ld a,18
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
+    call rt_vp_chk
     pop af
     or $80
-    rst.lis $10
+    call rt_vdu
     ld a,16
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; show the buffer drawn into (double-buffered modes; else wait for VSYNC)
@@ -961,11 +1235,12 @@ rt_l2_swap:
     call nc,rt_spr_count
 .s:
     ld a,23
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,$C3
-    rst.lis $10
+    call rt_vdu
+    call rt_vb_flush        ; (the picture is complete: batched, it goes now)
     ld a,(rt_tsh_on)
     or a
     ret z
@@ -977,19 +1252,31 @@ rt_l2_swap:
 rt_spr_count:
     push af
     ld a,23
-    rst.lis $10
+    call rt_vdu
     ld a,27
-    rst.lis $10
+    call rt_vdu
     ld a,7
-    rst.lis $10
+    call rt_vdu
     pop af
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; A = L2_256 / L2_320 / L2_640: screen mode, pixel coordinates, palette
 rt_l2_setmode:
     cp 4
     ret nc
+    call rt_vb_flush        ; (a mode change is not batched)
+    push af
+    ld a,(rt_vb_on)
+    ld (rt_vb_was),a
+    xor a
+    ld (rt_vb_on),a
+    pop af
+    call .m0
+    ld a,(rt_vb_was)
+    ld (rt_vb_on),a
+    ret
+.m0:
     ld (rt_l2mode),a
     ld b,a
     ld a,$FF                ; a new mode: the graphics colour is not known
@@ -1013,34 +1300,34 @@ rt_l2_setmode:
     set 7,c
 .s:
     ld a,22
-    rst.lis $10
+    call rt_vdu
     ld a,c
-    rst.lis $10
+    call rt_vdu
     push bc                 ; (the sprites, activated before: the new mode
     call rt_lk_spr        ; draws them only when told again)
     pop bc
     ld a,23                 ; VDU 23,0,&C0,0: pixel coordinates
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,$C0
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld b,0                  ; VDU 19, n, n, 0, 0, 0: colour n = RGB222 n
 .pal:
     ld a,19
-    rst.lis $10
+    call rt_vdu
     ld a,b
-    rst.lis $10
+    call rt_vdu
     ld a,b
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     inc b
     ld a,b
     cp 64
@@ -1048,13 +1335,13 @@ rt_l2_setmode:
     ld a,1
     ld (rt_gfx),a           ; text colours from the RGB222 palette now
     ld a,23                 ; VDU 23,16,1,&FE: scroll protection (no scroll
-    rst.lis $10             ; before a character in the last column)
+    call rt_vdu             ; before a character in the last column)
     ld a,16
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     ld a,$FE
-    rst.lis $10
+    call rt_vdu
     ld a,c                  ; double-buffered: the text is redrawn at each flip
     rlca
     and 1
@@ -1110,20 +1397,22 @@ rt_l2_view:
     ld hl,rt_l2_modes
     add hl,de
 rt_l2_view0:
+    xor a                   ; (VDU 24 below)
+    ld (rt_vp_nar),a
     ld a,29                 ; VDU 29, x; y;: graphics origin
-    rst.lis $10
+    call rt_vdu
     ld b,4
 .o:
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
     inc hl
     djnz .o
     ld a,24                 ; VDU 24, left; bottom; right; top;: graphics viewport
-    rst.lis $10
+    call rt_vdu
     ld b,8
 .v:
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
     inc hl
     djnz .v
     ret
@@ -1144,6 +1433,17 @@ rt_l2_full:
 ; HL = rt_tcy * 80 + rt_tcx (rows are 80 bytes apart in every mode)
 rt_tsh_off:
     ld a,(rt_tcy)
+    call rt_tsh_row
+    ld d,0
+    ld a,(rt_tcx)
+    ld e,a
+    add hl,de
+    ret
+; HL = row B * 80
+rt_tsh_off0:
+    ld a,b
+; HL = row A * 80
+rt_tsh_row:
     ld l,a
     ld h,0
     add hl,hl
@@ -1155,10 +1455,6 @@ rt_tsh_off:
     add hl,hl
     add hl,hl               ; * 64
     add hl,de               ; * 80
-    ld d,0
-    ld a,(rt_tcx)
-    ld e,a
-    add hl,de
     ret
 
 ; the character in rt_tsh_ch, in ink rt_tink, at the cursor
@@ -1171,6 +1467,17 @@ rt_tsh_put:
     ld a,(rt_tcx)
     cp b
     call nc,rt_tsh_nl0
+    ld a,(rt_tcy)           ; (the rows with text: rt_tsh_lo .. rt_tsh_hi)
+    ld hl,rt_tsh_lo
+    cp (hl)
+    jr nc,.lo
+    ld (hl),a
+.lo:
+    inc hl
+    cp (hl)
+    jr c,.hi
+    ld (hl),a
+.hi:
     call rt_tsh_off
     ld de,(rt_lk_tsh)
     add hl,de
@@ -1184,6 +1491,8 @@ rt_tsh_put:
     inc (hl)
     ld a,1
     ld (rt_tsh_dirty),a
+    inc a                   ; the border rows: into both buffers
+    ld (rt_tsh_bd),a
     pop hl
     pop de
     pop bc
@@ -1210,6 +1519,18 @@ rt_tsh_nl0:
     ld (rt_tcy),a
     ret
 .scroll:
+    ld hl,rt_tsh_lo         ; (the rows with text move up too)
+    ld a,(hl)
+    or a
+    jr z,.l0
+    dec (hl)
+.l0:
+    inc hl
+    ld a,(hl)
+    or a
+    jr z,.h0
+    dec (hl)
+.h0:
     ld hl,(rt_lk_tsh)       ; the characters, then the inks, up a row
     call .up
     ld hl,(rt_lk_tsh)
@@ -1256,8 +1577,14 @@ rt_tsh_idle:
     ret
 
 rt_tsh_cls:
+    ld a,2
+    ld (rt_tsh_bd),a
     ld a,1
     ld (rt_tsh_dirty),a
+    ld a,$FF                ; no row has text
+    ld (rt_tsh_lo),a
+    xor a
+    ld (rt_tsh_hi),a
     ld hl,(rt_lk_tsh)
     ld d,h
     ld e,l
@@ -1272,8 +1599,41 @@ rt_tsh_cls:
 rt_tsh_draw:
     ld a,$FF
     ld (rt_tsh_ink),a
-    ld hl,(rt_lk_tsh)
-    ld b,0                  ; row
+    ld a,(rt_tsh_lo)        ; only the rows that may have text
+    ld b,a
+    ld a,(rt_tsh_hi)
+    ld c,a
+    ; L2_256: rows 0..2 and 27..29 are outside the picture, where no
+    ; drawing reaches (the graphics viewport): drawn into each buffer once
+    ; after a change (rt_tsh_bd), then only the rows over the picture
+    ld hl,rt_tsh_bd
+    ld a,(hl)
+    or a
+    jr z,.pic
+    dec (hl)
+    jr .rng
+.pic:
+    ld a,(rt_l2mode)
+    or a
+    jr nz,.rng
+    ld a,b
+    cp 3
+    jr nc,.lo3
+    ld b,3
+.lo3:
+    ld a,c
+    cp 27
+    jr c,.rng
+    ld c,26
+.rng:
+    ld a,c
+    cp b
+    ret c                   ; (nothing drawn: the cursor and ink as they are)
+    inc a
+    ld (rt_tsh_end),a
+    call rt_tsh_off0        ; HL = row B
+    ld de,(rt_lk_tsh)
+    add hl,de
 .row:
     ld c,0                  ; column
     ld a,1
@@ -1295,9 +1655,9 @@ rt_tsh_draw:
     ld a,(hl)
     ld (rt_tsh_ink),a
     ld a,17
-    rst.lis $10
+    call rt_vdu
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
 .ink:
     pop hl
     ld a,(rt_tsh_run)
@@ -1306,14 +1666,14 @@ rt_tsh_draw:
     xor a
     ld (rt_tsh_run),a
     ld a,31
-    rst.lis $10
+    call rt_vdu
     ld a,c
-    rst.lis $10
+    call rt_vdu
     ld a,b
-    rst.lis $10
+    call rt_vdu
 .put:
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
 .next:
     inc hl
     inc c
@@ -1328,15 +1688,16 @@ rt_tsh_draw:
     add hl,de
     pop de
     inc b
-    ld a,(rt_trows)
+    ld a,(rt_tsh_end)
     cp b
     jr nz,.row
+.end:
     ld a,17
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_tink)
-    rst.lis $10
+    call rt_vdu
     ld a,31
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_tcols)
     ld b,a
     ld a,(rt_tcx)
@@ -1345,44 +1706,44 @@ rt_tsh_draw:
     ld a,b
     dec a
 .x:
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_tcy)
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; ---- bitmaps and buffers (sprites, pictures) ----
 ; HL = width = height: VDU 23,27,&21,w;h;1: a bitmap from the buffer, RGBA2222
 rt_bmp_create:
     ld a,23
-    rst.lis $10
+    call rt_vdu
     ld a,27
-    rst.lis $10
+    call rt_vdu
     ld a,$21
-    rst.lis $10
+    call rt_vdu
     call rt_vdu16
     call rt_vdu16
     ld a,1
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; VDU 23,27,&20,HL;: select bitmap HL
 rt_bmp_select:
     ld a,23
-    rst.lis $10
+    call rt_vdu
     ld a,27
-    rst.lis $10
+    call rt_vdu
     ld a,$20
-    rst.lis $10
+    call rt_vdu
     jp rt_vdu16
 
 ; VDU 23,0,&A0,(rt_spr_buf);: a buffer command
 rt_buf_cmd:
     ld a,23
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,$A0
-    rst.lis $10
+    call rt_vdu
     ld hl,(rt_spr_buf)
     jp rt_vdu16
 
@@ -1604,10 +1965,10 @@ rt_spr_make:
     ld (rt_spr_size),hl
     call rt_buf_cmd      ; VDU 23,0,&A0,buf;2: clear the buffer
     ld a,2
-    rst.lis $10
+    call rt_vdu
     call rt_buf_cmd      ; VDU 23,0,&A0,buf;0,len;data: write a block
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_spr_var)       ; length: 256 << (2 * scale)
     rrca
     rrca
@@ -1635,7 +1996,7 @@ rt_spr_make:
     ld b,a
 .pp:
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
     djnz .pp
     inc hl
     dec c
@@ -1656,11 +2017,11 @@ rt_spr_make:
 rt_spr_cmd:
     push af
     ld a,23
-    rst.lis $10
+    call rt_vdu
     ld a,27
-    rst.lis $10
+    call rt_vdu
     pop af
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; A = sprite: VDU 23,27,4,n
@@ -1669,7 +2030,7 @@ rt_spr_select:
     ld a,4
     call rt_spr_cmd
     pop af
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; HL = a bitmap, rt_spr_fid = the sprite (selected on the VDP): show that
@@ -1752,7 +2113,7 @@ rt_spr_frame:
     ld a,10                 ; frame k
     call rt_spr_cmd
     ld a,(rt_spr_fk)
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_spr_fc)
     ret
 
@@ -1767,16 +2128,16 @@ rt_spr_define:
     ld (rt_spr_buf),hl
     call rt_buf_cmd
     ld a,2
-    rst.lis $10
+    call rt_vdu
     call rt_buf_cmd
     xor a
-    rst.lis $10
+    call rt_vdu
     ld hl,256
     call rt_vdu16
     ld b,0
 .z:
     xor a
-    rst.lis $10
+    call rt_vdu
     djnz .z
     ld hl,SPR_BLANK
     call rt_bmp_select
@@ -1828,7 +2189,7 @@ rt_spr_activate:
     jr z,.a
     ld a,(rt_spr_n)
 .a:
-    rst.lis $10
+    call rt_vdu
     ld b,a
     ld a,(rt_spr_hw)        ; (hardware sprites cost nothing while drawing:
     or a                    ; they stay active, no gate)
@@ -1849,25 +2210,25 @@ rt_spr_remode:
     ld a,7
     call rt_spr_cmd
     xor a
-    rst.lis $10
+    call rt_vdu
     jp rt_spr_activate
 
 ; VDU 23,0,&F8,2;1;: the VDP's test flag 2, hardware sprites
 rt_spr_flag:
     ld a,23
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,$F8
-    rst.lis $10
+    call rt_vdu
     ld a,2
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,1
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; A = 0 / 1: software / hardware sprites. Hardware sprites (VDP 2.13.1+,
@@ -2296,7 +2657,7 @@ rt_ay_voice:
     ld a,4
     call rt_snd_cmd
     ld a,(rt_snd_w)
-    rst.lis $10
+    call rt_vdu
 .sw:
     ld a,(rt_snd_ch)        ; frequency changed?
     ld l,a
@@ -2339,7 +2700,7 @@ rt_ay_voice:
     ld hl,rt_ay_vol
     add hl,de
     ld a,(hl)
-    rst.lis $10
+    call rt_vdu
 .sv:
     pop bc
     pop de
@@ -2349,15 +2710,15 @@ rt_ay_voice:
 rt_snd_cmd:
     push af
     ld a,23
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,$85
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_snd_ch)
-    rst.lis $10
+    call rt_vdu
     pop af
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; the first AY write: channels 0..8 on, nothing sent yet (BC, DE preserved)
@@ -2465,18 +2826,19 @@ rt_img_sel:
     inc hl
     ld (rt_img_h),de
     or a
-    jr nz,.sel
+    jp nz,.sel
     ld de,rt_img_p          ; address and length (6 bytes)
     ld bc,6
     ldir
+    call rt_vb_off          ; (an upload is not batched: its data follows)
     ld hl,(rt_img_buf)      ; VDU 23,0,&A0,buf;2: clear the buffer
     ld (rt_spr_buf),hl
     call rt_buf_cmd
     ld a,2
-    rst.lis $10
+    call rt_vdu
     call rt_buf_cmd         ; VDU 23,0,&A0,buf;0,length;data
     xor a
-    rst.lis $10
+    call rt_vdu
     ld hl,(rt_img_n)
     call rt_vdu16
     ld.lil hl,(rt_img_p)    ; the pixels, in one stream (RST $18)
@@ -2486,6 +2848,7 @@ rt_img_sel:
     rst.lis $18
     ld a,$04
     ld mb,a
+    call rt_vb_back
     ld hl,(rt_img_buf)
     call rt_bmp_select
     call rt_img_opaque      ; A = the format
@@ -2494,16 +2857,16 @@ rt_img_sel:
     push hl
     ld hl,(rt_img_w)
     ld a,23
-    rst.lis $10
+    call rt_vdu
     ld a,27
-    rst.lis $10
+    call rt_vdu
     ld a,$21
-    rst.lis $10
+    call rt_vdu
     call rt_vdu16
     pop hl
     call rt_vdu16
     pop af
-    rst.lis $10
+    call rt_vdu
     ld hl,(rt_img_desc)
     ld (hl),1               ; loaded
     ret
@@ -2579,16 +2942,7 @@ rt_draw_part:
     ld de,(rt_vp_l)
     call rt_slt
     ret c
-    ld a,24                 ; VDU 24,left;bottom;right;top;
-    rst.lis $10
-    ld hl,(rt_vp_l)
-    call rt_vdu16
-    ld hl,(rt_vp_b)
-    call rt_vdu16
-    ld hl,(rt_vp_r)
-    call rt_vdu16
-    ld hl,(rt_vp_t)
-    call rt_vdu16
+    call rt_vp_set
     ld hl,(rt_img_x)        ; the picture at (x - px, y - py)
     ld de,(rt_img_px)
     or a
@@ -2602,19 +2956,9 @@ rt_draw_part:
     pop hl
     ld a,$ED
     call rt_plot_xy
-    ld a,24                 ; the whole screen again
-    rst.lis $10
-    ld hl,0
-    call rt_vdu16
-    ld a,(rt_l2hmax)
-    ld l,a
-    ld h,0
-    call rt_vdu16
-    ld hl,(rt_l2wid)
-    dec hl
-    call rt_vdu16
-    ld hl,0
-    jp rt_vdu16
+    ld a,1                  ; (the viewport stays: the next drawing that
+    ld (rt_vp_nar),a        ; needs the whole screen sets it, rt_plot_xy)
+    ret
 
 ; signed: HL = max(HL, 0)
 rt_smax0:
@@ -2661,10 +3005,6 @@ rt_img_px:  dw 0
 rt_img_py:  dw 0
 rt_img_pw:  dw 0
 rt_img_ph:  dw 0
-rt_vp_l:    dw 0
-rt_vp_t:    dw 0
-rt_vp_r:    dw 0
-rt_vp_b:    dw 0
 "#;
 
 /// What the core (STARTUP, the runtime, DATA) takes from the program: a
@@ -2710,6 +3050,23 @@ rt_sysvars: dl 0
 rt_kbmap:   dl 0
 rt_p24:     dw 0
             db $04          ; the data segment: upper byte of rt_hl24's result
+rt_vb_on:   db 0            ; vdu_batch: the VDU output is batched
+rt_vb_was:  db 0
+rt_vb_open: db 0
+rt_vb_was2: db 0            ; parts of the batch are on the VDP
+rt_vb_n:    dw 0
+rt_vb_cb:   db 0            ; the VSYNC call is set up
+rt_vb_hdr:  db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,0,0,0     ; write n
+rt_vb_cbdel: db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,$51,0,0 ; no VSYNC call
+rt_vb_cc:   db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,1         ; call
+            db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2         ; clear
+rt_vb_cbset: db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,2        ; 34 bytes
+            db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,0,12,0
+            db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,1
+            db 23,0,$A0,RT_VB_ID & $FF,RT_VB_ID >> 8,2
+            db 23,0,$A0,RT_VB_CB & $FF,RT_VB_CB >> 8,$50,0,0
+rt_vb_buf:  ds RT_VB_SIZE
+rt_vs_wait: db 1            ; vsync() lets the VDP catch up first (vdp_sync)
 rt_gfx:     db 0            ; 1: a graphics mode with the RGB222 palette
 rt_l2mode:  db 0
 rt_l2wid:   dw 0
@@ -2727,6 +3084,16 @@ rt_spr_gate: db 0           ; sprites active (0: none): only for a swap
 rt_tsh_ch:  db 0
 rt_tsh_ink: db 0
 rt_tsh_run: db 0
+rt_tsh_lo:  db $FF          ; the rows with text: lo .. hi (none: lo > hi)
+rt_tsh_hi:  db 0
+rt_tsh_end: db 0
+rt_tsh_bd:  db 2            ; flips that still draw the border rows (L2_256)
+rt_vp_l:    dw 0
+rt_vp_t:    dw 0
+rt_vp_r:    dw 0
+rt_vp_b:    dw 0
+rt_vp_nar:  db 0            ; 1: the graphics viewport is a band's, not the
+                            ; whole screen (rt_vp_chk)
 rt_tink:    db 15
 rt_tcx:     db 0
 rt_tcy:     db 0
@@ -2809,15 +3176,15 @@ rt_smp_st:
 rt_smp_cmd:
     push af
     ld a,23
-    rst.lis $10
+    call rt_vdu
     xor a
-    rst.lis $10
+    call rt_vdu
     ld a,$85
-    rst.lis $10
+    call rt_vdu
     ld a,(rt_smp_ch)
-    rst.lis $10
+    call rt_vdu
     pop af
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; the first sample: enable the three channels
@@ -2854,7 +3221,7 @@ rt_smp_play:
     ld a,4                  ; the sample on the channel: 4,8,buffer;
     call rt_smp_cmd
     ld a,8
-    rst.lis $10
+    call rt_vdu
     ld hl,(rt_smp_d)
     inc hl
     ld e,(hl)
@@ -2865,7 +3232,7 @@ rt_smp_play:
     xor a                   ; play: 0,volume,frequency;duration;
     call rt_smp_cmd
     ld a,127
-    rst.lis $10
+    call rt_vdu
     ld hl,523
     call rt_vdu16
     ld hl,0                 ; 0: the whole sample once
@@ -2915,7 +3282,7 @@ rt_smp_silence:
     ld a,2                  ; volume 0: the channel stops
     call rt_smp_cmd
     xor a
-    rst.lis $10
+    call rt_vdu
     ret
 
 ; stop all three
@@ -2977,8 +3344,13 @@ rt_smp_any:
     ld a,1
     ret
 
-; HL = descriptor of a sample not yet on the VDP: upload it
+; HL = descriptor of a sample not yet on the VDP: upload it (not batched:
+; the data follows its commands)
 rt_smp_up:
+    call rt_vb_off
+    call .up
+    jp rt_vb_back
+.up:
     ld (hl),1
     inc hl
     ld e,(hl)
@@ -2996,7 +3368,7 @@ rt_smp_up:
     ldir
     call rt_buf_cmd         ; VDU 23,0,&A0,buf;2: clear the buffer
     ld a,2
-    rst.lis $10
+    call rt_vdu
 .blk:
     ld.lil hl,(rt_smp_n)
     ld.lil de,0
@@ -3018,7 +3390,7 @@ rt_smp_up:
     push bc
     call rt_buf_cmd         ; VDU 23,0,&A0,buf;0,length;data
     xor a
-    rst.lis $10
+    call rt_vdu
     pop bc
     push bc
     ld l,c
@@ -3040,11 +3412,11 @@ rt_smp_up:
     ld a,5                  ; a sample from the buffer: 5,2,buf;9,rate;
     call rt_smp_cmd         ; (format 9: 8-bit unsigned, the rate follows)
     ld a,2
-    rst.lis $10
+    call rt_vdu
     ld hl,(rt_spr_buf)
     call rt_vdu16
     ld a,9
-    rst.lis $10
+    call rt_vdu
     ld hl,(rt_smp_rate)
     jp rt_vdu16
 "#;

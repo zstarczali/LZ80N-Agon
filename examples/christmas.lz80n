@@ -5,34 +5,43 @@
 --    camera position drives them all: the ground moves with it, the trees
 --    at 1/2 of its speed, the hills at 1/4, the mountains at 1/8, the
 --    clouds at 1/16
---  * every layer is a strip 256 pixels wide (cut from assets/winter.png);
---    its left and right edges match, so it repeats without a seam
---  * the transparent pixels let the layers behind show through. The
---    lower part of the mountains and the hills, and the ground, have none:
---    they are pictures of their own, which the VDP copies much faster
---    (the library sends a picture without transparent pixels in the VDP's
---    native format). Rows that a nearer layer covers are not drawn at all
---  * the sleigh is 12 hardware sprites: the VDP puts them on the picture
---    as it sends it out, it costs no drawing
---  * double buffering (layer2_flip) in 320 x 240
+--  * every layer is a band of its own on the screen, a picture 256 pixels
+--    wide (cut from assets/winter.png) whose left and right edges match.
+--    The bands do not overlap, and their pictures have no transparent
+--    pixel: the sky of each row, or the colour the layer behind ends in, is
+--    painted into them. So nothing is drawn again: band_scroll() has the
+--    VDP move a band's pixels in its memory, and only the strip that comes
+--    in (as wide as the band moved, 0..12 pixels) is drawn
+--    (draw_image_part)
+--  * the sky and the stars are drawn once in each of the two screens
+--    (double buffering, layer2_flip: no picture shows a band half moved);
+--    the screen drawn into was shown two frames ago, so each keeps where
+--    its bands are
+--  * the sleigh (12), the moon (9) and the snow (18) are hardware sprites:
+--    the VDP puts them on the picture as it sends it out, it costs no
+--    drawing
+--  * a frame's VDU commands go to the VDP as one buffer (vdu_batch), and
+--    vsync() does not wait for the VDP to draw them (vdp_sync(false)): the
+--    eZ80 makes the next frame meanwhile
+--  * the last 8 rows are black, as the top of the screen: when the VDP is
+--    late with the first lines of a picture it shows the last ones there
+--    again (a bright line at the top)
 --  * "Jingle Bells" (J. L. Pierpont, 1857) on three channels
 --
 -- Keys: O / P or the joystick = slower / faster (and backwards),
--- M = the music on / off, H = hardware / software sprites, F = the FPS
--- meter on / off, Q = quit
+-- M = the music on / off, F = the FPS meter on / off, B = batched VDU
+-- output on / off, Q = quit
 
-asset sleigh = "assets/sleigh.png"     -- four 96x32 pictures: 48 patterns
--- the layers, 256 pixels wide (cut from assets/winter.png); _o: no
--- transparent pixel
-asset clouds = image("assets/winter_clouds.png")      -- 15 rows
-asset mountains = image("assets/winter_mount.png")    -- 41 rows
-asset mountains_o = image("assets/winter_mount_o.png") -- 21 rows
-asset hills = image("assets/winter_hills.png")        -- 33 rows
-asset hills_o = image("assets/winter_hills_o.png")    -- 22 rows
-asset trees = image("assets/winter_trees.png")        -- 51 rows
-asset ground_o = image("assets/winter_ground_o.png")  -- 40 rows
+asset sleigh = "assets/sleigh.png"           -- four 96x32 pictures: 48 patterns
+asset extra = "assets/winter_sprites.png"    -- the moon (9), snow (4)
+-- the bands, 256 pixels wide (cut from assets/winter.png)
+asset clouds = image("assets/winter_clouds.png")
+asset mountains = image("assets/winter_mount.png")
+asset hills = image("assets/winter_hills.png")
+asset trees = image("assets/winter_trees.png")
+asset ground = image("assets/winter_ground.png")
 
-const STRIP_W = 256         -- the width of the strips
+const STRIP_W = 256         -- the width of the pictures
 const SCREEN_W = 320
 const MAX_SPEED = 12        -- pixels a frame
 
@@ -40,11 +49,21 @@ const MAX_SPEED = 12        -- pixels a frame
 -- Christmas trees, the snowy ground; speed: the camera's / 2^shift
 const LAYERS = 5
 byte shift[LAYERS] = {4, 3, 2, 1, 0}
+byte band_y[LAYERS] = {22, 48, 99, 144, 195}    -- (as the pictures were made)
+byte band_h[LAYERS] = {15, 51, 45, 51, 33}
+-- the picture's column at the left edge, in each of the two screens (the
+-- one drawn into was shown two frames ago)
+byte shown[2 * LAYERS]
+byte buf = 0                -- the screen drawn into: shown[buf * LAYERS + n]
 
--- the night sky, in bands of 24 lines
-const BANDS = 8
-const BAND_H = 24
-byte sky[BANDS] = {0x00, 0x00, 0x01, 0x01, 0x41, 0x42, 0x42, 0x42}
+-- the sprites: the sleigh 0..11, the moon 12..20, the snow 21..
+const MOON = 12
+const MOON_X = 228
+const MOON_Y = 0
+const SNOW = 21
+const FLAKES = 18
+const P_MOON = 48           -- patterns: extra comes after the sleigh
+const P_SNOW = 57           -- 2 far, 2 near
 
 const STARS = 24
 struct Star
@@ -53,66 +72,110 @@ struct Star
 end
 Star stars[STARS]
 
-const FLAKES = 48
 struct Flake
     sword x
-    byte y
-    byte size               -- 1: far, slow; 2: near, fast
-end
+    sword y
+    bool near               -- near: falls faster, the camera leaves it
+end                         -- behind faster
 Flake flakes[FLAKES]
 
-word camera = 0             -- 65536 is a whole number of strips at every
+word camera = 0             -- 65536 is a whole number of pictures at every
                             -- speed, so it may wrap around
 sword speed = 8
 byte t = 0                  -- counts the frames
 
-function init_snow()
+-- columns sx .. sx + w - 1 (within the picture) of layer n at x
+function draw_part(byte n, word x, word sx, word w)
+    sword px = sword(x)
+    byte y = band_y[n]
+    word h = band_h[n]
+    if n == 0 then
+        draw_image_part(clouds, px, y, sx, 0, w, h)
+    elseif n == 1 then
+        draw_image_part(mountains, px, y, sx, 0, w, h)
+    elseif n == 2 then
+        draw_image_part(hills, px, y, sx, 0, w, h)
+    elseif n == 3 then
+        draw_image_part(trees, px, y, sx, 0, w, h)
+    else
+        draw_image_part(ground, px, y, sx, 0, w, h)
+    end
+end
+
+-- screen columns x .. x + w - 1 of layer n (the picture repeats)
+function draw_cols(byte n, word x, word w)
+    while w > 0 do
+        word c = (word(shown[buf * LAYERS + n]) + x) & 0xFF
+        word k = min(w, STRIP_W - c)
+        draw_part(n, x, c, k)
+        x += k
+        w -= k
+    end
+end
+
+-- layer n where the camera puts it: the band moves, the strip that comes
+-- in is drawn
+function move_layer(byte n)
+    byte k = buf * LAYERS + n
+    byte now = byte((camera >> shift[n]) & 0xFF)
+    sword d = sword(byte(now - shown[k]))
+    if d >= 128 then d -= 256 end       -- (two frames: 2 * MAX_SPEED at most)
+    if d == 0 then return end
+    shown[k] = now
+    band_scroll(band_y[n], band_h[n], -d)
+    if d > 0 then
+        draw_cols(n, SCREEN_W - word(d), word(d))
+    else
+        draw_cols(n, 0, word(-d))
+    end
+end
+
+function star_colour(byte i) -> byte
+    if (t + i * 10) & 0x70 == 0 then return rgb(2, 2, 2) end   -- twinkling
+    return rgb(7, 7, 3)
+end
+
+-- a screen once: the sky, the stars, the layers, the ground's flat end
+function draw_scene()
+    fill_rect(0, 0, SCREEN_W, 20, 0x00)
+    fill_rect(0, 20, SCREEN_W, 24, 0x01)
+    fill_rect(0, 44, SCREEN_W, 4, 0x41)
+    fill_rect(0, 228, SCREEN_W, 4, rgb(4, 4, 3))
+    fill_rect(0, 232, SCREEN_W, 8, 0x00)   -- (see the end)
+    for i = 0, STARS - 1 do
+        plot(stars[i].x, stars[i].y, star_colour(byte(i)))
+    end
+    for n = 0, LAYERS - 1 do
+        shown[buf * LAYERS + n] = byte((camera >> shift[n]) & 0xFF)
+        draw_cols(n, 0, SCREEN_W)
+    end
+end
+
+function init()
     for i = 0, STARS - 1 do
         stars[i].x = random(SCREEN_W)
-        stars[i].y = byte(random(110))
+        -- above the clouds or between them and the mountains
+        if i & 1 == 0 then
+            stars[i].y = 2 + byte(random(18))
+        else
+            stars[i].y = 38 + byte(random(9))
+        end
     end
     for i = 0, FLAKES - 1 do
         flakes[i].x = sword(random(SCREEN_W))
-        flakes[i].y = byte(random(240))
-        flakes[i].size = 1 + (i & 1)
+        flakes[i].y = sword(random(240)) - 16
+        flakes[i].near = i & 1 == 1
+        byte s = SNOW + i
+        sprite[s].pattern = P_SNOW + (i & 1) * 2 + ((i >> 1) & 1)
+        sprite[s].visible = true
     end
-end
-
-function draw_sky()
-    for i = 0, BANDS - 1 do
-        fill_rect(0, i * BAND_H, SCREEN_W, BAND_H, sky[i])
-    end
-    for i = 0, STARS - 1 do
-        byte c = rgb(7, 7, 3)
-        if (t + i * 10) & 0x70 == 0 then c = rgb(2, 2, 2) end   -- twinkling
-        plot(stars[i].x, stars[i].y, c)
-    end
-    fill_circle(236, 74, 24, rgb(7, 7, 2))      -- the moon
-    fill_circle(228, 68, 5, rgb(4, 4, 1))
-    fill_circle(244, 82, 4, rgb(4, 4, 1))
-    fill_circle(241, 62, 3, rgb(4, 4, 1))
-end
-
--- one layer, side by side as many times as the screen needs (the VDP
--- clips at the edges)
-function draw_layer(byte n)
-    word left = (camera >> shift[n]) % STRIP_W
-    sword x = -sword(left)
-    while x < SCREEN_W do
-        if n == 0 then
-            draw_image(clouds, x, 43)
-        elseif n == 1 then
-            draw_image(mountains, x, 110)
-            draw_image(mountains_o, x, 151)
-        elseif n == 2 then
-            draw_image(hills, x, 139)
-            draw_image(hills_o, x, 172)
-        elseif n == 3 then
-            draw_image(trees, x, 149)
-        else
-            draw_image(ground_o, x, 200)
-        end
-        x += STRIP_W
+    for k = 0, 8 do
+        byte s = MOON + k
+        sprite[s].x = MOON_X + word(k % 3) * 16
+        sprite[s].y = MOON_Y + word(k / 3) * 16
+        sprite[s].pattern = P_MOON + k
+        sprite[s].visible = true
+        sprite[s].update()
     end
 end
 
@@ -132,26 +195,27 @@ function draw_sleigh(sword x, sword y, byte p)
 end
 
 -- the snow falls, and the camera leaves it behind (the near flakes faster)
-function draw_snow()
-    -- the far flakes, then the near ones: one colour each
-    for first = 0, 1 do
-        for i = first, FLAKES - 1, 2 do
-            byte size = flakes[i].size
-            byte y = flakes[i].y + size
-            sword x = flakes[i].x
-            if size == 2 then x -= speed else x -= speed / 2 end
-            if (t + i * 8) & 0x20 ~= 0 then x += 1 else x -= 1 end
-            if x < 0 then x += SCREEN_W end
-            if x >= SCREEN_W then x -= SCREEN_W end
-            if y >= 238 then y = 0 end
-            flakes[i].x = x
-            flakes[i].y = y
-            if size == 2 then
-                fill_rect(word(x), y, 2, 2, rgb(7, 7, 3))
-            else
-                plot(word(x), y, rgb(5, 5, 3))
-            end
+function move_snow()
+    for i = 0, FLAKES - 1 do
+        sword x = flakes[i].x
+        sword y = flakes[i].y
+        if flakes[i].near then
+            y += 2
+            x -= speed
+        else
+            y += 1
+            x -= speed / 2
         end
+        if (t + byte(i) * 8) & 0x20 ~= 0 then x += 1 else x -= 1 end
+        if x < -16 then x += SCREEN_W + 16 end
+        if x >= SCREEN_W then x -= SCREEN_W + 16 end
+        if y >= 240 then y = -16 end
+        flakes[i].x = x
+        flakes[i].y = y
+        byte s = SNOW + byte(i)
+        sprite[s].x = word(x) & 511     -- (9 bits: 448..511 = -64..-1)
+        sprite[s].y = word(y) & 511
+        sprite[s].update()
     end
 end
 
@@ -164,22 +228,33 @@ function music()
 end
 
 layer2_mode(L2_320)
+vdu_batch(true)
+vdp_sync(false)             -- the next frame is made while the VDP draws this one
 ink(BRIGHT_WHITE)
 sprite_load(0, sleigh)
+sprite_load(P_MOON, extra)
 sprites_visible(true, false)
 seed(frames())
-init_snow()
+init()
+for k = 0, 1 do             -- both screens
+    draw_scene()
+    layer2_flip()
+    buf = 1 - buf
+end
 music()
 
 bool flying_left = false
--- FPS meter: the pictures shown in the last second (top right)
+-- FPS meter: the pictures shown in the last second (top left); the
+-- text changes only when the number does
 word fps_t = 0
 byte fps_n = 0
 byte fps_v = 0
+bool fps_new = true
 function fps_tick()
     fps_n += 1
     word now = frames()
     if now - fps_t >= 60 then
+        if fps_n ~= fps_v then fps_new = true end
         fps_v = fps_n
         fps_n = 0
         fps_t = now
@@ -189,9 +264,9 @@ end
 bool was_o = false
 bool was_p = false
 bool was_m = false
-bool was_h = false
 bool was_f = false
-bool hw = true              -- H: hardware / software sprites (the sleigh)
+bool was_b = false
+bool batch = true           -- B: batched VDU output (vdu_batch) on / off
 bool show_fps = true        -- F: the FPS meter on / off
 bool playing_music = true
 
@@ -210,26 +285,33 @@ while not key(KEY_Q) do
         if playing_music then music() else sound_reset() end
     end
     was_m = m
-    bool h = key(KEY_H)
-    if h and not was_h then
-        hw = not hw
-        sprites_hardware(hw)
-    end
-    was_h = h
     bool f = key(KEY_F)
     if f and not was_f then
         show_fps = not show_fps
-        at(0, 30)
-        write("          ")         -- (the kept text forgets it)
+        fps_new = true
     end
     was_f = f
+    bool kb = key(KEY_B)
+    if kb and not was_b then
+        batch = not batch
+        vdu_batch(batch)
+        fps_new = true
+    end
+    was_b = kb
     if speed < 0 then flying_left = true end
     if speed > 0 then flying_left = false end
     camera += word(speed)
     t += 1
 
-    draw_sky()
-    for n = 0, LAYERS - 1 do draw_layer(n) end
+    -- (vdu_flush: the VDP draws a part while the next one is made and sent)
+    for n = 0, LAYERS - 1 do
+        move_layer(n)
+        vdu_flush()
+    end
+
+    -- one star every two frames: its twinkle, in both screens
+    byte i = (t >> 1) % 32
+    if i < STARS then plot(stars[i].x, stars[i].y, star_colour(i)) end
 
     -- the sleigh goes up and down on a sine wave; the reindeer run
     byte picture = 0
@@ -238,18 +320,23 @@ while not key(KEY_Q) do
     byte angle = t * 2
     sword bob = sword(sin(angle) * 12)
     draw_sleigh(112, 80 + bob, picture)
+    vdu_flush()
+    move_snow()
 
-    draw_snow()
-    at(29, 3)
-    write("O/P slower/faster  M music  Q quit")
-    if show_fps then
-        at(0, 30)
-        write("FPS ", fps_v, " ")
-        if hw then write("  ") else write("sw") end
+    if fps_new then
+        fps_new = false
+        at(0, 0)
+        if show_fps then
+            write("FPS ", fps_v, " ")
+            if batch then write("b ") else write("  ") end
+        else
+            write("         ")
+        end
     end
     fps_tick()
-    vsync()                             -- (plays the music too)
     layer2_flip()
+    buf = 1 - buf
+    vsync()                             -- (plays the music too)
 end
 sound_reset()
 sprites_visible(false, false)

@@ -2,6 +2,11 @@
 --
 -- the graphics screen (double buffered). O / P / Q / A or a joystick to fly,
 -- SPACE / fire to shoot.
+--
+-- A frame's VDU commands go to the VDP as one buffer, with the swap
+-- (vdu_batch: a command run from a buffer costs the VDP much less than one
+-- that comes on its own), and vsync() does not wait for the VDP to draw
+-- them (vdp_sync(false)): the swap waits for the VSYNC on the VDP.
 
 asset sheet = "assets/ships.png"
 
@@ -361,10 +366,10 @@ end
 
 -- a frame while waiting: only the stars move
 function idle()
-    vsync()
-    layer2_flip()
     stars()
     fps_tick()
+    layer2_flip()
+    vsync()
 end
 
 function player_hit()
@@ -479,12 +484,10 @@ for i = 0, NSTARS - 1 do
     star_speed[i] = 1 + byte(i % 3)
 end
 
+vdu_batch(true)
+vdp_sync(false)
 new_game()
 while true do
-    vsync()
-    -- right after the frame interrupt: show the finished stars and move
-    -- every sprite before the beam reaches the screen
-    layer2_flip()
     player()
     for i = 0, NMISSILES - 1 do
         missiles[i].move()
@@ -499,4 +502,9 @@ while true do
     sfx_tick()
     fps_tick()
     stars()              -- the next frame's stars, into the hidden buffer
+    -- the finished picture is shown at the next VSYNC (the swap waits for
+    -- it on the VDP); asked before the VSYNC, not right after it, else
+    -- the VDP would wait a whole frame for the next one
+    layer2_flip()
+    vsync()
 end

@@ -2775,18 +2775,19 @@ print(f1 - f0, frames() - f1)
 
 #[test]
 fn example_fps_meter() {
-    // examples/fps.lz80n: the table of the eight set-ups (about 20 s), all
+    // examples/fps.lz80n: the table of the twelve set-ups (about 24 s), all
     // at 60 FPS in the emulator
     let src = std::fs::read_to_string(examples().join("fps.lz80n")).unwrap();
     let (bin, syms) = build_opts("fps", &src, false).unwrap();
     let mut m = machine(&bin, &syms, &[]);
-    m.run_frames(1500).unwrap();
+    m.run_frames(2000).unwrap();
     let text = m.vdp.text();
     eprintln!("{text}");
     assert!(text.contains("BOX SPR VS"), "{text}");
     // with vsync() one picture a frame; without it the emulator's eZ80 does
     // not wait for the VDP
     assert_eq!(text.matches(" on  60.0   1.00").count(), 8, "{text}");
+    assert_eq!(text.matches(" onb 60.0   1.00").count(), 2, "{text}");
 }
 
 #[test]
@@ -2984,4 +2985,302 @@ vsync()
     assert_eq!(fmts, vec![3, 1], "solid: native, with a hole: RGBA2222");
     // the emulator draws both (a native byte is an opaque RGBA2222 byte)
     assert_ne!(m.vdp.pixel(10, 10), m.vdp.pixel(9, 10));
+}
+
+/// tools/recv.lz80n takes the files the VDP hands over (VDU 23,28,1: each
+/// byte a keyboard packet) and writes them to the SD card; it answers 'S'
+/// and a code, the CRC32 checked.
+#[test]
+fn recv_writes_the_files_the_vdp_hands_over() {
+    use crate::agon_emu::SYSVARS;
+    let src = std::fs::read_to_string(examples().join("../tools/recv.lz80n")).unwrap();
+    let (bin, syms) = build_opts("recv", &src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    // one packet: sysvar_keyascii, then sysvar_vkeycount + 1
+    fn send(m: &mut Agon, b: u8) {
+        m.poke(SYSVARS + 0x05, b);
+        let c = m.peek(SYSVARS + 0x19);
+        m.poke(SYSVARS + 0x19, c.wrapping_add(1));
+        for _ in 0..300 {
+            m.step().unwrap();
+        }
+    }
+    fn send32(m: &mut Agon, v: u32) {
+        for k in 0..4 {
+            send(m, (v >> (8 * k)) as u8);
+        }
+    }
+    // the VDP's answer: 'S' and a code, after what came before
+    fn answer(m: &mut Agon, from: &mut usize) -> u8 {
+        for _ in 0..2_000_000 {
+            let st = &m.vdp.stream;
+            if let Some(i) = st[*from..].iter().position(|&b| b == b'S') {
+                if st.len() > *from + i + 1 {
+                    let a = st[*from + i + 1];
+                    *from += i + 2;
+                    return a;
+                }
+            }
+            m.step().unwrap();
+        }
+        panic!("no answer");
+    }
+    fn crc32(d: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in d {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    m.run_frames(5).unwrap();
+    assert!(m.vdp.stream.windows(3).any(|w| w == [23, 28, 1]));
+    let mut from = m.vdp.stream.len();
+    send(&mut m, b'C');
+    let data: Vec<u8> = (0..2500u32).map(|i| (i * 7 + i / 300) as u8).collect();
+    send(&mut m, 1);
+    send32(&mut m, 8);
+    for &b in b"TEST.BIN" {
+        send(&mut m, b);
+    }
+    send32(&mut m, data.len() as u32);
+    assert_eq!(answer(&mut m, &mut from), b'1');
+    for part in data.chunks(1024) {
+        send(&mut m, 2);
+        send32(&mut m, part.len() as u32);
+        for &b in part {
+            send(&mut m, b);
+        }
+        assert_eq!(answer(&mut m, &mut from), b'2');
+    }
+    send(&mut m, 3);
+    send32(&mut m, crc32(&data));
+    assert_eq!(answer(&mut m, &mut from), b'V');
+    send(&mut m, 4);
+    assert_eq!(answer(&mut m, &mut from), b'4');
+    send(&mut m, 0);
+    m.run(m.cycles + 50_000_000).unwrap();
+    assert_eq!(m.mos.files.get("TEST.BIN").map(|d| d.as_slice()), Some(data.as_slice()));
+    assert!(m.vdp.text().contains("1 file(s), 2500 bytes"), "{}", m.vdp.text());
+}
+
+/// vdu_batch(true): the same picture, the VDU output sent as VDP buffers
+/// (VDU 23,0,&A0,&7E00;...) and run there.
+#[test]
+fn batched_vdu_output() {
+    let body = "layer2_mode(L2_320)\n\
+        asset pic = image(\"PIC\")\nfor i = 0, 3 do draw_image(pic, word(i) * 60, byte(i) * 30) end\n\
+        word w = 0\nfor i = 0, 200 do\n    w = 300 - word(i)\n    fill_rect(word(i), byte(i), 7, 5, byte(i))\n    plot(w, byte(i), 0xE0)\nend\n\
+        at(2, 3)\nwrite(\"batched\")\nvsync()\n\
+        for i = 0, 50 do line(0, byte(i), 319, byte(239 - i), 0x1C) end\n\
+        vsync()\n";
+    let mut shots = vec![];
+    for batch in [false, true] {
+        let src = format!("{}{}", if batch { "vdu_batch(true)\n" } else { "" }, body.replace("PIC", &test_picture()));
+        let (bin, syms) = build_opts("batched", &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(20).unwrap();
+        let st = &m.vdp.stream;
+        let calls = st.windows(6).filter(|w| *w == [23, 0, 0xA0, 0x00, 0x7E, 1]).count();
+        if batch {
+            assert!(calls >= 2, "{calls} buffer calls");
+        } else {
+            assert_eq!(calls, 0);
+        }
+        let px: Vec<u8> = (0..240).flat_map(|y| (0..320).map(move |x| (x, y))).map(|(x, y)| m.vdp.pixel(x, y)).collect();
+        shots.push((px, m.vdp.text()));
+    }
+    assert!(shots[0].1.contains("batched"));
+    assert_eq!(shots[0].1, shots[1].1);
+    assert!(shots[0].0 == shots[1].0, "the pictures differ");
+}
+
+/// band_scroll(y, h, dx): only the band moves (VDU 23,7 in a viewport set by
+/// two moves and VDU 23,0,&9D, never VDU 24); the next drawing makes the
+/// viewport the whole screen again (not before: fewer VDP commands);
+/// draw_image_part clips the same way.
+#[test]
+fn band_scroll_moves_one_band() {
+    let src = "layer2_mode(L2_320)\n\
+        for i = 0, 31 do fill_rect(word(i) * 10, 50, 10, 30, byte(i) + 1) end\n\
+        band_scroll(50, 10, -7)\nband_scroll(60, 10, 5)\n\
+        fill_rect(300, 200, 30, 30, 0x1F)\n\
+        asset pic = image(\"PIC\")\ndraw_image_part(pic, 100, 150, 1, 0, 2, 2)\n";
+    let (bin, syms) = build_opts("band", &src.replace("PIC", &test_picture()), false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(5).unwrap();
+    let p = |x: i32, y: i32| m.vdp.pixel(x, y);
+    for x in [0, 13, 100, 305, 312] {
+        // rows 50..59: 7 to the left (the strip on the right: background)
+        let want = if x + 7 < 320 { p(x + 7, 75) } else { p(0, 0) };
+        assert_eq!(p(x, 52), want, "row 52, x {x}");
+        // rows 60..69: 5 to the right (rows 70..79 did not move)
+        if x >= 5 {
+            assert_eq!(p(x, 65), p(x - 5, 75), "row 65, x {x}");
+        }
+    }
+    assert_ne!(p(0, 75), p(10, 75));
+    assert_eq!(p(2, 65), p(0, 0), "the strip on the left");
+    // the whole screen again: the last fill reaches the right edge
+    assert_ne!(p(319, 229), p(0, 0));
+    // the part: 2 x 2 pixels at 100, 150, nothing around it
+    // (picture column 1 is black on the screen: red 1 loses its low bit)
+    assert_ne!(p(101, 150), p(0, 0));
+    assert_eq!(p(99, 150), p(0, 0));
+    assert_eq!(p(102, 150), p(0, 0));
+    assert_eq!(p(100, 152), p(0, 0));
+    // the part's viewport stays until a drawing needs the whole screen
+    assert_eq!(m.vdp.gvp, (100, 150, 101, 151));
+}
+
+/// After band_scroll / draw_image_part the viewport is narrow; a clear, a
+/// layer2_scroll and a fill made afterwards work on the whole screen.
+#[test]
+fn whole_screen_after_a_band() {
+    let src = "layer2_mode(L2_320)\n\
+        band_scroll(50, 10, 3)\nlayer2_clear(rgb(7, 0, 0))\n\
+        band_scroll(50, 10, 3)\nfill_rect(0, 0, 8, 240, rgb(0, 7, 0))\nlayer2_scroll(8, 0)\n\
+        band_scroll(50, 10, 3)\nplot(319, 239, rgb(0, 0, 3))\n";
+    let (bin, syms) = build_opts("band2", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(5).unwrap();
+    let p = |x: i32, y: i32| m.vdp.pixel(x, y);
+    let (red, green) = (p(100, 0), p(10, 239));
+    assert_ne!(red, green);
+    assert_eq!(p(100, 239), red, "cleared everywhere");
+    assert_eq!(p(10, 0), green, "scrolled everywhere");
+    assert_eq!(p(2, 0), p(2, 239));
+    assert_ne!(p(319, 239), red, "plotted at the corner");
+}
+
+/// christmas scrolls its bands (band_scroll + the strip that comes in): after
+/// any number of frames every band is its picture, shifted as a whole.
+#[test]
+fn christmas_bands_stay_whole() {
+    let src = std::fs::read_to_string(examples().join("christmas.lz80n")).unwrap();
+    let (bin, syms) = build_opts("christmas", &src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    let bands = [("clouds", 22), ("mount", 48), ("hills", 99), ("trees", 144), ("ground", 195)];
+    let pics: Vec<_> = bands
+        .iter()
+        .map(|(n, _)| crate::assets::load_image(&examples().join(format!("assets/winter_{n}.png"))).unwrap())
+        .collect();
+    // (a picture's pixels are RRRGGGBB; the screen's, RRGGBB)
+    let px = |b: u8| (b >> 6) << 4 | (b >> 3 & 3) << 2 | b & 3;
+    for (step, frames) in [30, 37, 160, 0, 25, 90].into_iter().enumerate() {
+        if step == 3 {
+            // O 20 times: from 8 to -12 pixels a frame (backwards)
+            for _ in 0..20 {
+                m.press(54);
+                m.run_frames(1).unwrap();
+                for i in 0..16 {
+                    m.poke(crate::agon_emu::KBMAP + i, 0);
+                }
+                m.run_frames(1).unwrap();
+            }
+        }
+        m.run_frames(frames).unwrap();
+        for ((name, y0), pic) in bands.iter().zip(&pics) {
+            let w = pic.width as usize;
+            let fits = |o: usize| {
+                (0..pic.height as usize).all(|r| {
+                    (0..320).all(|x| m.vdp.pixel(x as i32, *y0 + r as i32) == px(pic.pixels[r * w + (o + x) % w]))
+                })
+            };
+            assert!((0..w).any(fits), "{name} after {frames} more frames");
+        }
+    }
+}
+
+
+/// vdp_sync(false): vsync() asks the VDP nothing (VDU 23,0,&82), it only
+/// waits for the frame; the default asks first, so the VDP catches up.
+#[test]
+fn vdp_sync_off_skips_the_catch_up() {
+    for (on, want) in [("true", true), ("false", false)] {
+        let src = format!("layer2_mode(L2_320)\nvdp_sync({on})\nfor i = 1, 5 do\n    plot(word(i), 1, 0xFF)\n    vsync()\nend\n");
+        let (bin, syms) = build_opts("vdpsync", &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(20).unwrap();
+        let asks = m.vdp.stream.windows(3).filter(|w| *w == [23, 0, 0x82]).count();
+        assert_eq!(asks >= 5, want, "vdp_sync({on}): {asks} questions");
+        assert_ne!(m.vdp.pixel(5, 1), 0);
+    }
+}
+
+/// vdu_batch + vdp_sync(false): one screen runs each frame's batch at the
+/// VDP's VSYNC (a buffer callback); with layer2_flip no callback (the swap
+/// waits for the VSYNC itself; a callback could run a swap written but not
+/// yet called, and the next call would swap again), and every frame's batch
+/// is run with its swap.
+#[test]
+fn batched_flips_use_no_vsync_callback() {
+    for (flip, want) in [("", true), ("layer2_flip()\n    ", false)] {
+        let src = format!(
+            "layer2_mode(L2_320)\nvdu_batch(true)\nvdp_sync(false)\nfor i = 1, 6 do\n    plot(word(i), 1, 0xFF)\n    {flip}vsync()\nend\n"
+        );
+        let (bin, syms) = build_opts("batchflip", &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(20).unwrap();
+        let st = &m.vdp.stream;
+        let cb = st.windows(8).filter(|w| *w == [23, 0, 0xA0, 0x01, 0x7E, 0x50, 0, 0]).count();
+        assert_eq!(cb > 0, want, "{flip:?}: {cb} callbacks");
+        if !want {
+            let swaps = st.windows(3).filter(|w| *w == [23, 0, 0xC3]).count();
+            let calls = st.windows(6).filter(|w| *w == [23, 0, 0xA0, 0x00, 0x7E, 1]).count();
+            assert_eq!(swaps, 12, "each swap written once and run once");
+            assert!(calls >= 6, "{calls} calls");
+        }
+    }
+}
+
+/// Double-buffered L2_256: text in the border rows (outside the picture,
+/// where no drawing reaches) goes into each buffer once after a change;
+/// text over the picture is drawn again at every flip.
+#[test]
+fn border_text_drawn_twice_only() {
+    let src = "layer2_mode(L2_256)\nat(0, 1)\nwrite(\"QZX\")\nat(10, 1)\nwrite(\"JKW\")\n\
+        for i = 1, 10 do\n    layer2_clear(0)\n    layer2_flip()\n    vsync()\nend\n";
+    let (bin, syms) = build_opts("bordertext", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run_frames(30).unwrap();
+    let st = &m.vdp.stream;
+    let n = |w: &[u8]| st.windows(3).filter(|x| *x == w).count();
+    assert_eq!(n(b"QZX"), 3, "border: written, then into both buffers");
+    assert!(n(b"JKW") >= 11, "over the picture: every flip");
+    assert!(m.vdp.text().contains("QZX"));
+}
+
+/// tools/sendhex: the name typed (key presses), the file written as hex
+/// lines with its size and CRC32.
+#[test]
+fn sendhex_writes_a_file_as_hex() {
+    use crate::agon_emu::SYSVARS;
+    let src = std::fs::read_to_string(examples().join("../tools/sendhex.lz80n")).unwrap();
+    let (bin, syms) = build_opts("sendhex", &src, false).unwrap();
+    let data: Vec<u8> = (0..77u32).map(|i| (i * 13 + 5) as u8).collect();
+    let mut m = machine(&bin, &syms, &[("DATA.BIN", &data)]);
+    m.run_frames(2).unwrap();
+    for &b in b"DATA.BIN\r" {
+        m.poke(SYSVARS + 0x05, b);
+        let c = m.peek(SYSVARS + 0x19);
+        m.poke(SYSVARS + 0x19, c.wrapping_add(1));
+        for _ in 0..3000 {
+            m.step().unwrap();
+        }
+    }
+    m.run(2_000_000_000).unwrap();
+    let mut c = !0u32;
+    for &b in &data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
+    let rows: Vec<String> = hex.as_bytes().chunks(64).map(|r| String::from_utf8(r.to_vec()).unwrap()).collect();
+    let want = format!("#SENDHEX 77\n{}\n#END {:08X}\n", rows.join("\n"), !c);
+    assert_eq!(m.printed, want);
 }

@@ -15,10 +15,15 @@
 --      FLIP  frames a picture waits in layer2_flip()
 --  * the white block at the top moves 4 pixels a picture: smooth at
 --    60 FPS, jumpy when pictures are dropped
+--  * batched (VS "b"): a picture's VDU commands go as one VDP buffer
+--    (vdu_batch, vdp_sync(false)), and the swap is asked before vsync():
+--    a command run from a buffer costs the VDP much less, and a swap asked
+--    right after a VSYNC waits a whole frame on the VDP
 --
 -- Keys (after the table): O / P = 8 boxes fewer / more, K / L = 4 sprites
 -- fewer / more, H = hardware / software sprites, V = vsync() before
--- layer2_flip() on / off, T = the table again, Q = quit
+-- layer2_flip() on / off, B = batched on / off, T = the table again,
+-- Q = quit
 
 asset sheet = "assets/ships.png"
 
@@ -39,15 +44,18 @@ word boxes = 32
 byte sprites = 0
 byte shown = 0              -- sprites visible now
 bool use_vsync = true
+bool use_batch = false
 word marker = 0
 
 -- the measured set-ups: boxes, sprites, vsync, hardware sprites
-const TESTS = 10
-word t_boxes[TESTS] = {0, 0, 32, 32, 128, 0, 0, 32, 0, 32}
-byte t_sprites[TESTS] = {0, 0, 0, 0, 0, 16, 32, 16, 32, 16}
-bool t_vsync[TESTS] = {true, false, true, false, true, true, true, true, true, true}
+const TESTS = 12
+word t_boxes[TESTS] = {0, 0, 32, 32, 128, 0, 0, 32, 0, 32, 32, 128}
+byte t_sprites[TESTS] = {0, 0, 0, 0, 0, 16, 32, 16, 32, 16, 16, 0}
+bool t_vsync[TESTS] = {true, false, true, false, true, true, true, true, true, true, true, true}
 -- hardware sprites (h) or software sprites (s)
-bool t_hw[TESTS] = {true, true, true, true, true, true, true, true, false, false}
+bool t_hw[TESTS] = {true, true, true, true, true, true, true, true, false, false, true, true}
+-- batched (vdu_batch, the swap before vsync)
+bool t_batch[TESTS] = {false, false, false, false, false, false, false, false, false, false, true, true}
 bool use_hw = true
 -- the results, all x100
 word r_fpp[TESTS]
@@ -127,19 +135,68 @@ function send_bytes(word n)
     end
 end
 
+-- n bytes from address a in one MOS call (RST $18)
+function send_raw(word a, word n)
+    asm
+        ld hl,(p_send_raw_a)
+        call rt_hl24
+        ld bc,0
+        ld a,(p_send_raw_n)
+        ld c,a
+        ld a,(p_send_raw_n+1)
+        ld b,a
+        xor a                   ; (MOS takes all 24 bits of HL only with MB = 0)
+        ld mb,a
+        rst.lis $18
+        ld a,$04
+        ld mb,a
+    end
+end
+
 -- k x 256 bytes of VDU 0, one MOS call (RST $18) for every 256
 byte zeros[256]
 function send_blocks(byte k)
-    asm
-        ld a,(p_send_blocks_k)
-.l:
-        push af
-        ld hl,g_zeros
-        ld bc,256
-        rst.lis $18
-        pop af
-        dec a
-        jr nz,.l
+    for i = 1, k do send_raw(addr(zeros), 256) end
+end
+
+-- VDP buffer BUF (VDU 23,0,&A0): what is sent between buffer_write(n) and
+-- buffer_run() is stored, then run in one go, without the VDP's work
+-- between two commands (keyboard, events, cursor)
+const BUF = 0x7F00
+byte hdr[8]
+function buffer_cmd(byte c, word n)
+    hdr[0] = 23
+    hdr[1] = 0
+    hdr[2] = 0xA0
+    hdr[3] = byte(BUF & 0xFF)
+    hdr[4] = byte(BUF >> 8)
+    hdr[5] = c
+    hdr[6] = byte(n & 0xFF)
+    hdr[7] = byte(n >> 8)
+    if c == 0 then send_raw(addr(hdr), 8) else send_raw(addr(hdr), 6) end
+end
+function buffer_write(word n)
+    buffer_cmd(2, 0)                    -- clear
+    buffer_cmd(0, n)                    -- write n bytes (they follow)
+end
+function buffer_run()
+    buffer_cmd(1, 0)                    -- call
+end
+
+-- 1000 points (VDU 25,69,x;y;) in one array
+byte pts[6003]
+function make_points()
+    pts[0] = 18                         -- GCOL 0,&E0
+    pts[1] = 0
+    pts[2] = 0xE0
+    for k = 0, 999 do
+        word p = 3 + k * 6
+        pts[p] = 25
+        pts[p + 1] = 69
+        pts[p + 2] = byte(100 + k % 50)
+        pts[p + 3] = 0
+        pts[p + 4] = byte(100 + k / 50)
+        pts[p + 5] = 0
     end
 end
 
@@ -157,26 +214,40 @@ function bench_end(byte row, string what)
     write(what, f, " frames   ")
 end
 function bench()
-    at(17, 0)
+    make_points()
+    at(16, 0)
     write("where the time goes (frames):")
     bench_start()
     send_bytes(12000)
-    bench_end(18, "12000 bytes, RST $10: ")
+    bench_end(17, "12000 bytes, RST $10:  ")
     bench_start()
     send_blocks(47)
-    bench_end(19, "12032 bytes, RST $18: ")
+    bench_end(18, "12032 bytes, RST $18:  ")
+    bench_start()
+    buffer_write(12032)
+    send_blocks(47)
+    buffer_run()
+    bench_end(19, "12032 bytes, buffered: ")
     bench_start()
     for k = 1, 1000 do fill_rect(100, 100, SIZE, SIZE, 0xE0) end
-    bench_end(20, "1000 fill_rects:      ")
+    bench_end(20, "1000 fill_rects:       ")
     bench_start()
     for k = 1, 1000 do plot(100, 100, 0xE0) end
-    bench_end(21, "1000 plots:           ")
+    bench_end(21, "1000 plots:            ")
+    bench_start()
+    send_raw(addr(pts), 6003)
+    bench_end(22, "1000 plots, one block: ")
+    bench_start()
+    buffer_write(6003)
+    send_raw(addr(pts), 6003)
+    buffer_run()
+    bench_end(23, "1000 plots, buffered:  ")
     bench_start()
     for k = 1, 20 do move_boxes_only() end
-    bench_end(22, "20 x 240 box moves:   ")
+    bench_end(24, "20 x 240 box moves:    ")
     bench_start()
     for k = 1, 30 do move_sprites(byte(k)) end
-    bench_end(23, "30 x sprites moved:   ")
+    bench_end(25, "30 x sprites moved:    ")
 end
 
 -- the sprites go round in a ring; the ones no longer needed are hidden.
@@ -221,13 +292,24 @@ function picture()
     marker = (marker + 4) % (W - 8)
     fill_rect(marker, 22, 8, 8, 0xFF)
     word b = frames()
-    if use_vsync then vsync() end
-    word c = frames()
-    layer2_flip()
-    word d = frames()
+    word c = b
+    word d = b
+    if use_batch then
+        layer2_flip()
+        c = frames()
+        if use_vsync then vsync() end
+        d = frames()
+        s_flip += c - b
+        s_vs += d - c
+    else
+        if use_vsync then vsync() end
+        c = frames()
+        layer2_flip()
+        d = frames()
+        s_vs += c - b
+        s_flip += d - c
+    end
     s_draw += b - a
-    s_vs += c - b
-    s_flip += d - c
     pictures += 1
 end
 
@@ -238,13 +320,21 @@ function reset_sums()
     pictures = 0
 end
 
--- the eight set-ups, then the table
+-- batched on / off
+function set_batch(bool on)
+    use_batch = on
+    vdu_batch(on)
+    vdp_sync(not on)
+end
+
+-- the set-ups, then the table
 function measure_all()
     cls()
     for n = 0, TESTS - 1 do
         boxes = t_boxes[n]
         sprites = t_sprites[n]
         use_vsync = t_vsync[n]
+        if t_batch[n] ~= use_batch then set_batch(t_batch[n]) end
         if t_hw[n] ~= use_hw then
             use_hw = t_hw[n]
             sprites_hardware(use_hw)
@@ -264,6 +354,7 @@ function measure_all()
     sprites = 0
     boxes = 0
     move_sprites(0)
+    if use_batch then set_batch(false) end
     if not use_hw then                  -- by hand: hardware sprites again
         use_hw = true
         sprites_hardware(true)
@@ -280,6 +371,7 @@ function measure_all()
         end
         at(n + 2, 8)
         if t_vsync[n] then write("on") else write("off") end
+        if t_batch[n] then write("b") end
         at(n + 2, 12)
         word fps10 = 60000 / r_fpp[n]
         write(fps10 / 10, ".", fps10 % 10)
@@ -292,15 +384,15 @@ function measure_all()
         at(n + 2, 35)
         hundredths(r_flip[n])
     end
-    at(13, 0)
-    write("frames a picture: F/P = DRAW+VSYN+FLIP")
     at(14, 0)
-    write("SPR h: hardware sprites, s: software")
+    write("frames a picture: F/P = DRAW+VSYN+FLIP")
+    at(15, 0)
+    write("SPR h/s: hw/sw sprites, VS b: batched")
     sprites = 32
     bench()
     sprites = 0
     move_sprites(0)
-    at(25, 0)
+    at(27, 0)
     write("SPACE: on, by hand")
     while key(KEY_SPACE) do picture() end
     while not key(KEY_SPACE) do picture() end
@@ -320,6 +412,7 @@ function show(word fps10, word fpp100)
     write("  ")
     at(0, 22)
     if use_vsync then write("vsync+flip ") else write("flip only  ") end
+    if use_batch then write("b ") else write("  ") end
     at(1, 0)
     write("DRAW ")
     hundredths(s_draw * 100 / pictures)
@@ -332,7 +425,7 @@ function show(word fps10, word fpp100)
     write("boxes ", boxes, "  sprites ", sprites)
     if use_hw then write(" hw   ") else write(" sw   ") end
     at(29, 0)
-    write("O/P boxes K/L sprites H V T table Q")
+    write("O/P boxes K/L sprites H V B T table Q")
 end
 
 layer2_mode(L2_320)
@@ -350,6 +443,7 @@ bool was_k = false
 bool was_l = false
 bool was_v = false
 bool was_h = false
+bool was_b = false
 
 while not key(KEY_Q) do
     -- the keys (each press once)
@@ -359,6 +453,9 @@ while not key(KEY_Q) do
     bool l = key(KEY_L)
     bool v = key(KEY_V)
     bool h = key(KEY_H)
+    bool kb = key(KEY_B)
+    if kb and not was_b then set_batch(not use_batch) end
+    was_b = kb
     if o and not was_o and boxes >= 8 then boxes -= 8 end
     if p and not was_p and boxes + 8 <= MAX_BOXES then boxes += 8 end
     if k and not was_k and sprites >= 4 then sprites -= 4 end

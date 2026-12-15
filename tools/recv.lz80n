@@ -1,0 +1,239 @@
+-- recv.lz80n: receive files from a computer over the Agon's USB cable and
+-- save them on the SD card (in the current folder).
+--
+-- The VDP receives the files with YMODEM (VDU 23,28,1, 115200 baud) and
+-- hands them to the eZ80 one byte at a time, as keyboard packets: this
+-- program writes them to the files. On the computer: tools/agon_send.py
+-- (or any YMODEM sender, e.g. `sz --ymodem`).
+--
+-- Do not touch the keyboard during a transfer (a key would be taken for a
+-- byte of the file).
+--
+-- Copy recv.bin to /bin (or /mos) and type `recv`.
+
+byte rb = 0             -- the byte received last
+byte cnt = 0            -- sysvar_vkeycount as last seen
+bool lost = false       -- a packet came before the one before was read
+byte buf[1024]
+word blen = 0
+byte crc[4]             -- CRC32 of the file so far (not inverted)
+byte want[4]
+string name = ""
+byte h = 0
+long size = 0
+long total = 0
+
+-- the next byte the VDP sends: each is a keyboard packet, which MOS puts
+-- in sysvar_keyascii, counting them in sysvar_vkeycount
+function getb() -> byte
+    asm
+        ld.lil ix,(rt_sysvars)
+        ld a,(g_cnt)
+        ld b,a
+.w:
+        ld.lil a,(ix+$19)
+        cp b
+        jr z,.w
+        ld c,a
+        ld.lil a,(ix+5)
+        ld (g_rb),a
+        ld a,c
+        ld (g_cnt),a
+        sub b
+        dec a
+        jr z,.ok
+        ld a,1
+        ld (g_lost),a
+.ok:
+    end
+    return rb
+end
+
+-- a 32-bit number (lowest byte first)
+function get32() -> long
+    long v = long(getb())
+    v |= long(getb()) << 8
+    v |= long(getb()) << 16
+    v |= long(getb()) << 24
+    return v
+end
+
+-- blen bytes into buf, as fast as they come
+function get_block()
+    asm
+        ld.lil ix,(rt_sysvars)
+        ld hl,g_buf
+        ld de,(g_blen)
+        ld a,(g_cnt)
+        ld c,a
+.n:
+        ld a,d
+        or e
+        jr z,.d
+.w:
+        ld.lil a,(ix+$19)
+        cp c
+        jr z,.w
+        inc c
+        cp c
+        jr z,.k
+        ld c,a
+        ld a,1
+        ld (g_lost),a
+.k:
+        ld.lil a,(ix+5)
+        ld (hl),a
+        inc hl
+        dec de
+        jr .n
+.d:
+        ld a,c
+        ld (g_cnt),a
+    end
+end
+
+-- the CRC32 (polynomial $EDB88320) of buf[0 .. blen-1] added to crc
+function crc_block()
+    asm
+        ld hl,(g_blen)
+        ld (g_crc_n),hl
+        ld a,h
+        or l
+        jr z,.e
+        ld bc,g_buf
+        ld hl,(g_crc)
+        ld de,(g_crc+2)
+.b:
+        ld a,(bc)
+        inc bc
+        xor l
+        ld l,a
+        push bc
+        ld b,8
+.t:
+        srl d
+        rr e
+        rr h
+        rr l
+        jr nc,.x
+        ld a,d
+        xor $ED
+        ld d,a
+        ld a,e
+        xor $B8
+        ld e,a
+        ld a,h
+        xor $83
+        ld h,a
+        ld a,l
+        xor $20
+        ld l,a
+.x:
+        djnz .t
+        pop bc
+        push hl
+        ld hl,(g_crc_n)
+        dec hl
+        ld (g_crc_n),hl
+        ld a,h
+        or l
+        pop hl
+        jr nz,.b
+        ld (g_crc),hl
+        ld (g_crc+2),de
+.e:
+    end
+end
+word crc_n = 0
+
+-- the answer the VDP waits for: 'S' and a code
+function reply(byte c)
+    asm
+        ld a,'S'
+        rst.lis $10
+        ld a,(p_reply_c)
+        rst.lis $10
+    end
+end
+
+print("recv: waiting for files (YMODEM, 115200 baud, USB)")
+print("on the computer: tools/agon_send.py FILE...")
+asm
+    ld.lil ix,(rt_sysvars)
+    ld.lil a,(ix+$19)
+    ld (g_cnt),a
+end
+asm
+    ld a,23                 ; VDU 23,28,1: the VDP receives (YMODEM)
+    rst.lis $10
+    ld a,28
+    rst.lis $10
+    ld a,1
+    rst.lis $10
+end
+-- the VDP answers 'C' when it is ready
+while getb() ~= 67 do end
+-- nothing is written to the screen until the end: the VDP reads the
+-- answers from the same stream
+word files = 0
+long bytes = 0
+string err = ""
+bool ok = true
+bool done = false
+while not done do
+    byte cmd = getb()
+    if cmd == 0 then
+        done = true                         -- the end (or the VDP gave up)
+    elseif cmd == 1 then                    -- a file: name and size
+        word n = word(get32())
+        name = ""
+        for i = 1, n do name = name .. chr(getb()) end
+        size = get32()
+        h = file_open(name, FILE_WRITE)
+        for i = 0, 3 do crc[i] = 0xFF end
+        total = 0
+        if h == FILE_ERROR then
+            err = "cannot write " .. name
+            ok = false
+            reply(48)                       -- 'S' '0': the VDP stops
+        else
+            reply(49)                       -- 'S' '1'
+        end
+    elseif cmd == 2 then                    -- a block of the file
+        blen = word(get32())
+        get_block()
+        crc_block()
+        if file_write(h, addr(buf), blen) ~= blen then
+            err = "SD card full? " .. name
+            ok = false
+            reply(48)
+        else
+            total += long(blen)
+            reply(50)                       -- 'S' '2'
+        end
+    elseif cmd == 3 then                    -- the CRC32 of the whole file
+        for i = 0, 3 do want[i] = getb() end
+        bool same = true
+        for i = 0, 3 do
+            if (crc[i] ~ 0xFF) ~= want[i] then same = false end
+        end
+        if same then
+            reply(86)                       -- 'S' 'V'
+        else
+            err = "CRC error: " .. name
+            ok = false
+            reply(88)
+        end
+    elseif cmd == 4 then                    -- the end of the file
+        file_close(h)
+        files += 1
+        bytes += total
+        reply(52)                           -- 'S' '4'
+    end
+end
+print("")
+if err ~= "" then print(err) end
+if lost then
+    print("bytes were lost: try again without touching the keyboard")
+end
+print("recv: " .. str(files) .. " file(s), " .. str(bytes) .. " bytes")

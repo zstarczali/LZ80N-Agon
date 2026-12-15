@@ -18,17 +18,17 @@ const PAL_TEXT_2 = 7
 function pal_vdu(byte index, byte r, byte g, byte b)
     asm
         ld a,19
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_index)
-        rst.lis $10
+        call rt_vdu
         ld a,255
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_r)
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_g)
-        rst.lis $10
+        call rt_vdu
         ld a,(p_pal_vdu_b)
-        rst.lis $10
+        call rt_vdu
     end
 end
 
@@ -585,6 +585,26 @@ end
 /// TRANSPARENT draws black.
 /// Coordinates may be off the screen: the VDP clips.
 pub const LAYER2_AGON: &str = r#"
+-- batched VDU output: the VDP runs a whole frame's commands from one of its
+-- buffers, without its keyboard and event work between two commands (about
+-- 40 us each). vsync(), a mode change, the program's end and the library's
+-- questions to the VDP send what was collected; vdu_flush() sends it now.
+-- An asm block that writes to the VDP itself (RST $10) calls vdu_flush()
+-- first, or writes with `call rt_vdu`
+function vdu_batch(bool on)
+    asm
+        call rt_vb_nocb
+        ld a,(p_vdu_batch_on)
+        ld (rt_vb_on),a
+    end
+end
+
+function vdu_flush()
+    asm
+        call rt_vb_flush
+    end
+end
+
 const TRANSPARENT = 0xE3
 const L2_256 = 0
 const L2_320 = 1
@@ -608,27 +628,105 @@ function layer2_scroll(sbyte dx, sbyte dy)
     if dy < 0 then l2_scroll(3, byte(-dy)) end
 end
 
+-- vdp_sync(false): vsync() does not wait for the VDP to finish what was sent
+-- before it waits for the frame; the program then works on the next frame
+-- while the VDP draws this one. With vdu_batch(true) the VDP runs each
+-- frame's batch at its own VSYNC, so a picture never shows half a frame's
+-- changes. For single buffering (not with layer2_flip). vdp_sync(true), the
+-- default: the VDP catches up first
+function vdp_sync(bool on)
+    asm
+        call rt_vb_nocb
+        ld a,(p_vdp_sync_on)
+        ld (rt_vs_wait),a
+    end
+end
+
+-- the rows y .. y + h - 1 (the whole width) dx pixels to the right (dx < 0:
+-- to the left): the VDP moves the pixels in its own memory (VDU 23,7 in a
+-- graphics viewport around the band), the strip left behind is filled with
+-- the layer2_clear colour; a parallax layer moves with it, and only the
+-- strip is drawn again
+function band_scroll(word y, word h, sword dx)
+    if h == 0 or dx == 0 then return end
+    l2_band(y, y + h - 1)
+    if dx > 0 then l2_scr(0, byte(dx)) else l2_scr(1, byte(-dx)) end
+    asm
+        ld a,1                  ; the band's viewport stays until a drawing
+        ld (rt_vp_nar),a        ; needs the whole screen (rt_vp_chk)
+    end
+end
+
+-- a graphics viewport: rows y0 .. y1, the whole width (two moves and
+-- VDU 23,0,&9D; VDU 24 would make the VDP send its mode packet)
+function l2_band(word y0, word y1)
+    asm
+        xor a                   ; (no whole screen first)
+        ld (rt_vp_nar),a
+        ld hl,0
+        ld de,(p_l2_band_y0)
+        ld a,4
+        call rt_plot_xy
+        ld de,(p_l2_band_y1)
+        ld a,d                  ; 0xFFFF: the last row
+        and e
+        inc a
+        jr nz,.y1
+        ld a,(rt_l2hmax)
+        ld e,a
+        ld d,0
+.y1:
+        ld hl,(rt_l2wid)
+        dec hl
+        ld a,4
+        call rt_plot_xy
+        ld a,23
+        call rt_vdu
+        xor a
+        call rt_vdu
+        ld a,$9D
+        call rt_vdu
+    end
+end
+
 function l2_scroll(byte dir, byte n)
     asm
+        call rt_vp_chk          ; (the whole screen's viewport)
+    end
+    l2_scr(dir, n)
+end
+
+-- VDU 23,7,2,dir,n in the graphics viewport as it is; what comes in is
+-- the background colour (the text background's, black again after it)
+function l2_scr(byte dir, byte n)
+    asm
+        ld a,(rt_l2bg)
+        or a
+        jr z,.k                 ; (black: the text background already)
         ld a,17
-        rst.lis $10
+        call rt_vdu
         ld a,(rt_l2bg)
         or $80
-        rst.lis $10
+        call rt_vdu
+.k:
         ld a,23
-        rst.lis $10
+        call rt_vdu
         ld a,7
-        rst.lis $10
+        call rt_vdu
         ld a,2
-        rst.lis $10
-        ld a,(p_l2_scroll_dir)
-        rst.lis $10
-        ld a,(p_l2_scroll_n)
-        rst.lis $10
+        call rt_vdu
+        ld a,(p_l2_scr_dir)
+        call rt_vdu
+        ld a,(p_l2_scr_n)
+        call rt_vdu
+        ld a,(rt_l2bg)
+        or a
+        jr z,.e
         ld a,17                 ; the text background black again
-        rst.lis $10
+        call rt_vdu
         ld a,$80
-        rst.lis $10
+        call rt_vdu
+.e:
     end
 end
 
@@ -1130,7 +1228,7 @@ pub fn uses_palette(src: &str) -> bool {
 
 /// Does the program use the graphics module?
 pub fn uses_layer2(src: &str) -> bool {
-    ["layer2", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
+    ["layer2", "vdu_batch", "vdu_flush", "vdp_sync", "band_scroll", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
         .iter()
         .any(|w| src.contains(w))
 }
@@ -1150,7 +1248,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
         "graphics",
         &[
             "layer2_visible", "rgb", "vline", "line", "rect", "fill_rect", "TRANSPARENT", "circle",
-            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll",
+            "L2_256", "L2_320", "L2_640", "L2_200", "layer2_scroll", "band_scroll", "vdp_sync", "vdu_batch", "vdu_flush",
             "fill_circle", "ellipse", "fill_ellipse", "triangle", "fill_triangle",
         ],
     ),

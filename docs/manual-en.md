@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.5.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.6.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 ---
@@ -197,7 +197,7 @@ module, so a name never changes meaning when a program starts to use it:
 | Module | Names |
 |--------|-------|
 | sprite | `Sprite` `sprite` `sprites_visible` `sprites_hardware` `sprite_collision` |
-| graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
+| graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `band_scroll` `vdu_batch` `vdu_flush` `vdp_sync` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | palette | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (and the other `PAL_` names) |
 | sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
 | file | the names starting with `file_` and `FILE_` |
@@ -946,7 +946,8 @@ end
 `vsync()` also hands the frame's work to the library: sprite changes are
 shown, and the sound driver plays (chapter 17). In the graphics modes it
 first waits until the VDP has drawn everything sent before, so the next
-picture starts at the beginning of a frame.
+picture starts at the beginning of a frame (not with `vdp_sync(false)`,
+14.3).
 
 Measuring time:
 
@@ -990,6 +991,9 @@ green and both bits of blue (RRGGBB). `TRANSPARENT` (`$E3`) draws black.
 | `layer2_flip()` | double buffering: show the picture drawn so far, draw into the other buffer |
 | `layer2_mode(m)` | `L2_256`, `L2_320`, `L2_640` or `L2_200` (14.1) |
 | `layer2_scroll(dx, dy)` | move the picture `dx` pixels right (left if negative) and `dy` down (up) (14.2) |
+| `band_scroll(y, h, dx)` | move only rows `y` … `y + h - 1`, `dx` pixels right (left if negative) (14.2) |
+| `vdu_batch(on)` / `vdu_flush()` | send a frame's VDP commands as one VDP buffer / send what is collected now (14.3) |
+| `vdp_sync(on)` | `vsync()` waits for the VDP to catch up (`true`, the default) or not (14.3) |
 | `layer2_width()` / `layer2_height()` → word | size of the current mode |
 | `layer2_visible(on)` | accepted for completeness: the screen is always shown |
 
@@ -1061,6 +1065,58 @@ again afterwards. `dx` and `dy` are `sbyte` (-128…127). In a
 double-buffered screen only the buffer being drawn moves.
 
 `examples/scroll.lz80n` scrolls a landscape in 320 × 200, with samples.
+
+**Bands (parallax).** `band_scroll(y, h, dx)` moves only the rows `y` …
+`y + h - 1` (the whole width), `dx` pixels right (left if negative): the
+other rows stay. A parallax landscape is a stack of bands that do not
+overlap, each moved at its own speed; only the strip that comes in is
+drawn, with `draw_image_part`. `examples/christmas.lz80n` moves five bands
+this way at 60 pictures a second on the Agon.
+
+```lua
+band_scroll(144, 51, -4)                        -- the trees 4 pixels left
+draw_image_part(trees, 316, 144, sx, 0, 4, 51)  -- the 4 columns that came in
+```
+
+### 14.3 Speed on the Agon: the VDP
+
+Everything drawn is a command the eZ80 sends to the VDP over a serial line
+(about 115 KB a second, some 1900 bytes a frame). Measured on the hardware:
+
+* **The number of commands counts more than their size.** The VDP does
+  keyboard, mouse and cursor work between two commands that come over the
+  line: a command costs it about 50–90 µs, whatever it does. Run from a VDP
+  buffer, the same command costs about 2.5 times less.
+* **`vdu_batch(true)`** collects the program's VDP commands and sends them
+  as one VDP buffer, which the VDP then runs: at `layer2_flip()` (with the
+  swap), at `vsync()`, at `vdu_flush()`, and when 2 KB have been collected.
+  Pictures and samples still go at once. `vdu_flush()` in the middle of a
+  frame lets the VDP draw a part while the program makes the next one.
+* **`vdp_sync(false)`**: `vsync()` no longer waits for the VDP to draw what
+  was sent (it only waits for the frame), so the eZ80 makes the next
+  picture while the VDP draws this one. With one screen and `vdu_batch`,
+  the VDP runs each frame's commands at its VSYNC, so no picture shows half
+  a frame.
+* **Swap before `vsync()`, not after it.** The swap waits for the VSYNC on
+  the VDP. Asked right after a VSYNC (`vsync()` then `layer2_flip()`), it
+  waits almost a whole frame there, and every picture takes two frames.
+
+The loop of a fast double-buffered game:
+
+```lua
+vdu_batch(true)
+vdp_sync(false)
+while true do
+    move_things()
+    draw()                  -- into the hidden buffer, collected
+    layer2_flip()           -- the commands and the swap go as one buffer
+    vsync()                 -- the next frame
+end
+```
+
+With this the shooter went from 30 to 57–60 pictures a second and the
+christmas demo from 30 to 58–60. `examples/fps.lz80n` measures set-ups
+with and without batching (B).
 
 ---
 
@@ -1586,7 +1642,8 @@ care. These rules help when every cycle counts:
    16-bit addition.
 6. **Draw less.** Every drawing call is a VDP command sent over the serial
    link: a `fill_rect` is far cheaper than many `plot`s, and a picture
-   already sent to the VDP (`draw_image`) is one short command.
+   already sent to the VDP (`draw_image`) is one short command. Count the
+   commands of a frame, and batch them (`vdu_batch`, 14.3).
 7. **Avoid long strings in inner loops.** Every string assignment copies the
    text.
 8. **Check the generated code.** `lz80nc -S` writes the `.asm` file with the
@@ -1677,7 +1734,7 @@ of values that are still in a register).
 | `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
 | `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
-| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `band_scroll`, `vdu_batch`, `vdu_flush`, `vdp_sync`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
 | `palette`, `palette9`, `rgb9` | 15 |
 | `sprite_load`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
@@ -1717,8 +1774,8 @@ of values that are still in a register).
 | `hires.lz80n` | the 320 × 240 and 640 × 240 modes, palette changes |
 | `scroll.lz80n` | the 320 × 200 mode, `layer2_scroll`, samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs, whole elements copied |
-| `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers (opaque parts as separate, faster pictures), the sleigh from hardware sprites, snow, music, FPS on the top line |
-| `fps.lz80n` | an FPS meter for the real Agon: at the start it measures ten set-ups (boxes, hardware or software VDP sprites, `vsync()` on / off) and shows a table of pictures a second and the frames spent drawing, in `vsync()` and in `layer2_flip()`; then boxes and sprites by hand |
+| `christmas.lz80n` | a Christmas demo: five parallax bands moved by the VDP (`band_scroll`, only the strip that comes in drawn), double-buffered and batched (60 FPS on the Agon), the sleigh, the moon and the snow from hardware sprites, music, FPS on the top line |
+| `fps.lz80n` | an FPS meter for the real Agon: at the start it measures twelve set-ups (boxes, hardware or software VDP sprites, `vsync()` on / off, batched or not) and shows a table of pictures a second and the frames spent drawing, in `vsync()` and in `layer2_flip()`; then boxes and sprites by hand |
 | `strings.lz80n` | strings and string functions, a scrolling ticker |
 | `tables.lz80n` | array initialisers: menu, bar chart and colour tables, `/=` `%=` |
 | `life.lz80n` | Game of Life on 2-D arrays, 2-D initialisers |
@@ -1729,7 +1786,7 @@ of values that are still in a register).
 | `bignum.lz80n` | `long` and `fixed16`: big scores, 12!, a cannonball's path |
 | `recursion.lz80n` | recursion: a fractal tree, the Towers of Hanoi, mutual recursion |
 | `modules.lz80n` | a program in three files: `include`, `lib/screen.lz80n`, `lib/ball.lz80n` |
-| `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound, FPS on the top line |
+| `shooter.lz80n` | a little space shooter: player cut from a picture, five kinds of 16x16 pixel-art enemies, stars, sound, FPS on the top line; batched, the swap before `vsync()` (57–60 FPS on the Agon) |
 | `shooter1.lz80n` | the same game with one screen buffer (no `layer2_flip`): the stars are hardware sprites too, 77 in all, so the program only moves sprites and draws nothing into the picture |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |
