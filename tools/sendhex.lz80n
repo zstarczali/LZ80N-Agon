@@ -11,12 +11,31 @@
 --   #END <CRC32 of the bytes, 8 hex digits>
 --
 -- or `#ERR <message>`. Copy sendhex.bin to /bin.
+--
+-- While the hex lines go out the screen is off (VDU 21 ... VDU 6): in
+-- console mode the VDP still echoes every byte to the serial line, but it
+-- does not draw and scroll them, which would be far slower than the line.
 
 byte rb = 0             -- the key read last
 byte cnt = 0            -- sysvar_vkeycount as last seen
 byte buf[32]
 word blen = 0
 byte crc[4]             -- CRC32 so far (not inverted)
+
+-- VDU 21 / VDU 6: the VDP stops / starts drawing (console mode still echoes)
+function screen(bool on)
+    if on then
+        asm
+            ld a,6
+            rst.lis $10
+        end
+    else
+        asm
+            ld a,21
+            rst.lis $10
+        end
+    end
+end
 
 -- the next key (each key press is a keyboard packet: MOS puts its ASCII in
 -- sysvar_keyascii and counts the packets in sysvar_vkeycount)
@@ -125,7 +144,9 @@ if not quit then
         print("#ERR cannot read " .. name)
     else
         long size = file_size(h)
+        print("sendhex: " .. name .. " (" .. str(size) .. ")")
         print("#SENDHEX " .. str(size))
+        screen(false)
         for i = 0, 3 do crc[i] = 0xFF end
         long left = size
         while left > 0 do
@@ -143,6 +164,7 @@ if not quit then
             end
         end
         file_close(h)
+        screen(true)
         print("#END " .. hex2(crc[3] ~ 0xFF) .. hex2(crc[2] ~ 0xFF) .. hex2(crc[1] ~ 0xFF) .. hex2(crc[0] ~ 0xFF))
     end
 end
