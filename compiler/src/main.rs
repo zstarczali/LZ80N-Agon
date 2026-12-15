@@ -202,6 +202,57 @@ pub fn runtime_core() -> (Vec<u8>, String) {
     (bin, text)
 }
 
+/// A standard module's text for the Agon's compiler: its `asm` blocks
+/// without comments, empty lines and indentation (one space before an
+/// instruction). Their text goes into the parser's 16000 bytes of names
+/// and texts, with the program's; the code is the same.
+pub fn lib_text_agon(src: &str) -> Vec<u8> {
+    let mut out = String::new();
+    let mut in_asm = false;
+    for line in src.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let t = body.trim();
+        if !in_asm {
+            out.push_str(line);
+            if t == "asm" {
+                in_asm = true;
+            }
+            continue;
+        }
+        if t == "end" {
+            in_asm = false;
+            out.push_str(line);
+            continue;
+        }
+        // the comment: a `;` outside quotes
+        let mut code = String::new();
+        let mut quote: Option<char> = None;
+        for ch in body.chars() {
+            match quote {
+                Some(q) => {
+                    if ch == q {
+                        quote = None;
+                    }
+                }
+                None if ch == ';' => break,
+                None if ch == '"' || ch == '\'' => quote = Some(ch),
+                None => {}
+            }
+            code.push(ch);
+        }
+        let c = code.trim();
+        if c.is_empty() {
+            continue;
+        }
+        if body.starts_with([' ', '\t']) {
+            out.push(' ');
+        }
+        out.push_str(c);
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
 /// The SD card files of the self-hosted compiler on the Agon: the runtime
 /// texts (runtime_agon.rs, assembled with every program), the Agon versions
 /// of the modules.
@@ -236,11 +287,11 @@ pub fn selfhost_support_files_agon() -> Vec<(String, Vec<u8>)> {
             )
             .into_bytes(),
         ),
-        ("lib/lib_file.lz80n".into(), text(prelude::FILE_AGON)),
-        ("lib/lib_layer2.lz80n".into(), text(prelude::LAYER2_AGON)),
-        ("lib/lib_palette.lz80n".into(), text(prelude::PALETTE_AGON)),
-        ("lib/lib_sprites.lz80n".into(), text(prelude::SPRITES_AGON)),
-        ("lib/lib_sound.lz80n".into(), prelude::sound_agon().into_bytes()),
+        ("lib/lib_file.lz80n".into(), lib_text_agon(prelude::FILE_AGON)),
+        ("lib/lib_layer2.lz80n".into(), lib_text_agon(prelude::LAYER2_AGON)),
+        ("lib/lib_palette.lz80n".into(), lib_text_agon(prelude::PALETTE_AGON)),
+        ("lib/lib_sprites.lz80n".into(), lib_text_agon(prelude::SPRITES_AGON)),
+        ("lib/lib_sound.lz80n".into(), lib_text_agon(&prelude::sound_agon())),
         ("lib/lib_consts.lz80n".into(), {
             let mut c = String::from("-- the built-in constants (compiler/src/codegen.rs)\n");
             for (n, v) in codegen::builtin_consts() {
