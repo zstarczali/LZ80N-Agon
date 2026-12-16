@@ -150,8 +150,9 @@ what is not yet confirmed on the hardware.
 - To try the keys in Fab without a keyboard: a copy of the source whose `next_key()` reads a list.
 
 ### The IDE's screen (2026-12-16)
-- `selfhost/ide.lz80n` and `selfhost/buildlog.lz80n` run in mode 4 (80 × 30; `ROWS`, `PY_MAX`,
-  `LS_ROW`, `LB_Y`); `asm.lz80n` sets mode 0 again before it starts the compiled program. The
+- `selfhost/ide.lz80n` and `selfhost/buildlog.lz80n` run in mode 4 (80 × 30), or in
+  mode 0 (80 × 60) after Ctrl+5 (`set_rows`, kept in `ide.cfg`; the compiler's stages keep the
+  mode they find, 0 or 4: `ls_row`, `lb_y`); `asm.lz80n` sets mode 0 again before it starts the compiled program. The
   boxes were laid out for 32 rows and fit. Checked in Fab, not yet on the hardware. The pictures
   in `docs/screenshots` (01 to 07) still show 80 × 60.
 
@@ -230,3 +231,9 @@ commit, the push and the `v1.8.0` tag only when the user asks.
   frame (from the code, not tried).
 - The modules are found by searching the program's text, comments too: the word `rect` in a
   comment brings the graphics module in and switches the program to the graphics mode.
+
+### 1.8.1 (2026-12-16)
+The IDE in 80 × 30 (Ctrl+5: 80 × 60), AC, `editor.lz80n`, the string argument fix. `release.yml` and `ci.yml`
+put AC into the SD card archive as `bin/ac.bin` (it needs no other file). The checklist is
+done; the VS Code extension stays 1.6.0 (no new language element or library function). The commit,
+the push and the `v1.8.1` tag only when the user asks.

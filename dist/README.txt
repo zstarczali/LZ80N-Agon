@@ -31,13 +31,16 @@ CONTENTS
   docs/manual-hu.pdf         Programozói kézikönyv (magyar)
   docs/*.md                  the same manuals and the technical specification
                              as Markdown text
-  examples/                  22 example programs, their pictures and
+  examples/                  29 example programs, their pictures and
                              the include files of modules.lz80n (lib/)
   agon/lz80n/                the compiler and the LZ80N IDE that run on the
                              Agon itself: copy the folder to the SD card,
                              then cd lz80n, load ide.bin, run;
                              the example programs are in it too;
                              see agon/lz80n/README.txt
+  agon/bin/ac.bin            AC, the Agon Commander: a file manager with two
+                             panels; copy it into the bin folder of the SD
+                             card, then type  ac  at the MOS prompt
   README.txt                 this file
   CHANGELOG.md               what is new in each version
   LICENSE                    LZ80N licence (MIT)
@@ -51,8 +54,9 @@ The packages:
   lz80n-@VERSION@-linux-x64.tar.gz     Linux, Intel/AMD 64-bit (glibc 2.35+)
   lz80n-@VERSION@-linux-arm64.tar.gz   Linux on ARM64 (Raspberry Pi 4/5 with a
                                        64-bit OS, ARM servers; glibc 2.35+)
-  lz80n-@VERSION@-agon-sdcard.zip      only the Agon's own compiler and
-                                       the LZ80N IDE (agon/ above)
+  lz80n-@VERSION@-agon-sdcard.zip      only the Agon's own compiler, the
+                                       LZ80N IDE and AC (agon/ above):
+                                       unpack it onto the SD card
 
 
 2. INSTALLATION
@@ -256,6 +260,7 @@ In examples/ (compile any of them with lz80nc examples/NAME.lz80n):
     modules    a program in several files (include)
     bignum     long and fixed16: big numbers, a cannonball's path
     recursion  a fractal tree, the Towers of Hanoi
+    editor     a little text editor with 80 columns
     shooter    a little space shooter (O/P/Q/A or joystick, SPACE to fire)
 
 

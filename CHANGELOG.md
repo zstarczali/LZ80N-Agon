@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.1 — 2026-12-16
 
 * New example `editor.lz80n`: a little text editor with 80 columns,
   in 640 × 240 or with a 4 × 8 font in 320 × 240.
@@ -8,9 +8,11 @@
   panels: copy, cut and paste, move, rename, delete (whole folders too),
   new folders, find by name and by text, a viewer (text and hexadecimal),
   an editor, MOS commands; it starts programs, and LZ80N programs come
-  back to it.
+  back to it. It is in the release archives as `bin/ac.bin`: in the SD
+  card's `bin` folder MOS starts it as `ac`.
 * The IDE and the compiler's log window on the Agon use 640 × 240 (80 × 30
-  characters, twice as high as before) instead of 640 × 480 (80 × 60).
+  characters, twice as high as before); Ctrl+5 (Edit -> 58 lines) changes to
+  640 × 480 (80 × 60) and back, and `ide.cfg` keeps the choice.
   Compile & run still starts the program in mode 0.
 * Fixed (both compilers): when two arguments of a call were string results
   of the same function, `f(g(a), g(b))`, both were the second one; so was

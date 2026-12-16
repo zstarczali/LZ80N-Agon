@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
 
 <p align="center">
-  <img alt="version: 1.8.0" src="https://img.shields.io/badge/version-1.8.0-brightgreen">
+  <img alt="version: 1.8.1" src="https://img.shields.io/badge/version-1.8.1-brightgreen">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -23,7 +23,7 @@
   <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
   <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
   <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
-  <a href="examples/"><img alt="examples: 27 programs" src="https://img.shields.io/badge/examples-27%20programs-2ea44f"></a>
+  <a href="examples/"><img alt="examples: 29 programs" src="https://img.shields.io/badge/examples-29%20programs-2ea44f"></a>
 </p>
 
 A statically typed, Lua-inspired language that compiles to native eZ80
@@ -32,7 +32,7 @@ VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
 that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
 64 KB.
 
-Status: **1.8.0** — a complete command-line compiler, and the same compiler
+Status: **1.8.1** — a complete command-line compiler, and the same compiler
 with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
 variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics

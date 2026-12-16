@@ -9,17 +9,16 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.1-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
-**Újdonságok az 1.8.0-ban:**
+**Újdonságok az 1.8.1-ben:**
 
-* `sprite_picture(p, img)`: tetszőleges méretű sprite egyetlen képből (16.2)
-* a képek tömörítve kerülnek a programba, és a VDP bontja ki őket (16.1)
-* `sound_wave(ch, w)`: négyszög-, háromszög-, fűrész- vagy szinuszhang (17.1)
-* `~n` a dallamokban: harangszerűen lecsengő hangok (17.2)
-* `rt_mos_mode`: visszatérés a MOS képernyőmódjába (14.1)
+* az IDE magasabb betűkkel: 28 sornyi szöveg, a Ctrl+5 után 58 (25.1)
+* AC, az Agon Commander: kétpaneles fájlkezelő (`tools/ac`)
+* új példa, az `editor.lz80n`: 80 oszlopos szöveg 640 × 240-ben vagy 320 × 240-ben
+* javítva: az `f(g(a), g(b))` szöveges eredményeknél kétszer a másodikat adta át (9)
 
 ---
 
@@ -1982,10 +1981,15 @@ A mappában van az öt program (`ide.bin`, `lexer.bin`, `assets.bin`,
 kézikönyv, az `src/`-ben a fordító forrása. Egy program include-jai és
 erőforrásai a saját mappájához képest értendők.
 
+A kiadás `lz80n-<verzió>-agon-sdcard.zip` csomagjában ez a mappa készen
+benne van, és az AC, az Agon Commander (kétpaneles fájlkezelő) is
+`bin/ac.bin` néven: csomagold ki az SD kártyára, és a MOS promptnál az `ac`
+elindítja.
+
 ### 25.1 Az LZ80N IDE
 
 Az `ide.bin` teljes képernyős szerkesztő 80 × 30-as szöveges módban
-(640 × 240, 16 szín): menük (File, Edit, Search, Build, Help), legfeljebb
+(640 × 240, 16 szín; a Ctrl+5 vált 80 × 60-ra és vissza): menük (File, Edit, Search, Build, Help), legfeljebb
 négy megnyitott fájl fülekben, szintaxiskiemelés, sorszámok, görgetősáv,
 állapotsor, és az egér a VDP mutatójával (kattintás, húzással kijelölés,
 dupla kattintás egy szóra, egy sorszámra kattintva az egész sor, egy fülre
@@ -2013,6 +2017,7 @@ Nyitóképpel indul (Help -> About újra megmutatja).
 | Ctrl + D / Ctrl + U | a kurzor alatti szó definíciója / a függvények |
 | Ctrl + 9 / Ctrl + 0 | könyvjelző be / ki, a következő könyvjelző |
 | Ctrl + B / Ctrl + R | fordítás / fordítás és futtatás |
+| Ctrl + 5 | 28 vagy 58 sornyi szöveg a képernyőn |
 | Ctrl + L / Ctrl + H | a fordítás kimenete / a kézikönyv a kurzor alatti szónál |
 
 **Fájlok.** Legfeljebb négy fájl lehet nyitva; a füleik a menüsor jobb
@@ -2033,6 +2038,10 @@ megnyitott fájlt sorolja fel (az `ide.rec`-ben). Egy fájl legfeljebb
 sorokkal együtt kb. 2500 sor). Az a fájl, amely nem fér be, csak részben
 töltődik be, és az IDE nem menti és nem fordítja: zárj be egy fájlt, és
 nyisd meg újra.
+
+**A képernyő** 28 sort mutat magas betűkkel, vagy 58-at fele olyan magas
+betűkkel: Edit -> 58 lines / 28 lines (Ctrl+5). A választást az IDE az
+`ide.cfg`-ben őrzi meg.
 
 **Visszavonás.** Az Edit -> Undo (Ctrl+Z) visszavonja az utolsó változást,
 az Edit -> Redo (Ctrl+Y) újra elvégzi; az IDE 4 KB változást őriz meg. A
@@ -2072,8 +2081,8 @@ a megnyitott fájl. Munka közben a fordító egy ablakban mutatja az üzeneteit
 (és a lépések idejét); az IDE utána újra megmutatja őket (Build -> Build
 output, Ctrl+L). A hiba piros, és a kurzort a sorára teszi (beemelt fájlnál
 fülben megnyitja azt). A **Compile & run** el is indítja a programot, ha
-lefordult; amikor a program véget ér, kiírja: „Press a key to return to the
-IDE”, és egy billentyű után visszatér az IDE, a fájlokkal úgy, ahogy voltak.
+lefordult; amikor a program véget ér, kiírja: „Press a key to go
+back”, és egy billentyű után visszatér az IDE, a fájlokkal úgy, ahogy voltak.
 (A soha véget nem érő programból csak reset visz vissza.)
 
 **Edit -> Format code** (Ctrl+I): minden sort a blokkjai szerint húz be,
