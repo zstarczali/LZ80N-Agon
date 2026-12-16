@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
 
 <p align="center">
-  <img alt="version: 1.7.0" src="https://img.shields.io/badge/version-1.7.0-brightgreen">
+  <img alt="version: 1.8.0" src="https://img.shields.io/badge/version-1.8.0-brightgreen">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -32,12 +32,12 @@ VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
 that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
 64 KB.
 
-Status: **1.7.0** — a complete command-line compiler, and the same compiler
+Status: **1.8.0** — a complete command-line compiler, and the same compiler
 with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
 variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics
 through the VDP (lines, circles, ellipses, triangles, PNG pictures,
-double buffering, hardware scrolling), palettes, VDP sprites (hardware sprites), sound on 9 VDP
+double buffering, hardware scrolling), palettes, VDP sprites (hardware sprites, of any size), sound on 9 VDP
 audio channels with background music and ProTracker 3 (`.pt3`) music, three `.wav` sample voices beside
 them, a frame interrupt, `far` arrays (of structs and strings too) in the
 Agon's 512 KB, files on the SD card, inline eZ80 `asm`, an optimizer, a
@@ -116,7 +116,7 @@ Examples:
 | `scroll.lz80n` | the 320 × 200 screen, `layer2_scroll`, `.wav` samples on two voices |
 | `fireworks.lz80n` | 3000 sparks in a `far` array of structs |
 | `christmas.lz80n` | a Christmas demo: parallax scrolling in five layers, a sleigh of hardware sprites, snow, "Jingle Bells" |
-| `fps.lz80n` | an FPS meter for the real Agon: measures ten set-ups (boxes, hardware or software sprites, `vsync()` on / off) and shows where the time goes |
+| `fps.lz80n` | an FPS meter for the real Agon: measures twelve set-ups (boxes, hardware or software sprites, `vsync()` on / off) and shows where the time goes |
 | `inherit.lz80n` | struct values, constructors, `class B extends A` |
 | `bignum.lz80n` | `long` and `fixed16`: scores, factorials, a cannonball arc |
 | `images.lz80n` | PNG pictures with transparency |

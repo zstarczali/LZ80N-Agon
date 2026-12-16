@@ -6,6 +6,7 @@ mod asm;
 mod assets;
 mod ast;
 mod codegen;
+mod compress;
 mod diag;
 mod helptext;
 mod include;

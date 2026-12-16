@@ -3017,6 +3017,21 @@ function builtin_stmt(word e) -> bool
         os("\n    call rt_draw_image\n")
         return true
     end
+    if text_isx(name, "s|prite_picture") then
+        if not want_args(e, 2) then return true end
+        byte ip = asset_arg(nx[a], AK_IMG)
+        if ip == 255 then
+            if fail_node(nx[a]) then msg("expected an image asset: `asset name = image(\"file.png\")`") end
+            return true
+        end
+        gen(a, 1, false)
+        oi("ld a,l")
+        os("    ld hl,")
+        o_asset(ip)
+        os("\n    call rt_s")
+        os("prite_picture\n")
+        return true
+    end
     if text_is(name, "draw_image_part") then
         if not want_args(e, 7) then return true end
         byte pa = asset_arg(a, AK_IMG)
@@ -3869,13 +3884,13 @@ function declare_asset(word it)
         end
     elseif ext_is("wav") then
         -- the rate (W_AS_W), the length (W_AS_LENL/H), the length in
-        -- frames of 1/50 s (W_AS_H)
+        -- frames of 1/60 s (W_AS_H)
         tabb[B_AS_KIND + a] = AK_SMP
         if wav_header() then
             tabw[W_AS_W + a] = wav_rate
             tabw[W_AS_LENL + a] = word(wav_n)
             tabw[W_AS_LENH + a] = word(wav_n >> 16)
-            long fr = (wav_n * 50 + wav_rate - 1) / wav_rate
+            long fr = (wav_n * 60 + wav_rate - 1) / wav_rate
             if fr > 32767 then fr = 32767 end
             tabw[W_AS_H + a] = word(fr)
         end
@@ -5869,8 +5884,8 @@ function generate_agon()
     oi("DEVICE AGON")
     oi("ORG $040000")
     bool flips = has_ident("l|ayer2_flip")
-    bool uses_spr = asm_has("rt_spr_") or has_ident("s|prite_load")
-    bool pictures = has_ident("d|raw_image") or has_ident("d|raw_image_part")
+    bool uses_spr = asm_has("rt_spr_") or has_ident("s|prite_load") or has_ident("s|prite_picture")
+    bool pictures = has_ident("d|raw_image") or has_ident("d|raw_image_part") or has_ident("s|prite_picture")
     bool sound = has_ident("ay_write")
     bool samples = has_ident("sample_play") or has_ident("sample_loop") or has_ident("sample_stop") or has_ident("sample_playing")
     os("RT_L2_DBL equ ")
@@ -5884,7 +5899,11 @@ function generate_agon()
     else
         os("rt_spr_hook:\n    ret\n")
     end
-    if pictures then ocopy("lib/rt_img.asm") end
+    if pictures then
+        ocopy("lib/rt_img.asm")
+    elseif uses_spr then
+        os("rt_spr_picup:\n    ret\n")
+    end
     if sound then ocopy("lib/rt_snd.asm") end
     if samples then ocopy("lib/rt_smp.asm") end
     -- the sound module's driver runs from vsync

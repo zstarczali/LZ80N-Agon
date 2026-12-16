@@ -217,7 +217,7 @@ struct Gen {
 
 
 const INTRINSICS: &[&str] = &[
-    "print", "write", "vsync", "border", "sprite_load", "memory", "nextreg", "port",
+    "print", "write", "vsync", "border", "sprite_load", "sprite_picture", "memory", "nextreg", "port",
     "plot", "point", "hline", "layer2_clear", "layer2_flip", "layer2_mode", "layer2_width", "layer2_height", "dma_copy", "dma_fill", "addr", "key", "kempston", "frames", "cls", "at", "ink",
     "cpu_speed", "random", "seed", "pause", "any_key", "wait_key",
     "abs", "min", "max", "clamp", "sqrt", "sin", "cos", "atan2", "round",
@@ -835,14 +835,25 @@ impl Gen {
         let ext = |x: &str| full.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
         if image {
             // a VDP bitmap: RGBA2222 pixels above the data segment and a
-            // descriptor in it (loaded flag, buffer id, width, height,
-            // 24-bit address, length)
+            // descriptor in it (flags, buffer id, width, height, 24-bit
+            // address, length). The pixels are compressed when that makes
+            // them smaller (the VDP's own compression: the VDP unpacks
+            // them when the picture is uploaded); flags: 1 loaded, 2
+            // compressed, 4 no transparent pixel (known here: the runtime
+            // cannot look at compressed pixels)
             let img = crate::assets::load_image(&full).map_err(|e| Diag::new(pos, e))?;
-            let px: Vec<u8> = img.pixels.iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect();
+            let mut px: Vec<u8> = img.pixels.iter().map(|&b| crate::runtime_agon::rgba2222(b)).collect();
+            let opaque = px.iter().all(|&b| b >= 0xC0);
+            let mut flags = 0;
+            let packed = crate::compress::compress(&px);
+            if packed.len() < px.len() && !crate::compress::OFF.with(|o| o.get()) {
+                px = packed;
+                flags = 2 | if opaque { 4 } else { 0 };
+            }
             let buf = 0x5000 + self.agon_far.len();
             let _ = writeln!(
                 self.data,
-                "{label}: db 0\n    dw {buf},{},{}\n    dl {label}_px\n    dl {}",
+                "{label}: db {flags}\n    dw {buf},{},{}\n    dl {label}_px\n    dl {}",
                 img.width,
                 img.height,
                 px.len()
@@ -855,10 +866,10 @@ impl Gen {
         if ext("wav") {
             // a sample: 8-bit unsigned PCM above the data segment and a
             // descriptor in it (loaded flag, buffer id, rate, 24-bit
-            // address, length, length in frames of 1/50 s)
+            // address, length, length in frames of 1/60 s)
             let smp = crate::assets::load_wav(&full).map_err(|e| Diag::new(pos, e))?;
             let buf = 0x6000 + self.samples.len();
-            let frames = (smp.bytes.len() as u64 * 50).div_ceil(smp.rate as u64).min(32767);
+            let frames = (smp.bytes.len() as u64 * 60).div_ceil(smp.rate as u64).min(32767);
             let _ = writeln!(
                 self.data,
                 "{label}: db 0\n    dw {buf},{}\n    dl {label}_pcm\n    dl {}\n    dw {frames}",
@@ -5285,6 +5296,25 @@ impl Gen {
                 self.e("call rt_sprite_upload");
                 return Ok(None);
             }
+            "sprite_picture" => {
+                // pattern p is the picture: a sprite of any size (one VDP
+                // bitmap: the VDP walks one sprite on each line, not one for
+                // every 16x16 cell)
+                argc(2)?;
+                let (label, w, h) = self.image_arg(&args[1])?;
+                if w > 255 || h > 255 {
+                    return Err(Diag::new(args[1].pos, format!("a sprite picture is at most 255x255 (this one is {w}x{h})")));
+                }
+                if let Some(p) = self.const_eval(&args[0]) {
+                    if !(0..64).contains(&p) {
+                        return Err(Diag::new(args[0].pos, "the pattern must be 0..63"));
+                    }
+                }
+                self.gen_expr(&args[0], Ty::Byte)?;
+                self.e(&format!("ld hl,{label}"));
+                self.e("call rt_sprite_picture");
+                return Ok(None);
+            }
             "draw_image" => {
                 argc(3)?;
                 let (label, _, _) = self.image_arg(&args[0])?;
@@ -5686,9 +5716,11 @@ impl Gen {
         }
         // (a new screen mode: the VDP takes the sprites again)
         out.push_str(if sprites { "rt_spr_hook:\n    jp rt_spr_remode\n" } else { "rt_spr_hook:\n    ret\n" });
-        let pictures = uses("call rt_draw_image") || uses("call rt_draw_part");
+        let pictures = uses("call rt_draw_image") || uses("call rt_draw_part") || uses("call rt_sprite_picture");
         if pictures {
             out.push_str(rt::IMG);
+        } else if sprites {
+            out.push_str("rt_spr_picup:\n    ret\n");
         }
         let music = uses("rt_mus_");
         let sound = uses("call rt_ay_write") || music;

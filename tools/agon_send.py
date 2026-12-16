@@ -63,6 +63,8 @@ def wait_for_c(port, seconds):
         b = port.read(1)
         if not b:
             continue
+        if b[0] == CRC and seen[-1:] == bytes([CRC]) and time.time() - quiet < 3:
+            return CRC, seen    # a second 'C' straight after one: the receiver asks again
         if b[0] == CRC and time.time() - quiet > 0.5:
             port.timeout = 0.3
             more = port.read(1)
@@ -75,6 +77,9 @@ def wait_for_c(port, seconds):
     return None, seen
 
 
+PAUSE = 0.03
+
+
 def send_block(port, data, what):
     for _ in range(10):
         port.write(data)
@@ -83,8 +88,16 @@ def send_block(port, data, what):
         if VERBOSE:
             print(f"    {what}: sent {len(data)}, got {r}, before it {seen[:80]!r}")
         if r == ACK:
+            # the VDP sends the ACK first, then prints the progress line; a
+            # block that comes during the printing can overrun its serial
+            # buffer, and after 32 broken blocks it gives up ("Max errors")
+            time.sleep(PAUSE)
             return
         if r == CAN:
+            if b"Max errors" in seen:
+                sys.exit(f"the Agon cancelled ({what}): Max errors. Is console mode on (SET CONSOLE 1)?"
+                         " Then the VDP's keyboard reads the serial port too and takes bytes of the"
+                         " blocks: type SET CONSOLE 0 (or reset the Agon) and start recv again")
             sys.exit(f"the Agon cancelled ({what})")
     sys.exit(f"no answer from the Agon ({what}); is recv running?")
 
@@ -94,8 +107,11 @@ def main():
     ap.add_argument("-p", "--port", help="serial port (default: the only /dev/cu.usbserial*)")
     ap.add_argument("-w", "--wait", type=int, default=60, help="seconds to wait for recv (default 60)")
     ap.add_argument("-v", "--verbose", action="store_true", help="show the answers")
+    ap.add_argument("--pause", type=float, default=0.03, help="seconds between blocks (default 0.03)")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
+    global PAUSE
+    PAUSE = a.pause
     global VERBOSE
     VERBOSE = a.verbose
     port = a.port

@@ -140,8 +140,13 @@ asm ... end             -- raw eZ80 assembly lines
   list; only the first size may be `[]`.
 * `asset name = image("file.png")`: a picture (<= 256 x 255) converted to
   RGBA2222 pixels, stored after the code (24-bit `dl` address in its
-  descriptor `a_NAME`: loaded flag, buffer id, width, height, address,
-  length). On first use it is sent to the VDP as a bitmap (buffer commands
+  descriptor `a_NAME`: flags, buffer id, width, height, address,
+  length). The pixels are compressed with the VDP's own compression
+  (TurboVega's; `compiler/src/compress.rs`) when that makes them smaller:
+  flags 1 loaded, 2 compressed, 4 opaque. A compressed picture goes into
+  buffer `$4FFF` and the VDP unpacks it into the picture's buffer
+  (`VDU 23,0,&A0,buf;&41,&4FFF;`, then `$4FFF` is cleared). The self-hosted
+  compiler does not compress. On first use it is sent to the VDP as a bitmap (buffer commands
   `VDU 23,0,&A0`), as `VDU 23,27,&21,w;h;3` (the VDP's native format,
   copied without an alpha test: about 2-3 times faster) when it has no
   transparent pixel, else `...;1` (RGBA2222); `draw_image(name, x, y)` then draws it (clipped,
@@ -287,6 +292,7 @@ change.
 | `tone(ch, period)` | square wave; frequency = 109375 / period Hz (period 1..4095) |
 | `noise(ch, period)` | noise, period 0..31 (one noise setting per group) |
 | `volume(ch, v)` | 0..15 |
+| `sound_wave(ch, w)` | the waveform of the channel's tone: 0 square (the default), 1 triangle, 2 sawtooth, 3 sine (`VDU 23,0,&85,ch,4,w`, sent at the next change; `rt_snd_tw`). A sine or a triangle sounds much quieter than a square at the same volume, and the volumes are logarithmic (15 = 127, 13 = 68, 11 = 34, 9 = 17) |
 | `sound_off(ch)`, `sound_reset()` | silence one channel / everything (also stops tunes) |
 | `note_period(n)` → word | period of note `n` = octave × 12 + semitone (C4 = 48, A4 = 57 = 440 Hz) |
 | `beep(ch, note, frames)` | play a note for a number of frames, **without waiting** |
@@ -304,6 +310,7 @@ Tunes use a notation close to BASIC's `PLAY` command:
 | `>` `<` | octave up / down |
 | `l10` | default note length in frames (default 10; 60 frames = 1 s) |
 | `v12` | volume 0..15 (default 12) |
+| `~4` | fade: every following note's volume drops by 1 every 4 frames, like a bell's (`~0`, the default: held); done by the driver, which sends the volume (`snd_dec`, `snd_dc`, `snd_cv`) |
 
 Other characters (spaces, `|`) are ignored. The last frame of each note is
 silent so repeated notes stay separate. A tune may be up to 255 characters;
@@ -323,7 +330,7 @@ unsigned mono (channels mixed: the mean of the signed values, 16-bit
 values by their high byte), the rate kept (`assets::wav_to_sample`). The
 bytes are `a_NAME_pcm` after the code; the descriptor `a_NAME` in the data
 segment: loaded flag (db), VDP buffer `$6000 + n` (dw), rate (dw),
-address (dl), length (dl), length in frames of 1/50 s (dw, at most 32767).
+address (dl), length (dl), length in frames of 1/60 s (dw, at most 32767).
 
 | Call | |
 |------|---|
@@ -390,6 +397,19 @@ two visible sprites overlap, no wrapping). `sprite_collision()` → bool:
 any two visible sprites overlap (as `overlaps`). `sprites_hardware(on)`:
 hardware sprites (on by default) or software sprites, for the sprites
 defined so far and the ones defined later.
+
+`sprite_picture(p, img)`: pattern `p` (0..63) is the whole picture of
+an image asset (`asset img = image("file.png")`, at most 255×255): a sprite
+of any size, one VDP bitmap. It is uploaded on first use as RGBA2222
+(format 1, also when it has no transparent pixel: native bitmaps cannot be
+sprite frames) into the picture's own buffer (`$5000 + n`, shared with
+`draw_image`). Mirroring, rotation and scaling do not apply to it, and
+`overlaps` still takes 16 << scale squares. Use it for big sprites: the VDP
+walks every active sprite for every line it sends out, so a picture made of
+many 16×16 sprites on the same lines (8 × 3 for a sleigh) can make the
+picture shake on the hardware; one big sprite costs the line one sprite.
+(`rt_sprite_picture`, `rt_spr_img`; the upload is `rt_spr_picup` in the
+pictures' runtime.)
 
 Hardware sprites: `VDU 23,0,&F8,2;1;` (the VDP's test flag 2) before the
 first sprite, then `VDU 23,27,19` for every sprite as it is defined

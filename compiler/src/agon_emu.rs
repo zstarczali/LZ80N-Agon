@@ -153,6 +153,11 @@ pub struct Vdp {
     pub gfx_commands: usize,
     /// Buffer swaps (VDU 23,0,$C3).
     pub swaps: usize,
+    /// VDU commands run (sent or from a buffer; a character is one): what
+    /// the VDP's time goes on.
+    pub runs: usize,
+    /// ... by kind: (first byte, and for VDU 23 the next two; 32 = a character)
+    pub run_kinds: std::collections::BTreeMap<(u8, u8, u8), usize>,
     /// The pixels (colour indexes): [shown, drawn] (one buffer unless the
     /// mode is double-buffered, then `fb[draw]` is the one drawn into).
     pub fb: [Vec<u8>; 2],
@@ -213,6 +218,8 @@ impl Vdp {
             logical: 0,
             gfx_commands: 0,
             swaps: 0,
+            runs: 0,
+            run_kinds: Default::default(),
             fb: [vec![], vec![]],
             draw: 0,
             gfg: 15,
@@ -709,7 +716,7 @@ impl Vdp {
                 8 + self.word(6)
             }
             1 | 2 | 4 => 6,
-            3 | 0x50 | 0x51 => 8,
+            3 | 0x41 | 0x50 | 0x51 => 8,
             k => return Err(format!("VDU 23,0,$A0,buffer,{k}: not known to the test VDP")),
         };
         Ok(Some(n))
@@ -755,6 +762,13 @@ impl Vdp {
     }
 
     fn run(&mut self, c: &[u8]) -> Result<Option<Answer>, String> {
+        self.runs += 1;
+        let k = match c[0] {
+            23 => (23, c.get(1).copied().unwrap_or(0), c.get(2).copied().unwrap_or(0)),
+            32.. => (32, 0, 0),
+            x => (x, 0, 0),
+        };
+        *self.run_kinds.entry(k).or_default() += 1;
         let (l, t, r, b) = self.vp;
         match c[0] {
             0..=7 | 14 | 15 | 19 | 21 | 27 => {}
@@ -895,6 +909,14 @@ impl Vdp {
                         }
                         2 => {
                             self.buffers.remove(&id);
+                        }
+                        0x41 => {
+                            // unpack buffer src (the VDP's compression) into id
+                            let src = c[6] as u16 | (c[7] as u16) << 8;
+                            let data = self.buffers.get(&src).cloned().unwrap_or_default();
+                            let out = crate::compress::decompress(&data)
+                                .ok_or_else(|| format!("VDU 23,0,$A0,{id};$41,{src}: not compressed data"))?;
+                            self.buffers.insert(id, out);
                         }
                         _ => {}
                     }

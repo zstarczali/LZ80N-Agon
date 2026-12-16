@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0
+
+* For LZ80N for the Agon 1.8.0: hover, completion and highlighting for
+  `sprite_picture` and `sound_wave`; the tune command `~n` in the text of
+  `play`.
+
 ## 1.5.0
 
 * For LZ80N for the Agon 1.7.0: hover, completion and highlighting for

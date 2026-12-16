@@ -155,6 +155,8 @@ fn run_asm_cpu(asm: &str) -> (String, Agon) {
 }
 
 fn run_with(_name: &str, src: &str, setup: impl FnOnce(&mut Agon)) -> Option<(String, Agon)> {
+    // the self-hosted compiler does not compress pictures: neither here
+    crate::compress::OFF.with(|o| o.set(true));
     let (bin, syms) = build_in(&root().join("examples"), src);
     let mut m = Agon::new(&bin, Mos::default());
     m.print_hooks = Some((syms["rt_putc"], syms.get("rt_pp_chr").copied().unwrap_or(0xFF_FFFF), syms["rt_newline"]));

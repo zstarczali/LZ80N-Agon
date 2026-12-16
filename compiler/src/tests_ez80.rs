@@ -255,8 +255,11 @@ sample_play(snd)
     let mut m = Agon::new(&bin, Mos::with_files(&[]));
     m.run(2_000_000_000).unwrap();
     for (id, data) in &m.vdp.buffers {
-        // every buffer is a run of the program's bytes, as it was loaded
-        assert!(bin.windows(data.len()).any(|w| w == &data[..]), "buffer {id:#x}: not the program's data");
+        // every buffer is a run of the program's bytes, as it was loaded,
+        // or unpacked from one (a compressed picture)
+        let packed = crate::compress::compress(data);
+        let has = |d: &[u8]| bin.windows(d.len()).any(|w| w == d);
+        assert!(has(data) || has(&packed), "buffer {id:#x}: not the program's data");
     }
     assert!(m.vdp.buffers.values().any(|v| v.len() == 96 * 128), "the small picture");
     assert!(m.vdp.buffers.contains_key(&0x6000), "the sample");

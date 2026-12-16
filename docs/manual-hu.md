@@ -9,9 +9,17 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.7.0-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
+
+**Újdonságok az 1.8.0-ban:**
+
+* `sprite_picture(p, img)`: tetszőleges méretű sprite egyetlen képből (16.2)
+* a képek tömörítve kerülnek a programba, és a VDP bontja ki őket (16.1)
+* `sound_wave(ch, w)`: négyszög-, háromszög-, fűrész- vagy szinuszhang (17.1)
+* `~n` a dallamokban: harangszerűen lecsengő hangok (17.2)
+* `rt_mos_mode`: visszatérés a MOS képernyőmódjába (14.1)
 
 ---
 
@@ -70,8 +78,8 @@ lz80nc game.lz80n --sym                # szimbólumfájl (.sym) is
 lz80nc --export-selfhost /path/lz80n   # a fordító és az IDE az Agonra (25)
 ```
 
-A hibák formája `fájl:sor:oszlop: error: üzenet`. A fordító egy futásban
-annyi hibát jelez, ahányat csak talál.
+A hibák formája `fájl:sor:oszlop: error: üzenet`. Az első szintaktikai
+hibánál a fordító megáll; a többi hibát (típusok, nevek) egyszerre jelzi.
 
 ### 1.3 Futtatás
 
@@ -187,7 +195,9 @@ objektum a metóduson belül).
 
 **Beépített függvények** (a fordító valósítja meg őket)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `sprite_picture` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing` `nextreg` `port`
+
+(A `nextreg` és a `port` csak foglalt név: az Agonon nem használható.)
 
 **A szabványos könyvtár nevei** (LZ80N-ben írt függvények, típusok és
 konstansok). **Minden** programban foglaltak, akkor is, ha a program nem
@@ -199,15 +209,18 @@ hogy a program elkezdi használni a modult:
 | sprite | `Sprite` `sprite` `sprites_visible` `sprites_hardware` `sprite_collision` |
 | grafika | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `band_scroll` `vdu_batch` `vdu_flush` `vdp_sync` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | paletta | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (és a többi `PAL_` név) |
-| hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
+| hang | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` `sound_wave` |
 | fájl | a `file_` és `FILE_` kezdetű nevek |
+| copper | `copper_begin` `copper_wait` `copper_move` `copper_start` `copper_stop` (foglalt, az Agonon nincs ilyen) |
 
 A **`snd_`** kezdetű nevek a hangmodul belső változóinak és függvényeinek,
 az **`l2_`** kezdetűek a grafikus modul segédfüggvényeinek vannak fenntartva.
 
-**Beépített konstansok** (már léteznek, ezért újra deklarálni hiba):
+**Beépített konstansok** (már léteznek, ezért globálisként újra
+deklarálni hiba):
 `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
-`NOT_FOUND`.
+`NOT_FOUND`, `MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28` (a `cpu_speed`-hez),
+`TARGET_AGON`, `TARGET_NEXT`.
 
 **Egy névtér.** A függvények, a típusok és a globális változók nevei közösek:
 egy változó nem kaphatja egy függvény vagy típus nevét.
@@ -361,7 +374,8 @@ word table[] = {N * 100, N * 200}         -- konstans kifejezés is lehet
 * **Lokális** tömböknél (függvényen belül) az értékek minden alkalommal
   bemásolódnak (egy `LDIR`-rel), amikor a deklaráció lefut, így minden hívás
   az eredeti táblával indul.
-* Struktúratömbnek még nem lehet kezdőértéke.
+* A struktúratömb elemenként egy `{...}` listát kap, szintén konstansokból
+  (8.3).
 
 ### 4.6 Konverziók (típuskényszerítés)
 
@@ -422,8 +436,9 @@ Az `a[i] /= 2` jelentése `a[i] = a[i] / 2`.
 
 * **Előjel**: a művelet előjeles, ha bármelyik operandus vagy a cél előjeles.
 * **Osztás**: nulla felé csonkít; a `%` eredménye az osztandó előjelét veszi
-  fel. Konstans 0-val osztás fordítási hiba. Futás közben `x / 0` eredménye
-  65535.
+  fel. Konstans 0-val osztás fordítási hiba. Futás közben az
+  előjel nélküli `x / 0` a legnagyobb értéket adja (8 biten 255, 16 biten
+  65535); előjelesnél az eredmény nem használható.
 * Eltolás: a `>>` előjeles típusnál aritmetikai (megtartja az előjelet),
   előjel nélkülinél logikai.
 
@@ -534,8 +549,8 @@ Hogyan működik, és mibe kerül:
 * A verem 4 KB az adatszegmensben. A túl mély rekurzió "stack overflow
   (recursion too deep)" üzenettel megállítja a programot és visszatér a
   MOS-hoz, nem írja felül a memóriát.
-* Egy függvényt nem használhat egyszerre a főprogram és a képkocka-
-  megszakítás kezelője (18. fejezet): a megszakítás akkor is jöhet, amikor a
+* Egy függvényt nem használhat egyszerre a főprogram és a
+  képkocka-megszakítás kezelője (18. fejezet): a megszakítás akkor is jöhet, amikor a
   főprogram éppen benne jár. A fordító ezt hibaként jelzi.
 
 A `recursion.lz80n` példa fraktálfát rajzol, és megoldja a Hanoi tornyait.
@@ -569,9 +584,12 @@ p.speed.x = -1
   a memóriába.
 * Egy struktúraváltozónak saját memóriája van. Az `a = b` a teljes
   struktúrát másolja.
-* Az alapértékeknek (`= 100`) konstansnak kell lenniük. Minden alkalommal
-  beíródnak, amikor a deklaráció lefut: globálisnál a főprogram adott
-  pontján, lokálisnál a blokkba lépéskor.
+* Az alapérték (`= 100`) egész konstans lehet, és csak `byte`, `sbyte`,
+  `word`, `sword` és `long` mezőnek adható: a többit az `init`-ben (8.3) vagy
+  `{...}` listával állítsd be. Minden alkalommal beíródik, amikor a
+  deklaráció lefut: globálisnál a főprogram adott pontján, lokálisnál a
+  blokkba lépéskor. Alapértékes struktúrákból egy közönséges tömbben
+  legfeljebb 16 elem lehet (`far` tömbben bármennyi, 19.1).
 
 ### 8.2 Osztályok
 
@@ -642,7 +660,7 @@ var d = add(c, c)               -- a `var` az értékből veszi a típust
 * A struktúrát visszaadó függvény egy statikus pufferbe ír, amit a hívó
   azonnal átmásol, így az eredmény önálló érték.
 * Struktúraérték tárolható, visszaadható és átadható; kifejezésben
-  közvetlenül (`add(a, b).x`) előbb változóba kell tenni.
+  közvetlenül nem használható (`add(a, b).x`), előbb változóba kell tenni.
 
 ### 8.4 Öröklődés
 
@@ -774,7 +792,7 @@ plot(100, byte(y), 255)
   `fixed v = 0`.
 * Az egész **változókat** át kell alakítani: `f + fixed(n)`. Kivétel, mert
   pontos és olcsó: `fixed * egész`, `egész * fixed` és `fixed / egész`.
-* A `fixed * fixed` és `fixed / fixed` gyors runtime rutint hív. Az eredmény
+* A `fixed * fixed` és `fixed / fixed` gyors futtatórendszer-rutint hív. Az eredmény
   nulla felé csonkul.
 * Konverziók: `fixed(n)`, `sword(f)` / `byte(f)` (lefelé kerekít),
   `round(f)` → `sword` (a fél felfelé kerekedik).
@@ -888,7 +906,8 @@ print("x =", x, "fixed:", 1.5, "ok:", true)
 ```
 
 * A `print` és a `write` számot, `fixed` értéket, `bool` értéket és
-  stringet fogad. A 32 alatti és 126 feletti karakterek helyén `?` látszik.
+  stringet fogad. A `\n` új sort kezd; a többi 32 alatti és a 126 feletti
+  karakter (az ékezetes betűk is) helyén `?` látszik.
 * A képernyőnél hosszabb sor a következő sorban folytatódik. A képernyő
   alján a szöveg felfelé gördül.
 * Színek: `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` (0–7) és
@@ -978,6 +997,11 @@ használja valamelyiket, 64 színű grafikus módban indul. A szín egy 8 bites
 és a kék mindkét bitjét mutatja (RRGGBB). A `TRANSPARENT` (`$E3`) feketét
 rajzol.
 
+A fordító a program szövegében keresi a neveket, a megjegyzésekben is: a
+`point`, `rect`, `circle`, `sprite` vagy `palette` szó bárhol (akár egy
+`points` nevű változóban) behúzza a modulját, a grafikai és a sprite-os
+szavak pedig grafikus módra váltanak egy szöveges programot is.
+
 | Hívás | Leírás |
 |-------|--------|
 | `layer2_clear(c)` | a képernyő kitöltése `c` színnel |
@@ -1059,6 +1083,20 @@ word h = layer2_height()   -- 192, 240 vagy 200
   sornál megáll.
 * A módváltás törli a képernyőt.
 * Minden módban 64 szín van; az Agonnak nincs ennél több színű módja.
+* Az a program, amely `layer2_flip`-et használ, a végén kettős pufferelésű
+  módban hagyja a képernyőt: a MOS ilyenkor a rejtett pufferbe ír, és csak a
+  kurzor látszik. A program utolsó lépéseként állj vissza a MOS módjába, ezt a
+  futtatórendszer az `rt_mos_mode`-ban őrzi:
+
+```lua
+vdu_batch(false)
+asm
+    ld a,22                 ; VDU 22,mode
+    call rt_vdu
+    ld a,(rt_mos_mode)
+    call rt_vdu
+end
+```
 
 A `hires.lz80n` példa a két széles mód között vált.
 
@@ -1076,7 +1114,7 @@ csíkot rajzolja meg. A csík az utolsó `layer2_clear` színét kapja
 utána írd ki újra. A `dx` és a `dy` `sbyte` (-128…127). Kettős
 pufferelésnél csak a rajzolás alatt álló puffer mozdul.
 
-Az `examples/scroll.lz80n` egy tájat görget 320 × 200-ban, mintákkal.
+Az `examples/scroll.lz80n` egy tájat görget 320 × 200-ban, hangmintákkal.
 
 **Sávok (parallax).** A `band_scroll(y, h, dx)` csak az `y` … `y + h - 1`
 sorokat tolja el (a teljes szélességben) `dx` képponttal jobbra (negatívval
@@ -1103,7 +1141,7 @@ mérve:
 * **`vdu_batch(true)`**: a program VDP-parancsait összegyűjti, és egy
   VDP-pufferként küldi el, amelyet aztán a VDP lefuttat: a `layer2_flip()`
   hívásakor (a cserével együtt), a `vsync()`-nél, a `vdu_flush()`-nál, és
-  ha 2 KB összegyűlt. A képek és a minták továbbra is azonnal mennek. A
+  ha 2 KB összegyűlt. A képek és a hangminták továbbra is azonnal mennek. A
   képkocka közepén hívott `vdu_flush()`-sal a VDP már rajzol egy részt,
   miközben a program a következőt készíti.
 * **`vdp_sync(false)`**: a `vsync()` nem várja meg, hogy a VDP kirajzolja,
@@ -1128,6 +1166,17 @@ while true do
     vsync()                 -- a következő képkocka
 end
 ```
+
+Még három dolog, amitől nyugodt marad a kép:
+
+* A sprite-ok mozgatását a `layer2_flip()` **előtt** küldd el. Utána a VDP
+  épp akkor foglalkozna velük, amikor a kép első sorai mennek ki, és a
+  legfelső sor villoghat.
+* Minden képkockában ugyanakkora lépéssel mozgass. Ha a lépést az előző kép
+  idejéből számolod (1 vagy 2 képkocka), a mozgás egyenetlennek látszik.
+* A képeket az elején, egy töltőképernyő alatt küldd el. Ehhez elég egyszer
+  a képernyő alá rajzolni őket, pl. `draw_image_part(img, 0, 240, 0, 0, 1, 1)`.
+  Különben az első használatukkor egy pillanatra megáll a játék.
 
 Ezzel a shooter másodpercenként 30 helyett 57–60 képet rajzol, a karácsonyi
 demó 30 helyett 58–60-at. Az `examples/fps.lz80n` gyűjtéssel és anélkül is
@@ -1189,6 +1238,8 @@ forrásfájlhoz képest értendő.
 * `.png`: a kép (szélessége és magassága 16 többszöröse) 16 × 16-os
   sprite-mintákra vágódik, balról jobbra és fentről lefelé, legfeljebb 64
   minta. Az átlátszó képpontok (alfa < 128) átlátszók maradnak.
+  A minták a 64 KB-os adatszegmensben vannak, egyenként 256 bájton (64
+  minta: 16 KB).
 * `.spr`: nyers 8 bites `RRRGGGBB` sprite-minták (egyenként 256 bájt, a
   `$E3` átlátszó).
 * `.wav`: hangminta (17.3).
@@ -1209,14 +1260,19 @@ const LOGO_H = image_height(logo)
   után tárolódnak, nem a 64 KB-os adatszegmensben, így egy teljes
   256 × 192-es kép (48 KB) semmibe sem kerül az adatszegmensből.
 * Első használatkor a kép bitmapként a VDP-hez kerül; utána a `draw_image`
-  egyetlen rövid VDP parancs, így az újrarajzolás gyors.
+  egyetlen rövid VDP-parancs, így az újrarajzolás gyors.
 * Az átlátszó PNG képpontok (alfa < 128) nem rajzolódnak ki, így alattuk
   látszik a képernyő, mint a sprite-oknál.
-* Az átlátszó pixel nélküli képet a könyvtár a VDP natív formátumában
+* Az átlátszó képpont nélküli képet a könyvtár a VDP natív formátumában
   küldi el, ezt a VDP kb. 2-3-szor gyorsabban másolja. A nagy hátteret
   ezért érdemes átlátszatlan és átlátszó részekre vágni, ahogy az
   `examples/christmas.lz80n` teszi (a talajt és a hegyek, dombok alsó
   részét).
+* A képpontok **tömörítve** kerülnek a programba, ha úgy kisebbek (a rajzolt,
+  egyszínű részekből álló képek sokat fogynak: egy játék 407 KB
+  helyett 200 KB). A forrásban semmit nem kell átírni: a kép tömörítve megy a
+  VDP-hez, és az első használatkor a VDP bontja ki. Az Agonon futó fordító
+  tömörítés nélkül tárolja a képeket.
 * Az `image_width` és az `image_height` konstans.
 
 **Csempék egy képből.** A `draw_image_part(img, x, y, sx, sy, w, h)` csak a
@@ -1239,7 +1295,7 @@ end
 Az `x` és az `y` `sword`, a többi `word`. A részlet a képre és a
 képernyőre vágódik, mint egy egész kép, és az átlátszó képpontjai is
 kimaradnak. Az `examples/tiles.lz80n` egy csempekészletből rajzol térképet
-folyó patakkal.
+hömpölygő folyóval.
 
 ### 16.2 Sprite-ok
 
@@ -1285,8 +1341,10 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
   grafika és a szöveg fölött vannak; a nagyobb sorszámú a kisebb fölött.
   2.13.1-es vagy újabb VDP kell hozzájuk (legjobb a 2.16.0: a 2.15.0-n a
   firmware-frissítés lefagyhat, amíg hardveres sprite látszik); a régebbi
-  VDP szoftveres sprite-ként kezeli őket. Nagyon sok sprite egy soron
-  (jóval 100 fölött) elronthatja a képet.
+  VDP szoftveres sprite-ként kezeli őket. A VDP-nek egy sorra kevés ideje
+  van: ha sok sprite van egymás mellett ugyanazokon a sorokon, a kép
+  remeghet. Egy nagy figura ezért egyetlen sprite legyen `sprite_picture`-rel
+  (lásd lejjebb), ne sok 16 × 16-osból rakd össze.
 * A `sprites_hardware(false)` **szoftveres sprite-okra** vált, ezeket a
   VDP belerajzolja a képbe (a `sprites_hardware(true)` vissza); az eddig
   definiált és a később definiált sprite-okra is vonatkozik.
@@ -1306,16 +1364,40 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
   VDP-n, mert az minden rajzolóparancs után újra kirajzolja az összes aktív
   sprite-ot. Ezért a 0-s sprite olyasmi legyen, ami többnyire rejtett
   (például egy robbanás). (Egyet sem hagyni nem lehet: ha a VDP sprite-listáját
-  minden frame-ben ki- és bekapcsoljuk, a VDP lefagyhat.)
-* Szoftveres sprite-ok egy képernyőpufferrel: a VDP minden frame elején visszarakja, ami a
+  minden képkockában ki- és bekapcsoljuk, a VDP lefagyhat.)
+* Szoftveres sprite-ok egy képernyőpufferrel: a VDP minden képkocka elején visszarakja, ami a
   sprite-ok alatt volt, és újra kirajzolja őket: az utolsó sprite-ot rakja
   vissza először, és az elsőt rajzolja ki először. Sok sprite-tal ez
-  tovább tart, mint a frame üres sávja, ezért a kis sorszámú sprite-ok
+  tovább tart, mint a képkocka üres sávja, ezért a kis sorszámú sprite-ok
   vannak a legrövidebb ideig eltűnve: ezeket a képernyő teteje felé járó
   sprite-ok kapják.
 * Egy tükrözött, elforgatott vagy nagyított minta első használatkor saját
-  VDP bitmapet kap; utána nem kerül többe.
+  VDP-bitmapet kap; utána nem kerül többe.
 * A `palette` mező létezik, de nincs használva.
+
+**Nagy sprite-ok.** A `sprite_picture(p, img)` egy egész képet tesz meg a
+`p`-edik mintának (0–63), így egyetlen sprite bármekkora lehet 255 × 255
+képpontig:
+
+```lua
+asset sleigh0 = image("assets/sleigh0.png")     -- 128 x 48
+asset sleigh1 = image("assets/sleigh1.png")     -- a második mozdulat
+
+sprite_picture(0, sleigh0)
+sprite_picture(1, sleigh1)
+sprite[1].position(60, 40)
+sprite[1].show(0)                               -- show(1): a másik mozdulat
+```
+
+* A képernyő minden sorában egyetlen sprite-nak számít a VDP-n. Egy 8 × 3 kis
+  sprite-ból álló szántól a valódi gépen remegett a kép, egyetlen nagy
+  sprite-ként nem, és a program 24 mozgatás helyett egyet küld.
+* Az átlátszó PNG képpontok átlátszók maradnak.
+* A `mirror_x`, a `mirror_y`, a `rotate` és a `scale` nem hat rá, az
+  `overlaps` és a `sprite_collision` pedig továbbra is 16 × 16-os négyzetnek
+  veszi: hasonlíts téglalapokat a saját kódodban.
+* Ha a képnek nincs átlátszó képpontja, ne rajzold ki `draw_image`-dzsel is:
+  a VDP natív formátumú képe nem lehet sprite.
 
 ### 16.3 Ütközésvizsgálat
 
@@ -1345,7 +1427,8 @@ Lásd: `examples/sprites.lz80n`: egy osztály, amely sprite-okat irányít.
 ## 17. Hang és zene
 
 A hangmodul a VDP hangrendszerének **9 csatornáját** használja (0–8):
-négyszögjelet a hangokhoz, zajt az effektekhez. A dallamjelölés és a
+négyszögjelet (vagy más hullámformát, `sound_wave`) a hangokhoz, zajt az
+effektekhez. A dallamjelölés és a
 hangjegyszámok szempontjából a csatornák három hármas csoportot alkotnak,
 mint három hangchip: 0–2, 3–5 és 6–8.
 
@@ -1365,6 +1448,7 @@ sound_off(6)
 | `tone(ch, period)` | négyszögjel; frekvencia = 109375 / periódus Hz (periódus 1–4095) |
 | `noise(ch, period)` | zaj, periódus 0–31 (három csatornánként egy zajbeállítás) |
 | `volume(ch, v)` | hangerő 0–15 |
+| `sound_wave(ch, w)` | a csatorna hangjainak hullámformája: 0 négyszög (alapértelmezés), 1 háromszög, 2 fűrész, 3 szinusz |
 | `sound_off(ch)` | egy csatorna elnémítása és a dallamának leállítása |
 | `sound_reset()` | minden elnémítása |
 | `note_period(n)` → word | az `n` hang periódusa |
@@ -1373,6 +1457,10 @@ sound_off(6)
 
 A hangok számozása `n = oktáv × 12 + félhang`: C4 = 48, A4 = 57 (440 Hz),
 C5 = 60.
+
+A `sound_wave` a `tone`, a `beep` és a dallamok hangjára hat, és a következő
+átállításig érvényes. A háromszög és a szinusz ugyanakkora hangerőn halkabb a
+négyszögnél. A hangerő logaritmikus: a 12-es jóval halkabb a 15-ösnél.
 
 Egy ereszkedő "lézer" hang, képkockánként frissítve:
 
@@ -1407,6 +1495,7 @@ A dallamok jelölése a BASIC `PLAY` parancsához hasonló:
 | `>` `<` | egy oktávval fel / le |
 | `l10` | alapértelmezett hanghossz képkockában (alapértelmezés 10; 60 képkocka = 1 másodperc) |
 | `v12` | hangerő 0–15 (alapértelmezés 12) |
+| `~4` | lecsengés: minden hang hangereje 4 képkockánként eggyel csökken (`~0`, az alapértelmezés: nem csökken) |
 
 A szóközök és más karakterek nem számítanak. Minden hang utolsó képkockája
 néma, így az ismételt hangok külön hallatszanak.
@@ -1417,6 +1506,21 @@ hangmeghajtó minden eltelt képkockára egyszer lépteti az összes csatornát;
 mert a VDP parancsfolyama megszakításból nem használható. Egy játék, amely
 minden képkockában hívja a `vsync()`-et, ezért szünet nélkül hallja a
 zenéjét.
+
+**Zenélődoboz.** Lágy hullámforma és lecsengő hangok együtt harangszerűen
+szólnak:
+
+```lua
+for ch = 0, 2 do sound_wave(byte(ch), 1) end    -- háromszög
+play(0, "v15~4 o5 l16 e e e32 e e e32 e g c24 d8 e64")
+play(1, "v12~5 o3 l32 c g c g c g c g")
+play(2, "v11~4 o4 l16 r e r g r e r g r e r g r e r g")
+```
+
+A szólamok hullámformája legyen azonos, a lecsengésük hasonló, a kíséret pedig
+legyen halkabb a dallamnál. Egy dallam legfeljebb 255 karakter, ezért a hosszú
+dalt szakaszokra kell bontani: a következő szakaszt akkor indítsd minden
+csatornán, amikor a `playing(0)` hamis.
 
 Lásd: `examples/sound.lz80n`.
 
@@ -1431,7 +1535,7 @@ sample_loop(engine)          -- újra meg újra
 if sample_playing() then ... end
 sample_stop()
 
-sample_loop(engine, 0)       -- három hang: 0, 1 és 2
+sample_loop(engine, 0)       -- három szólam: 0, 1 és 2
 sample_play(boom, 1)         -- a motor szól tovább
 if sample_playing(1) then ... end
 sample_stop(0)               -- csak a motor
@@ -1444,13 +1548,13 @@ sample_stop(0)               -- csak a motor
 * A bájtjai a programkód után kerülnek, nem az adatszegmensbe. Az első
   `sample_play` vagy `sample_loop` átküldi a VDP-nek (egy hosszú mintánál
   ez eltart egy pillanatig); utána az indítás néhány VDP-parancs.
-* Egyszerre három minta szólhat, mindegyik a saját **hangján** (0, 1, 2;
-  ez az utolsó argumentum, és ha elmarad, 0). Egy hangon az új minta
-  felváltja az ott szólót. A hangok a 9., 10. és 11. hangcsatorna, így a
+* Egyszerre három minta szólhat, mindegyik a saját **szólamán** (0, 1, 2;
+  ez az utolsó argumentum, és ha elmarad, 0). Egy szólamon az új minta
+  felváltja az ott szólót. A szólamok a 9., 10. és 11. hangcsatorna, így a
   17.1 és a 17.2 hangeffektjei és dallamai mellettük is megszólalnak.
-* A `sample_playing(v)` igaz, amíg a `v` hangon `sample_play`-jel indított
+* A `sample_playing(v)` igaz, amíg a `v` szólamon `sample_play`-jel indított
   minta nem ért a végére (képkockákban számolva), illetve `sample_loop`
-  után a `sample_stop(v)`-ig. Hang nélkül a `sample_playing()` mindhármat
+  után a `sample_stop(v)`-ig. Argumentum nélkül a `sample_playing()` mindhármat
   nézi, a `sample_stop()` pedig mindhármat leállítja.
 * Memória: egy másodperc 8000 Hz-en 8000 bájt. Effektekhez 8000–16000 Hz
   bőven elég.
@@ -1541,7 +1645,7 @@ scores[i] = scores[i - 1] + 10
 
 * Elemtípus: `byte`, `sbyte`, `word`, `sword`, `fixed`, `long`,
   `fixed16`, `bool`, `string` és struktúrák (lásd lent); egy vagy több
-  dimenzió; tömbönként legfeljebb 64 KB (egy sztring 65 bájt, így
+  dimenzió; tömbönként legfeljebb 64 KB (egy string 65 bájt, így
   legfeljebb 1008 fér el). A legfelső szinten deklarálható.
 * A tömbök a program után következnek a memóriában, `$0AF000`-ig (az Agon
   memóriájának vége a MOS-é és a `file_run`-é). A kezdőértékek a `.bin`
@@ -1557,8 +1661,8 @@ scores[i] = scores[i - 1] + 10
 * `far` elem nem adható át referenciaként és nem használható `addr()`-ral;
   egy egész sor (`level[y]`) önmagában nem használható.
 
-**Sztringek.** Egy `far` sztring ugyanúgy használható, mint bármely
-sztring; olvasáskor előbb egy ideiglenes helyre másolódik, ez egy 65 bájtos
+**Stringek.** Egy `far` string ugyanúgy használható, mint bármely
+string; olvasáskor előbb egy ideiglenes helyre másolódik, ez egy 65 bájtos
 másolásba kerül:
 
 ```lua
@@ -1614,15 +1718,15 @@ része a programnak, ha az `file_` vagy `FILE_` kezdetű nevet használ.
 | `file_exists(name)` → bool, `file_delete(name)` → bool | |
 | `file_opendir(path)` → byte | mappa megnyitása (`"."`: az aktuális) a `file_readdir`-hez; azonosító vagy `FILE_ERROR` |
 | `file_readdir(h, address)` → bool | a következő bejegyzés egy 280 bájtos pufferbe: attribútumok (4. bit: mappa), a név 0-val lezárva, idő, dátum (2 + 2 bájt), méret (4 bájt); a végén false |
-| `file_exec(command)` → bool | MOS parancs futtatása, pl. `file_exec("cd games")` |
+| `file_exec(command)` → bool | MOS-parancs futtatása, pl. `file_exec("cd games")` |
 | `file_run(name)` → bool | másik program indítása ennek a helyén (nem tér vissza; false, ha a fájl nincs meg) |
 | `file_status` | az utolsó hívás MOS hibakódja (0: nincs hiba) |
 
 ```lua
 byte h = file_open("scores.txt", FILE_WRITE)
 if h ~= FILE_ERROR then
-    string line = "hiscore " .. str(score) .. chr(10)
-    file_write(h, addr(line) + 1, len(line))   -- a string bájtjai a hossza után jönnek
+    string text = "hiscore " .. str(score) .. chr(10)
+    file_write(h, addr(text) + 1, len(text))   -- a string bájtjai a hossza után jönnek
     file_close(h)
 end
 
@@ -1664,6 +1768,9 @@ end
   regisztereket.
 * Az `SP`-t és a vermet egyensúlyban kell hagynia, az `MB`-t `$04`-en kell
   hagynia, és nem változtathatja meg a megszakítási módot.
+* Bekapcsolt `vdu_batch` mellett előbb hívj `vdu_flush()`-t, vagy írj
+  `call rt_vdu`-val (A = a bájt): a `rst.lis $10` megelőzné az összegyűjtött
+  parancsokat.
 * Használj lokális címkéket (`.loop`) vagy egyedi neveket.
 * A peephole optimalizáló sosem változtat az `asm` blokkokon.
 
@@ -1680,16 +1787,16 @@ is gyors. Ezek a szabályok akkor segítenek, amikor minden ciklus számít:
 
 1. **A legkisebb típust használd.** A `byte` műveletek gyakran feleannyiba
    kerülnek, mint a `word` műveletek.
-2. **A konstans szorzó és osztó olcsó.** Az `x * 10` léptetés és összeadás
+2. **A konstans szorzó és osztó olcsó.** Az `x * 10` eltolás és összeadás
    lesz. Az `x / 10` és az `x % 1000` (előjel nélkül) egy reciprokkal való
-   szorzás lesz, osztóciklus nélkül. A kettő hatványai léptetéssé és
+   szorzás lesz, osztóciklus nélkül. A kettő hatványai eltolássá és
    `&`-vé válnak.
 3. **A változóval osztás a legdrágább alapművelet** (16 lépéses ciklus).
    Belső ciklusban kerüld.
 4. **A ±1 lépésközű `for` ciklus** a leggyorsabb ciklus.
 5. **A `fixed`-et válaszd az emulált lebegőpontos helyett.** A
    `fixed + fixed` egyetlen 16 bites összeadás.
-6. **Rajzolj kevesebbet.** Minden rajzoló hívás egy VDP parancs a soros
+6. **Rajzolj kevesebbet.** Minden rajzoló hívás egy VDP-parancs a soros
    vonalon: egy `fill_rect` sokkal olcsóbb sok `plot`-nál, és egy már a
    VDP-hez küldött kép (`draw_image`) egyetlen rövid parancs. Számold meg
    egy képkocka parancsait, és gyűjtsd őket (`vdu_batch`, 14.3).
@@ -1715,10 +1822,11 @@ részletek és az eredmények a `benchmarks/README.md`-ben vannak.
    (az adatszegmensre) állítja, és az adatszegmensben beállítja a vermet.
 3. Megkeresi a MOS rendszerváltozóit és billentyűtérképét, kikapcsolja a
    szövegkurzort, fehér tintát állít be, és törli a képernyőt.
-4. A kezdőérték nélküli `far` tömbök nullázódnak; egy grafikát használó
-   program átvált a képernyőmódjára.
+4. A kezdőérték nélküli `far` tömbök nullázódnak, és ha van
+   képkocka-megszakítás, a kezelője beépül (ez előbb is futhat, mint hogy a
+   főprogram beállítaná a globális változókat: addig 0 az értékük).
 5. A program által használt könyvtári modulok inicializálódnak (hang,
-   sprite-ok …), és ha van képkocka-megszakítás, a kezelője beépül.
+   sprite-ok …); egy grafikát használó program átvált a képernyőmódjára.
 6. Fut a főprogram.
 
 Amikor a főprogram véget ér (vagy meghívja a `file_run`-t), a
@@ -1734,7 +1842,7 @@ $04xxxx         indítókód és futtatórendszer
                 16 bites címek), utána a 4 KB-os verem
                 a főprogram és a függvények (24 bites kód: túlnyúlhat a
                 $050000 címen)
-a kód után      képek (RGBA2222 képpontok) és far tömbök
+a kód után      képek (többnyire tömörítve), hangminták, zene és far tömbök
 $0AF000         a file_run-é (a következő program betöltője)
 ```
 
@@ -1747,7 +1855,8 @@ részét használhatják `$0AF000`-ig.
 Néhány könyvtár magában az LZ80N-ben készült (sprite-ok, grafikus
 alakzatok, paletták, hang, fájlok). Csak akkor fordulnak bele a programba,
 ha a program használja őket, így egy nem használt könyvtár nem foglal
-memóriát. A soha meg nem hívott függvények is kimaradnak.
+memóriát. A soha meg nem hívott függvények is kimaradnak (az osztályok
+metódusai bent maradnak).
 
 ### 22.4 A fordító
 
@@ -1767,8 +1876,11 @@ küldött parancsokat.
 Még nem támogatott:
 
 * a változók, a stringek és a verem együtt több mint 64 KB-ja (a nagy
-  táblák, a sztringek és a struktúratömbök `far` tömbbe valók, 19.1)
+  táblák, a stringek és a struktúratömbök `far` tömbbe valók, 19.1)
 * `.pt3` zene az Agonon futó fordítóban (az IDE-ben); az `lz80nc` fordítja
+* tömörített képek az Agonon futó fordítóban: az változatlanul tárolja őket
+* váltottsoros (interlaced) PNG-fájlok és 4096-nál több értékből álló
+  kezdőérték-lista az Agonon futó fordítóban
 
 Tervben: köztes reprezentáció és regiszterallokáció a kódgenerátorban (az
 optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
@@ -1784,13 +1896,14 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 |----------|---------|
 | `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
-| `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
-| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `band_scroll`, `vdu_batch`, `vdu_flush`, `vdp_sync`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `vsync`, `pause`, `frames`, `random`, `seed`, `border`, `cpu_speed` | 13 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `band_scroll`, `vdu_batch`, `vdu_flush`, `vdp_sync`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb`, `layer2_visible` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
-| `palette`, `palette9`, `rgb9` | 15 |
-| `sprite_load`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
-| `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
+| `palette`, `palette9`, `palette_select`, `rgb9` | 15 |
+| `sprite_load`, `sprite_picture`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
+| `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `sound_wave`, `note_period`, `ay_write` | 17 |
 | `sample_play`, `sample_loop`, `sample_stop`, `sample_playing` | 17.3 |
+| `music_play`, `music_once`, `music_stop`, `music_playing` | 17.4 |
 | `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` tömbök | 19 |
 | `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec`, `file_run` | 19.2 |
 | `len`, `sub`, `find`, `val`, `str`, `asc`, `chr`, `upper`, `lower` | 9 |
@@ -1823,7 +1936,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, kettős pufferelés |
 | `palette.lz80n` | színciklus |
 | `hires.lz80n` | a 320 × 240-es és a 640 × 240-es mód, palettaváltás |
-| `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, minták két hangon |
+| `scroll.lz80n` | a 320 × 200-as mód, `layer2_scroll`, hangminták két szólamon |
 | `fireworks.lz80n` | 3000 szikra egy `far` struktúratömbben, egész elemek másolása |
 | `christmas.lz80n` | karácsonyi demó: öt parallax sáv, amelyet a VDP tol el (`band_scroll`, csak a beúszó csík rajzolódik), kettős pufferelés és gyűjtött parancsok (60 FPS az Agonon), hardveres sprite-okból álló szán, hold és hó, zene, FPS a felső sorban |
 | `fps.lz80n` | FPS-mérő a valódi Agonhoz: induláskor tizenkét beállítást mér (dobozok, hardveres vagy szoftveres VDP-sprite-ok, `vsync()` be / ki, gyűjtéssel vagy anélkül), és táblázatban mutatja a másodpercenkénti képeket, valamint hogy egy kép mennyi időt tölt rajzolással, a `vsync()`-ben és a `layer2_flip()`-ben; utána a dobozok és a sprite-ok kézzel állíthatók |
@@ -1889,7 +2002,7 @@ Nyitóképpel indul (Help -> About újra megmutatja).
 | Tab / Shift + Tab | a sorok beljebb / kijjebb húzása |
 | F1 | a kézikönyv a kurzor alatti szónál |
 | Ctrl + N O S Q | új, megnyitás (fájlböngésző), mentés, bezárás |
-| Ctrl + Shift + Q | kilépés az MOS-be |
+| Ctrl + Shift + Q | kilépés a MOS-ba |
 | Ctrl + W / Ctrl + 1 2 3 4 | a következő megnyitott fájl / az adott fül fájlja |
 | Ctrl + Z / Ctrl + Y | visszavonás / újra |
 | Ctrl + M A C X V K | jelölés, mindent kijelöl, másolás, kivágás, beillesztés, a sor törlése |
@@ -1910,7 +2023,7 @@ File -> Close (Ctrl+Q) bezárja a fájlt. Egy változott fájl előbb kérdez:
 **Save the changes?** Y menti (egy új fájl nevet kér), N eldobja a
 változásokat, Esc mégse. Négy nyitott fájlnál a New és az Open a
 megnyitott fájl helyére tölt, ugyanezzel a kérdéssel. A File -> Exit (Ctrl+Shift+Q)
-kilép az MOS-be, és minden változott fájlnál ugyanezt kérdezi. A File -> Save all
+kilép a MOS-ba, és minden változott fájlnál ugyanezt kérdezi. A File -> Save all
 minden névvel rendelkező fájlt ment. Egy fájl első mentése egy futásban a
 régit `név.bak` néven megtartja. A File -> Recent files az utolsó 8
 megnyitott fájlt sorolja fel (az `ide.rec`-ben). Egy fájl legfeljebb
