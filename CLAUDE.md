@@ -54,7 +54,10 @@ what is not yet confirmed on the hardware.
 - Send the sprite moves before `layer2_flip()`, as christmas does. Sent after it, the VDP is busy
   with them just as the first lines of the picture go out: xmasgame's top row flickered on the
   hardware (moved back 2026-12-16: confirmed). When the VDP is late with the first lines it
-  shows the last ones there again (christmas keeps its last 8 rows black for that).
+  shows the last ones there again (christmas keeps its last 8 rows black for that). vdp-gl sends
+  the 64-colour picture from 4 line buffers, two lines an interrupt (`vga64controller.cpp`,
+  `VGA64_LinesCount`), so the first 2 to 4 rows are at risk: keep the top 4 rows and the last 4
+  the same colour, and no text at y 0 (xmasgame's score line moved from y 0 to 4: confirmed).
 - Move by a fixed step every frame, as christmas does. Scaling the step by the measured frame
   time (1 or 2 frames) makes the motion uneven on the hardware.
 - Kept text in double-buffered modes is drawn again before every flip, without the spaces: the
@@ -152,6 +155,11 @@ what is not yet confirmed on the hardware.
   doubled, lines below it): a sleigh of 8 × 3 did, 6 × 2 in christmas.lz80n does not. One big
   sprite (`sprite_picture`) cured it. It was not the frame step, sprite 0, the order of the moves
   around the flip or the scrolling.
+- Big sprites cost too: the scanline interrupt has about 127 us for two lines (320 × 240, 60 Hz), in
+  which it copies the background from PSRAM and walks every pixel of the sprites on them, also the
+  transparent ones. 128 + 32 pixels side by side gave black stripes, and now and then the picture
+  jumped a few rows (a missed interrupt). Cut the empty edges off the pictures, and draw what does
+  not move into the background (confirmed on the hardware).
 - One jerk at the first sound of a channel: its waveform changes (noise to square),
   `AudioChannel::setWaveform` detaches and attaches the generator, and vdp-gl's
   `SoundGenerator::attach` / `detach` stop and start the whole sound output. `sound_reset()` sets
