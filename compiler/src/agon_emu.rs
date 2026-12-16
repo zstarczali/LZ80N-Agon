@@ -66,6 +66,8 @@ pub struct Mos {
     pub files: HashMap<String, Vec<u8>>,
     /// The current directory ("" = the root).
     pub cwd: String,
+    /// Folders made with mos_mkdir (the others are in the files' paths).
+    pub made: std::collections::BTreeSet<String>,
     open: HashMap<u8, OpenFile>,
     /// Directory listings in progress, by the address of their DIR.
     dirs: HashMap<u32, (Vec<(String, bool, usize)>, usize)>,
@@ -109,12 +111,20 @@ impl Mos {
         self.files.keys().find(|k| k.to_ascii_lowercase() == lo).cloned()
     }
 
+    /// The folder of a file that is gone stays, also when it is empty now.
+    fn keep_folder(&mut self, file: &str) {
+        if let Some((d, _)) = file.rsplit_once('/') {
+            self.made.insert(d.to_string());
+        }
+    }
+
     fn is_dir(&self, path: &str) -> bool {
         if path.is_empty() {
             return true;
         }
         let lo = path.to_ascii_lowercase() + "/";
-        self.files.keys().any(|k| k.to_ascii_lowercase().starts_with(&lo))
+        self.files.keys().chain(&self.made).any(|k| (k.to_ascii_lowercase() + "/").starts_with(&lo))
+            && !self.files.keys().any(|k| k.to_ascii_lowercase() + "/" == lo)
     }
 
     pub fn open_handles(&self) -> usize {
@@ -171,6 +181,8 @@ pub struct Vdp {
     last: [(i32, i32); 2],
     /// Buffers (VDU 23,0,&A0) and bitmaps made from them.
     pub buffers: HashMap<u16, Vec<u8>>,
+    /// Fonts (VDU 23,0,&95) made from buffers: letter width and height.
+    pub fonts: HashMap<u16, (usize, usize)>,
     /// Buffers called at every VSYNC (VDU 23,0,&A0,id;&50,0;), and a VSYNC
     /// that came while a command was being received (the VDP looks between
     /// two commands).
@@ -228,6 +240,7 @@ impl Vdp {
             gvp: (0, 0, 0, 0),
             last: [(0, 0); 2],
             buffers: HashMap::new(),
+            fonts: HashMap::new(),
             vsync_calls: Default::default(),
             vsync_due: false,
             bitmaps: HashMap::new(),
@@ -238,6 +251,19 @@ impl Vdp {
         };
         v.set_mode(0);
         v
+    }
+
+    /// The text cells for letters of w x h pixels (what was on the screen is
+    /// forgotten: a program clears it after a font change).
+    fn text_grid(&mut self, w: usize, h: usize) {
+        self.cols = self.width as usize / w;
+        self.rows = self.height as usize / h;
+        self.chars = vec![b' '; self.cols * self.rows];
+        self.fg_at = vec![15; self.cols * self.rows];
+        self.bg_at = vec![0; self.cols * self.rows];
+        self.vp = (0, 0, self.cols - 1, self.rows - 1);
+        self.cx = 0;
+        self.cy = 0;
     }
 
     fn set_mode(&mut self, m: u8) {
@@ -270,16 +296,9 @@ impl Vdp {
         self.width = w;
         self.height = h;
         self.colours = c;
-        self.cols = w as usize / 8;
-        self.rows = h as usize / 8;
-        self.chars = vec![b' '; self.cols * self.rows];
-        self.fg_at = vec![15; self.cols * self.rows];
-        self.bg_at = vec![0; self.cols * self.rows];
+        self.text_grid(8, 8);
         self.fg = if c >= 16 { 15 } else { c - 1 };
         self.bg = 0;
-        self.vp = (0, 0, self.cols - 1, self.rows - 1);
-        self.cx = 0;
-        self.cy = 0;
         let n = w as usize * h as usize;
         self.fb = [vec![0; n], vec![0; n]];
         self.draw = if m >= 128 { 1 } else { 0 };
@@ -581,6 +600,19 @@ impl Vdp {
                                 if c[3] == 1 { 10 } else { 4 }
                             }
                             0x88 => 8,
+                            0x95 => {
+                                // fonts: 0 select id; flags, 1 make id; w h ascent
+                                // flags, 4 delete id;
+                                if c.len() < 4 {
+                                    return Ok(None);
+                                }
+                                match c[3] {
+                                    0 => 7,
+                                    1 => 10,
+                                    4 => 6,
+                                    k => return Err(format!("VDU 23,0,$95,{k}: not known to the test VDP")),
+                                }
+                            }
                             0xF8 => 7, // a VDP variable / feature flag: var; value;
                             0x89 => {
                                 // the mouse: 0 on, 1 off, 2 reset, 3 cursor;,
@@ -895,6 +927,30 @@ impl Vdp {
                     return Ok(Some(Answer::Pixel));
                 }
                 0x86 => return Ok(Some(Answer::Mode)),
+                0x95 => {
+                    let id = c[4] as u16 | (c[5] as u16) << 8;
+                    match c[3] {
+                        1 => {
+                            let (w, h) = (c[6] as usize, c[7] as usize);
+                            let size = w.div_ceil(8) * h * 256;
+                            if self.buffers.get(&id).map(|b| b.len()) != Some(size) {
+                                return Err(format!("font {id}: its buffer is not {size} bytes"));
+                            }
+                            self.fonts.insert(id, (w, h));
+                            return Ok(None);
+                        }
+                        4 => {
+                            self.fonts.remove(&id);
+                        }
+                        _ => {
+                            let f = if id == 0xFFFF { Some((8, 8)) } else { self.fonts.get(&id).copied() };
+                            if let Some((w, h)) = f {
+                                self.text_grid(w, h);
+                            }
+                        }
+                    }
+                    return Ok(Some(Answer::Mode));
+                }
                 0xA0 => {
                     self.gfx_commands += 1;
                     let id = c[3] as u16 | (c[4] as u16) << 8;
@@ -2223,10 +2279,78 @@ impl Agon {
                 self.a = match self.mos.find(&p) {
                     Some(k) => {
                         self.mos.files.remove(&k);
+                        self.mos.keep_folder(&k);
                         0
+                    }
+                    None if self.mos.is_dir(&p) && !p.is_empty() => {
+                        // a folder: only an empty one
+                        let lo = p.to_ascii_lowercase();
+                        let full = self.mos.files.keys().chain(&self.mos.made);
+                        if full.clone().any(|k| k.to_ascii_lowercase().starts_with(&(lo.clone() + "/"))) {
+                            7
+                        } else {
+                            self.mos.made.retain(|k| k.to_ascii_lowercase() != lo);
+                            0
+                        }
                     }
                     None => 4,
                 };
+            }
+            0x03 => {
+                // mos_cd: HL = path
+                let p = self.mos.path(&self.cstr(hl));
+                self.a = if self.mos.is_dir(&p) {
+                    self.mos.cwd = p;
+                    0
+                } else {
+                    5
+                };
+            }
+            0x06 => {
+                // mos_ren: HL = from, DE = to (a file or a folder)
+                let (a, b) = (self.mos.path(&self.cstr(hl)), self.mos.path(&self.cstr(de)));
+                let same = a.eq_ignore_ascii_case(&b);
+                self.a = if !same && (self.mos.find(&b).is_some() || self.mos.is_dir(&b)) {
+                    8
+                } else if let Some(k) = self.mos.find(&a) {
+                    let d = self.mos.files.remove(&k).unwrap();
+                    self.mos.files.insert(b, d);
+                    self.mos.keep_folder(&k);
+                    0
+                } else if self.mos.is_dir(&a) {
+                    let moved = |k: &String| match k.get(..a.len()) {
+                        Some(h) if h.eq_ignore_ascii_case(&a) && (k.len() == a.len() || k.as_bytes()[a.len()] == b'/') => {
+                            format!("{b}{}", &k[a.len()..])
+                        }
+                        _ => k.clone(),
+                    };
+                    self.mos.files = self.mos.files.drain().map(|(k, d)| (moved(&k), d)).collect();
+                    self.mos.made = self.mos.made.iter().map(moved).collect();
+                    0
+                } else {
+                    4
+                };
+            }
+            0x07 => {
+                // mos_mkdir: HL = path
+                let p = self.mos.path(&self.cstr(hl));
+                let up = p.rsplit_once('/').map_or("", |(d, _)| d);
+                self.a = if self.mos.find(&p).is_some() || self.mos.is_dir(&p) {
+                    8
+                } else if !self.mos.is_dir(up) {
+                    5
+                } else {
+                    self.mos.made.insert(p);
+                    0
+                };
+            }
+            0x9E => {
+                // ffs_getcwd: HL = buffer, BC = its size
+                let s = format!("/{}", self.mos.cwd);
+                for (k, b) in s.bytes().chain([0]).enumerate() {
+                    self.poke(hl + k as u32, b);
+                }
+                self.a = 0;
             }
             0x08 => {
                 self.ix = SYSVARS;
@@ -2412,6 +2536,14 @@ impl Agon {
                                     }
                                 }
                                 None => entries.push((rest.to_string(), false, d.len())),
+                            }
+                        }
+                    }
+                    for k in &self.mos.made {
+                        if let Some(rest) = k.strip_prefix(&prefix) {
+                            let dir = rest.split('/').next().unwrap();
+                            if !entries.iter().any(|e| e.0 == dir) {
+                                entries.push((dir.to_string(), true, 0));
                             }
                         }
                     }

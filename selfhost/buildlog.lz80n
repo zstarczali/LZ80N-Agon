@@ -5,8 +5,7 @@
 -- like one command line session; the IDE shows the log after a compile.
 -- The lexer (the first stage) starts a new log.
 --
--- The screen is the 80x32 text mode with the IDE's small font (on the Agon:
--- mode 0, 80x60 characters, 16 colours), made to look like the IDE with a
+-- The screen is the IDE's (mode 4: 80x30 characters, or mode 0: 80x60), made to look like the IDE with a
 -- window for the log.
 --
 -- A line is built in log_buf (log_s, log_n, log_c, log_time), then log_end
@@ -63,11 +62,11 @@ end
 -- characters and colours of the screen, written by the IDE), with a window with the
 -- log in the middle; without ide.scr, a menu bar and a status line like the
 -- IDE's. The window's colours are pairs 48..55, after the IDE's.
-const LB_X = 6              -- the window: columns 6..73, rows 22..37
+const LB_X = 6              -- the window: columns 6..73, rows 7..22 (of 60: 22..37)
 const LB_W = 68
-const LB_Y = 22
-const LB_ROWS = 14          -- log rows 23..36
-const LS_ROW = 59   -- the status line
+byte lb_y = 7
+const LB_ROWS = 14          -- log rows from lb_y + 1
+byte ls_row = 29   -- the status line
 const LB_TEXT = 64          -- characters of a log row
 -- colour pairs (attribute = pair * 2)
 const LA_MENU = 100
@@ -257,15 +256,16 @@ function log_backdrop()
         lvdu(log_name[k])
         k += 1
     end
-    lfill(LS_ROW, 0, 80, ' ', LA_STATUS)
-    ltext(LS_ROW, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+    lfill(ls_row, 0, 80, ' ', LA_STATUS)
+    ltext(ls_row, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
 end
 
--- the screen: 80x32 text mode, the small font, the IDE's look, the window
+-- the screen: 80x30 or 80x60 characters, the IDE's look, the window
 byte log_mode = 0
 
 function log_screen()
-    -- mode 0 (640x480, 80x60 characters) unless it is that already
+    -- mode 4 (80x30 characters) or mode 0 (80x60), as the IDE left it;
+    -- mode 4 from any other
     asm
         push ix
         ld.lil ix,(rt_sysvars)
@@ -273,9 +273,12 @@ function log_screen()
         ld (g_log_mode),a
         pop ix
     end
-    if log_mode ~= 0 then
+    if log_mode == 0 then
+        lb_y = 22
+        ls_row = 59
+    elseif log_mode ~= 4 then
         lvdu(22)
-        lvdu(0)
+        lvdu(4)
     end
     lvdu(23)                      -- no text cursor
     lvdu(1)
@@ -291,15 +294,15 @@ end
 
 -- the window: a title row, the log rows, a bottom row
 function log_window()
-    byte r = LB_Y
-    while r < LB_Y + LB_ROWS + 2 do
+    byte r = lb_y
+    while r < lb_y + LB_ROWS + 2 do
         lfill(r, LB_X, LB_W, ' ', LA_BOX)
         r += 1
     end
-    lfill(LB_Y, LB_X, LB_W, ' ', LA_MENU)
-    ltext(LB_Y, LB_X + 2, "Compiling ", LA_MENU)
+    lfill(lb_y, LB_X, LB_W, ' ', LA_MENU)
+    ltext(lb_y, LB_X + 2, "Compiling ", LA_MENU)
     byte k = 0
-    lpos(LB_Y, LB_X + 12, LA_TITLE)
+    lpos(lb_y, LB_X + 12, LA_TITLE)
     while k < log_nlen and k < 50 do
         lvdu(log_name[k])
         k += 1
@@ -323,9 +326,9 @@ function log_show()
             lattr(LA_BOX)
             lvdu(28)
             lvdu(LB_X)
-            lvdu(LB_Y + LB_ROWS)
+            lvdu(lb_y + LB_ROWS)
             lvdu(LB_X + LB_W - 1)
-            lvdu(LB_Y + 1)
+            lvdu(lb_y + 1)
             lvdu(31)
             lvdu(0)
             lvdu(LB_ROWS - 1)
@@ -333,7 +336,7 @@ function log_show()
             lvdu(26)
             log_row = LB_ROWS - 1
         end
-        lpos(LB_Y + 1 + log_row, LB_X + 2, at_)
+        lpos(lb_y + 1 + log_row, LB_X + 2, at_)
         byte ax = 0
         while ax < LB_TEXT do
             byte ch = ' '

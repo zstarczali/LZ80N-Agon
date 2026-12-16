@@ -10,16 +10,15 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.8.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.8.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
-**New in 1.8.0:**
+**New in 1.8.1:**
 
-* `sprite_picture(p, img)`: a sprite of any size from one picture (16.2)
-* pictures are compressed in the program, and the VDP unpacks them (16.1)
-* `sound_wave(ch, w)`: square, triangle, sawtooth or sine tones (17.1)
-* `~n` in a tune: notes that fade like a bell's (17.2)
-* `rt_mos_mode`: going back to the screen mode MOS was in (14.1)
+* the IDE in taller letters: 28 lines of text, or 58 after Ctrl+5 (25.1)
+* AC, the Agon Commander: a file manager with two panels (`tools/ac`)
+* a new example, `editor.lz80n`: 80 columns of text in 640 × 240 or 320 × 240
+* fixed: `f(g(a), g(b))` with string results passed the second one twice (9)
 
 ---
 
@@ -1904,6 +1903,7 @@ of values that are still in a register).
 | `classes.lz80n` | structs, classes, methods, arrays of objects |
 | `inherit.lz80n` | constructors, inheritance, struct results, struct lists |
 | `text.lz80n` | text output, 16 colours |
+| `editor.lz80n` | a little text editor: 80 columns in 640 × 240 (8 × 8 letters of narrow pixels) or in 320 × 240 (a 4 × 8 VDP font, `VDU 23,0,&95`), MOS key events, files |
 | `layer2.lz80n` | drawing, text and sprites over the graphics |
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, double buffering |
 | `palette.lz80n` | colour cycling |
@@ -1953,9 +1953,14 @@ The folder holds the five programs (`ide.bin`, `lexer.bin`, `assets.bin`,
 and `src/` the sources of the compiler. A program's includes and assets are
 relative to its own folder.
 
+The release archive `lz80n-<version>-agon-sdcard.zip` holds this folder ready
+made, and AC, the Agon Commander (a file manager with two panels) as
+`bin/ac.bin`: unpack it onto the SD card, and `ac` at the MOS prompt starts AC.
+
 ### 25.1 The LZ80N IDE
 
-`ide.bin` is a full-screen editor in 80 × 60 text (640 × 480, 16 colours):
+`ide.bin` is a full-screen editor in 80 × 30 text (640 × 240, 16 colours;
+Ctrl+5 changes to 80 × 60 and back):
 menus (File, Edit, Search, Build, Help), up to four open files in tabs,
 syntax highlighting, line numbers, a scroll bar, a status line, and the
 mouse with the VDP's pointer (click, drag to select, double click a word,
@@ -1984,6 +1989,7 @@ splash screen (Help -> About shows it again).
 | Ctrl + D / Ctrl + U | the definition of the word under the cursor / the functions |
 | Ctrl + 9 / Ctrl + 0 | set or clear a bookmark / the next bookmark |
 | Ctrl + B / Ctrl + R | compile / compile and run |
+| Ctrl + 5 | 28 or 58 lines of text on the screen |
 | Ctrl + L / Ctrl + H | the build output / the manual at the word under the cursor |
 
 **Files.** Up to four files are open; their tabs are on the right of the
@@ -2002,6 +2008,10 @@ files lists the last 8 files opened (kept in `ide.rec`). A file can have up to
 bytes for every 64 characters: with lines of usual length about 2500
 lines together). A file that does not fit is loaded in part, and the IDE
 neither saves nor compiles it: close a file and open it again.
+
+**The screen** shows 28 lines of text in tall letters, or 58 in letters half
+as high: Edit -> 58 lines / 28 lines (Ctrl+5). The IDE keeps the choice in
+`ide.cfg`.
 
 **Undo.** Edit -> Undo (Ctrl+Z) undoes the last change, Edit -> Redo
 (Ctrl+Y) does it again; the IDE keeps 4 KB of changes. Typing is
@@ -2040,8 +2050,8 @@ works the compiler shows its messages (and the time of each stage) in a
 window; the IDE shows them again afterwards (Build -> Build output,
 Ctrl+L). An error is in red and puts the cursor on its line (in an included
 file it opens that file in a tab). **Compile & run** starts the program when
-it compiled; when the program ends it says "Press a key to return to the
-IDE", and after a key the IDE comes back with the files as they were. (A
+it compiled; when the program ends it says "Press a key to go
+back", and after a key the IDE comes back with the files as they were. (A
 program that never ends goes back only with a reset.)
 
 **Edit -> Format code** (Ctrl+I) indents every line by its blocks, 4

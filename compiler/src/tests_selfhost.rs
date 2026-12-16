@@ -963,6 +963,8 @@ string w = ""
 for i = 0, 9 do w = w .. i end
 print(w)
 "#,
+        // (string results as arguments; also in tests_lang.rs)
+        crate::tests_lang::STRING_RESULT_ARGS,
         r#"
 long x = 100000
 long y = -70000

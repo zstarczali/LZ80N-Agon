@@ -1,0 +1,869 @@
+-- editor.lz80n -- a little text editor in half-width letters
+--
+-- 80 columns in two ways, F2 changes between them and the normal letters:
+--  * 640 x 240: the pixels are half as wide, so the Agon's own 8 x 8
+--    letters are too (as in the Spectrum Next's 80-column mode)
+--  * 320 x 240 with letters of 4 x 8 pixels. Their font is in this program:
+--    it goes into a VDP buffer, the VDP makes a font of it (VDU 23,0,&95)
+--    and then counts its columns in 4-pixel steps itself.
+--
+-- Keys: cursor keys, Home, End, PgUp, PgDn, Enter, Backspace, Del
+--   Ctrl+S save     Ctrl+O open     Ctrl+N new
+--   Ctrl+X cut the line             Ctrl+V put it back
+--   F2     8 x 8 in 640 / 4 x 8 in 320 / 8 x 8 in 320 pixels
+--   Esc    quit (Ctrl+Q too)
+--
+-- A line holds 79 characters; a word that does not fit goes to the next one.
+
+const MAXL = 500            -- lines of text
+const LSIZE = 80            -- bytes of a line: its text, then its length
+const LMAX = 79
+const ROWS = 28             -- rows of text: between the two bars
+const FONT = 1000           -- the VDP buffer of the font
+const SYSFONT = 65535       -- the VDP's own font
+
+-- the letters
+const WIDE = 0              -- 8 x 8 on 640 x 240: 80 columns
+const NARROW = 1            -- 4 x 8 on 320 x 240: 80 columns
+const NORMAL = 2            -- 8 x 8 on 320 x 240: 40 columns
+
+-- colour numbers, set in screen_mode
+const PAPER = 0
+const INK = 1
+const BAR = 2
+const BARINK = 3
+const CURSOR = 4
+
+-- keys that are not characters; Ctrl + a letter is K_CTRL + 1..26
+const K_UP = 128
+const K_DOWN = 129
+const K_LEFT = 130
+const K_RIGHT = 131
+const K_HOME = 132
+const K_END = 133
+const K_PGUP = 134
+const K_PGDN = 135
+const K_BS = 136
+const K_DEL = 137
+const K_ENTER = 138
+const K_ESC = 139
+const K_F2 = 140
+const K_CTRL = 160
+
+byte text[40000]            -- MAXL places of LSIZE bytes
+word place[500]             -- line -> its place (always all of them)
+word nlines = 1
+word cy = 0                 -- the cursor: line, column
+byte cx = 0
+word top = 0                -- the first line and column on the screen
+byte left = 0
+byte shown[28]              -- characters on each row of the screen
+word dirty_a = 0xFFFF       -- lines to draw again: first, last
+word dirty_b = 0
+byte clip[80]               -- the line Ctrl+X took
+bool has_clip = false
+string name = ""
+string msg = ""
+bool modified = false
+bool crlf = false           -- the file's lines end in CR LF
+byte cols = 40              -- columns on the screen, as the VDP counts them
+byte style = WIDE
+
+-- ------------------------------------------------------------ the VDP
+
+function vdu(byte b)
+    asm
+        ld a,(p_vdu_b)
+        call rt_vdu
+    end
+end
+
+function vdu_word(word w)
+    vdu(byte(w))
+    vdu(byte(w >> 8))
+end
+
+function colours(byte fg, byte bg)
+    vdu(17)
+    vdu(fg)
+    vdu(17)
+    vdu(128 + bg)
+end
+
+-- one colour of the 16: red, green, blue (0, 85, 170 or 255)
+function set_colour(byte n, byte r, byte g, byte b)
+    vdu(19)
+    vdu(n)
+    vdu(255)
+    vdu(r)
+    vdu(g)
+    vdu(b)
+end
+
+byte flags = 0
+
+-- the VDP answers a mode or font change with the new size of the screen
+function forget_size()
+    asm
+        ld.lil ix,(rt_sysvars)
+        ld.lil a,(ix+4)         ; sysvar_vpd_pflags, bit 4: the mode
+        and $EF
+        ld.lil (ix+4),a
+    end
+end
+
+function wait_size()
+    for i = 0, 30 do
+        asm
+            ld.lil ix,(rt_sysvars)
+            ld.lil a,(ix+4)
+            ld (g_flags),a
+            ld.lil a,(ix+$13)   ; sysvar_scrCols
+            ld (g_cols),a
+        end
+        if flags & 16 ~= 0 then return end
+        vsync()
+    end
+end
+
+-- letters as 8 digits each, a digit a row from the top: its three bits are
+-- the left three pixels, the fourth stays empty between the letters
+-- (A = 0,2,5,5,7,5,5,0:  .#.  #.#  #.#  ###  #.#  #.#)
+function letters(string s)
+    byte i = 0
+    while i < len(s) do
+        vdu((asc(s, i) - '0') << 5)
+        i += 1
+    end
+end
+
+function load_font()
+    vdu(23) vdu(0) vdu(0xA0) vdu_word(FONT) vdu(2)      -- an empty buffer
+    vdu(23) vdu(0) vdu(0xA0) vdu_word(FONT) vdu(0)      -- 256 letters of 8 bytes
+    vdu_word(2048)
+    for i = 0, 255 do vdu(0) end                        -- 0..31
+    letters("0000000002222020055000000575575002363620051224500252653002200000")   --  !"#$%&'
+    letters("0122221004222240005272500002720000000224000070000000002001122440")   -- ()*+,-./
+    letters("0255552002622270061124700612116005557110074611600346552007112220")   -- 01234567
+    letters("0252552002553160000200200002002400124210000707000042124006112020")   -- 89:;<=>?
+    letters("0257743002557550065655600344443006555560074644700746444003445530")   -- @ABCDEFG
+    letters("0557555007222270011115200556655004444470057755500655555007555570")   -- HIJKLMNO
+    letters("0655644002555630065565500342116007222220055555700555522005557750")   -- PQRSTUVW
+    letters("0552255005552220071224700322223004422110062222600250000000000007")   -- XYZ[\]^_
+    letters("0420000000035530044655600003443001135530000256300127222000035536")   -- `abcdefg
+    letters("0446555002062270010111160445665006222270000775500006555000025520")   -- hijklmno
+    letters("0006556400035531000564400003636002272210000555300005552000055770")   -- pqrstuvw
+    letters("0005225000055536000736700126221002222220042324000003600000000000")   -- xyz{|}~
+    for i = 0, 127 do letters("52525252") end           -- 128..255: not known
+    vdu(23) vdu(0) vdu(0x95) vdu(1) vdu_word(FONT)      -- a font of it:
+    vdu(4) vdu(8) vdu(7) vdu(0)                         -- width, height, ascent, flags
+end
+
+function select_font(word id)
+    forget_size()
+    vdu(23)
+    vdu(0)
+    vdu(0x95)
+    vdu(0)
+    vdu_word(id)
+    vdu(0)
+    wait_size()
+end
+
+function screen_mode(byte mode)
+    forget_size()
+    vdu(22)
+    vdu(mode)
+    wait_size()
+    vdu(23) vdu(1) vdu(0)       -- no cursor of the VDP
+    vdu(23) vdu(16) vdu(1) vdu(0xFE)    -- no scrolling at the bottom right
+    set_colour(PAPER, 0, 0, 85)
+    set_colour(INK, 255, 255, 255)
+    set_colour(BAR, 0, 170, 170)
+    set_colour(BARINK, 0, 0, 0)
+    set_colour(CURSOR, 255, 255, 0)
+end
+
+function use_style(byte s)
+    style = s
+    select_font(SYSFONT)
+    if s == WIDE then
+        screen_mode(4)          -- 640 x 240, 16 colours
+    else
+        screen_mode(9)          -- 320 x 240, 16 colours
+    end
+    if s == NARROW then
+        select_font(FONT)
+        if cols < 80 then msg = "This VDP has no fonts" end
+    end
+    colours(INK, PAPER)
+    cls()
+    for i = 0, ROWS - 1 do shown[i] = 0 end
+    dirty_a = 0
+    dirty_b = 0xFFFF
+end
+
+function screen_off()
+    select_font(SYSFONT)
+    vdu(23) vdu(0) vdu(0x95) vdu(4) vdu_word(FONT)      -- no font, no buffer
+    vdu(23) vdu(0) vdu(0xA0) vdu_word(FONT) vdu(2)
+    asm
+        ld a,22                 ; back to the mode MOS was in
+        call rt_vdu
+        ld a,(rt_mos_mode)
+        call rt_vdu
+    end
+end
+
+-- ------------------------------------------------------------ the keyboard
+
+byte kq_tail = 0
+byte kq_head = 0
+byte kq[128]                -- 32 key events: ASCII, modifiers, key, down
+
+-- MOS calls kb_event with every key event (the runtime takes it away at
+-- the end of the program)
+function keys_on()
+    asm
+        ld.lil hl,kb_event
+        ld c,0
+        ld a,$1D                ; mos_setkbvector
+        call rt_mos
+        jr kb_event_end
+kb_event:
+        push af
+        push bc
+        push hl
+        ld.lil hl,g_kq_tail
+        ld.lil a,(hl)
+        inc a
+        and 31
+        ld b,a
+        ld.lil a,(g_kq_head)
+        cp b
+        jr z,.full              ; (no room: the event is lost)
+        ld.lil a,(hl)
+        ld.lil (hl),b
+        add a,a
+        add a,a
+        ld.lil hl,g_kq
+        ld.lil bc,0
+        ld c,a
+        add.lil hl,bc
+        ld b,4
+.copy:
+        ld.lil a,(de)
+        ld.lil (hl),a
+        inc.lil de
+        inc.lil hl
+        djnz .copy
+.full:
+        pop hl
+        pop bc
+        pop af
+        ret
+kb_event_end:
+    end
+end
+
+-- a key event as a character or one of the K_ codes (0: nothing)
+function key_code(byte ascii, byte mods, byte vk) -> byte
+    if vk == 150 or vk == 151 then return K_UP end
+    if vk == 152 or vk == 153 then return K_DOWN end
+    if vk == 154 or vk == 155 then return K_LEFT end
+    if vk == 156 or vk == 157 then return K_RIGHT end
+    if vk == 133 or vk == 134 then return K_HOME end
+    if vk == 135 or vk == 136 then return K_END end
+    if vk == 146 or vk == 147 then return K_PGUP end
+    if vk == 148 or vk == 149 then return K_PGDN end
+    if vk == 130 or vk == 131 then return K_DEL end
+    if vk == 132 then return K_BS end
+    if vk == 125 then return K_ESC end
+    if vk == 160 then return K_F2 end
+    if vk == 143 or vk == 144 or ascii == 13 then return K_ENTER end
+    if mods & 1 ~= 0 then                       -- Ctrl
+        if vk >= 22 and vk <= 47 then return K_CTRL + vk - 21 end
+        if vk >= 48 and vk <= 73 then return K_CTRL + vk - 47 end
+        return 0
+    end
+    if ascii >= 32 and ascii < 127 then return ascii end
+    return 0
+end
+
+function next_key() -> byte
+    while true do
+        while kq_head ~= kq_tail do
+            byte o = kq_head * 4
+            byte k = 0
+            if kq[o + 3] ~= 0 then k = key_code(kq[o], kq[o + 1], kq[o + 2]) end
+            kq_head = (kq_head + 1) & 31
+            if k ~= 0 then return k end
+        end
+        vsync()
+    end
+    return 0
+end
+
+-- ------------------------------------------------------------ the text
+
+function start_of(word l) -> word
+    return place[l] * LSIZE
+end
+
+function length(word l) -> byte
+    return text[place[l] * LSIZE + LMAX]
+end
+
+function set_length(word l, byte n)
+    text[place[l] * LSIZE + LMAX] = n
+end
+
+function redraw(word a, word b)
+    if a < dirty_a then dirty_a = a end
+    if b > dirty_b then dirty_b = b end
+end
+
+function clear_text()
+    for i = 0, MAXL - 1 do place[i] = i end
+    nlines = 1
+    set_length(0, 0)
+    cy = 0
+    cx = 0
+    top = 0
+    left = 0
+    modified = false
+    crlf = false
+    redraw(0, 0xFFFF)
+end
+
+-- an empty line in front of line l (one of the unused places)
+function insert_empty(word l) -> bool
+    if nlines == MAXL then
+        msg = "The text is full"
+        return false
+    end
+    word p = place[nlines]
+    word i = nlines
+    while i > l do
+        place[i] = place[i - 1]
+        i -= 1
+    end
+    place[l] = p
+    nlines += 1
+    set_length(l, 0)
+    redraw(l, 0xFFFF)
+    return true
+end
+
+function remove(word l)
+    redraw(l, 0xFFFF)
+    word p = place[l]
+    nlines -= 1
+    while l < nlines do
+        place[l] = place[l + 1]
+        l += 1
+    end
+    place[nlines] = p
+end
+
+-- line l from column c on becomes a line of its own
+function split(word l, byte c) -> bool
+    if not insert_empty(l + 1) then return false end
+    byte n = length(l) - c
+    dma_copy(addr(text) + start_of(l) + c, addr(text) + start_of(l + 1), n)
+    set_length(l + 1, n)
+    set_length(l, c)
+    redraw(l, 0xFFFF)
+    return true
+end
+
+-- line l + 1 goes to the end of line l
+function join(word l)
+    byte n = length(l)
+    byte m = length(l + 1)
+    if n + m > LMAX then
+        msg = "The two lines do not fit in one"
+        return
+    end
+    dma_copy(addr(text) + start_of(l + 1), addr(text) + start_of(l) + n, m)
+    set_length(l, n + m)
+    redraw(l, l)
+    remove(l + 1)
+    modified = true
+end
+
+-- a full line: its last word (or what is after the cursor) to a new line
+function wrap() -> bool
+    word s = start_of(cy)
+    byte c = LMAX
+    if cx < LMAX then c = LMAX - 1 end
+    byte i = c
+    while i > 0 do
+        if text[s + i - 1] == ' ' then
+            c = i
+            break
+        end
+        i -= 1
+    end
+    if not split(cy, c) then return false end
+    if cx >= c then
+        cx -= c
+        cy += 1
+    end
+    return true
+end
+
+function type_char(byte ch)
+    if length(cy) == LMAX then
+        if not wrap() then return end
+    end
+    word s = start_of(cy)
+    byte n = length(cy)
+    byte i = n
+    while i > cx do
+        text[s + i] = text[s + i - 1]
+        i -= 1
+    end
+    text[s + cx] = ch
+    set_length(cy, n + 1)
+    cx += 1
+    modified = true
+    redraw(cy, cy)
+end
+
+function delete_char()
+    byte n = length(cy)
+    if cx < n then
+        word a = addr(text) + start_of(cy) + cx
+        dma_copy(a + 1, a, n - cx - 1)
+        set_length(cy, n - 1)
+        modified = true
+        redraw(cy, cy)
+    elseif cy + 1 < nlines then
+        join(cy)
+    end
+end
+
+function backspace()
+    if cx > 0 then
+        cx -= 1
+        delete_char()
+    elseif cy > 0 then
+        cy -= 1
+        cx = length(cy)
+        join(cy)
+    end
+end
+
+function cut()
+    dma_copy(addr(text) + start_of(cy), addr(clip), LSIZE)
+    has_clip = true
+    if nlines > 1 then
+        remove(cy)
+        if cy == nlines then cy -= 1 end
+    else
+        set_length(0, 0)
+        redraw(0, 0)
+    end
+    cx = 0
+    modified = true
+end
+
+function paste()
+    if not has_clip then return end
+    if not insert_empty(cy) then return end
+    dma_copy(addr(clip), addr(text) + start_of(cy), LSIZE)
+    cy += 1
+    cx = 0
+    modified = true
+end
+
+-- ------------------------------------------------------------ the screen
+
+-- a character of the text; the VDP takes some codes as commands
+function put_char(byte c)
+    if c < 32 or c == 127 then c = 128 end
+    vdu(c)
+end
+
+function draw_row(byte r)
+    word l = top + r
+    byte n = 0
+    at(r + 1, 0)
+    if l < nlines then
+        n = length(l)
+        if n > left then n -= left else n = 0 end
+        if n > cols then n = cols end
+        word a = start_of(l) + left
+        byte i = 0
+        while i < n do
+            put_char(text[a + i])
+            i += 1
+        end
+    end
+    -- spaces over what was longer before
+    byte k = n
+    while k < shown[r] do
+        vdu(' ')
+        k += 1
+    end
+    shown[r] = n
+end
+
+function draw_cursor(bool on)
+    byte c = ' '
+    if cx < length(cy) then c = text[start_of(cy) + cx] end
+    at(byte(cy - top) + 1, cx - left)
+    if on then colours(PAPER, CURSOR) end
+    put_char(c)
+    colours(INK, PAPER)
+end
+
+byte bar_x = 0
+
+function bar_text(string s)
+    byte i = 0
+    while i < len(s) and bar_x < cols do
+        put_char(asc(s, i))
+        bar_x += 1
+        i += 1
+    end
+end
+
+function bar_start(byte row)
+    at(row, 0)
+    colours(BARINK, BAR)
+    bar_x = 0
+end
+
+-- spaces up to column c
+function bar_to(byte c)
+    while bar_x < c do
+        vdu(' ')
+        bar_x += 1
+    end
+end
+
+function bar_end()
+    bar_to(cols)
+    colours(INK, PAPER)
+end
+
+function draw_title()
+    bar_start(0)
+    bar_text(" ^S Save  ^O Open  ^N New  F2 Font ")
+    if cols == 80 then
+        bar_text(" ^X Cut line  ^V Paste line  Esc Quit")
+        if style == NARROW then bar_text("    4x8") else bar_text("    8x8") end
+    end
+    bar_end()
+end
+
+function draw_status()
+    bar_start(ROWS + 1)
+    bar_text(" ")
+    if msg ~= "" then
+        bar_text(msg)
+    else
+        if name == "" then bar_text("(no name)") else bar_text(name) end
+        if modified then bar_text(" *") end
+    end
+    if bar_x < cols - 19 then bar_to(cols - 19) else bar_text("  ") end
+    bar_text("Line " .. (cy + 1) .. "/" .. nlines .. " Col " .. (cx + 1))
+    bar_end()
+end
+
+-- the rows of the text one up or down: the VDP moves them
+function shift_rows(bool up)
+    vdu(28) vdu(0) vdu(ROWS) vdu(cols - 1) vdu(1)       -- only these rows
+    vdu(23) vdu(7) vdu(0)
+    if up then vdu(3) else vdu(2) end
+    vdu(8)
+    vdu(26)                                             -- the whole screen
+    if up then
+        for i = 1, ROWS - 1 do shown[i - 1] = shown[i] end
+        shown[ROWS - 1] = 0
+        redraw(top + ROWS - 1, top + ROWS - 1)
+    else
+        byte i = ROWS - 1
+        while i > 0 do
+            shown[i] = shown[i - 1]
+            i -= 1
+        end
+        shown[0] = 0
+        redraw(top, top)
+    end
+end
+
+-- the cursor's line and column on the screen, then what has changed
+function show()
+    word old = top
+    if cy < top then top = cy end
+    if cy >= top + ROWS then top = cy - ROWS + 1 end
+    if top == old + 1 then
+        shift_rows(true)
+    elseif top + 1 == old then
+        shift_rows(false)
+    elseif top ~= old then
+        redraw(0, 0xFFFF)
+    end
+    byte was = left
+    if cx < left then left = cx end
+    if cx - left >= cols then left = cx - cols + 1 end
+    if cols > LMAX then left = 0 end
+    if left ~= was then redraw(0, 0xFFFF) end
+    for r = 0, ROWS - 1 do
+        word l = top + r
+        if l >= dirty_a and l <= dirty_b then draw_row(byte(r)) end
+    end
+    dirty_a = 0xFFFF
+    dirty_b = 0
+    draw_status()
+    draw_cursor(true)
+end
+
+-- ------------------------------------------------------------ questions
+
+-- a line typed in the bottom bar ("" after Esc)
+function ask(string label, string first) -> string
+    string s = first
+    while true do
+        bar_start(ROWS + 1)
+        bar_text(label)
+        bar_text(s)
+        bar_text("_")
+        bar_end()
+        byte k = next_key()
+        if k == K_ESC then return "" end
+        if k == K_ENTER then return s end
+        if k == K_BS and len(s) > 0 then s = sub(s, 0, len(s) - 1) end
+        if k >= 32 and k < 127 and len(s) < 24 then s = s .. chr(k) end
+    end
+    return ""
+end
+
+-- may the text go? (asks when it is not saved)
+function may_lose() -> bool
+    if not modified then return true end
+    bar_start(ROWS + 1)
+    bar_text(" Not saved! Go on without it? (Y/N)")
+    bar_end()
+    byte k = next_key()
+    return k == 'y' or k == 'Y'
+end
+
+-- ------------------------------------------------------------ files
+
+function save()
+    string n = ask(" Save as: ", name)
+    if n == "" then return end
+    if n ~= name and file_exists(n) then
+        bar_start(ROWS + 1)
+        bar_text(" The file exists. Overwrite? (Y/N)")
+        bar_end()
+        byte k = next_key()
+        if k ~= 'y' and k ~= 'Y' then return end
+    end
+    byte h = file_open(n, FILE_WRITE)
+    if h == FILE_ERROR then
+        msg = "Cannot write " .. n
+        return
+    end
+    byte ending[2] = {13, 10}
+    bool ok = true
+    word l = 0
+    while l < nlines and ok do
+        word m = length(l)
+        if m > 0 then ok = file_write(h, addr(text) + start_of(l), m) == m end
+        l += 1
+        if l < nlines and ok then
+            if crlf then
+                ok = file_write(h, addr(ending), 2) == 2
+            else
+                ok = file_write(h, addr(ending) + 1, 1) == 1
+            end
+        end
+    end
+    file_close(h)
+    if ok then
+        name = n
+        modified = false
+        msg = "Saved: " .. n
+    else
+        msg = "Write error: " .. n
+    end
+end
+
+function open()
+    if not may_lose() then return end
+    string n = ask(" Open: ", "")
+    if n == "" then return end
+    byte h = file_open(n, FILE_READ)
+    if h == FILE_ERROR then
+        msg = "Cannot open " .. n
+        return
+    end
+    clear_text()
+    bool full = false
+    bool cut_up = false
+    word l = 0
+    word s = start_of(0)
+    byte c = 0
+    word ch = file_getc(h)
+    while ch ~= FILE_EOF and not full do
+        if ch == 13 then
+            crlf = true
+        else
+            byte times = 1
+            byte b = byte(ch)
+            if ch == 9 then             -- a tab: spaces
+                times = 4 - c % 4
+                b = ' '
+            end
+            -- a new line, or no room in this one
+            if ch == 10 or c + times > LMAX then
+                if ch ~= 10 then cut_up = true end
+                set_length(l, c)
+                if insert_empty(l + 1) then
+                    l += 1
+                    s = start_of(l)
+                    c = 0
+                else
+                    full = true
+                end
+            end
+            if ch ~= 10 and not full then
+                while times > 0 do
+                    text[s + c] = b
+                    c += 1
+                    times -= 1
+                end
+            end
+        end
+        ch = file_getc(h)
+    end
+    set_length(l, c)
+    file_close(h)
+    name = n
+    msg = ""
+    -- not the same text as in the file: no name, so that Ctrl+S cannot
+    -- write over it without asking
+    if cut_up then
+        name = ""
+        msg = "Long lines were cut in two"
+    end
+    if full then
+        name = ""
+        msg = "Too long: only its start is here"
+    end
+end
+
+-- ------------------------------------------------------------ the program
+
+function say(string s)
+    word l = nlines - 1
+    dma_copy(addr(s) + 1, addr(text) + start_of(l), len(s))
+    set_length(l, len(s))
+    insert_empty(nlines)
+end
+
+function welcome()
+    clear_text()
+    say("HALF-WIDTH LETTERS ON THE AGON")
+    say("==============================")
+    say("")
+    say("80 columns on the Agon in two ways. F2 goes round:")
+    say("  1. 640 x 240, letters of 8 x 8 narrow pixels")
+    say("  2. 320 x 240, letters of 4 x 8 pixels")
+    say("  3. 320 x 240, the normal 8 x 8 letters: 40 columns")
+    say("")
+    say("ABCDEFGHIJKLMNOPQRSTUVWXYZ  0123456789")
+    say("abcdefghijklmnopqrstuvwxyz  !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+    say("")
+    say("         1         2         3         4         5         6         7")
+    say("1234567890123456789012345678901234567890123456789012345678901234567890123456789")
+    say("")
+    say("This is an editor: type, move with the cursor keys, save")
+    say("with Ctrl+S. Ctrl+N starts an empty text.")
+    modified = false
+end
+
+function handle(byte k) -> bool
+    msg = ""
+    if k >= 32 and k < 127 then
+        type_char(k)
+    elseif k == K_UP then
+        if cy > 0 then cy -= 1 end
+    elseif k == K_DOWN then
+        if cy + 1 < nlines then cy += 1 end
+    elseif k == K_LEFT then
+        if cx > 0 then
+            cx -= 1
+        elseif cy > 0 then
+            cy -= 1
+            cx = length(cy)
+        end
+    elseif k == K_RIGHT then
+        if cx < length(cy) then
+            cx += 1
+        elseif cy + 1 < nlines then
+            cy += 1
+            cx = 0
+        end
+    elseif k == K_HOME then
+        cx = 0
+    elseif k == K_END then
+        cx = length(cy)
+    elseif k == K_PGUP then
+        if cy > ROWS then cy -= ROWS else cy = 0 end
+    elseif k == K_PGDN then
+        cy += ROWS
+        if cy >= nlines then cy = nlines - 1 end
+    elseif k == K_ENTER then
+        if split(cy, cx) then
+            cy += 1
+            cx = 0
+            modified = true
+        end
+    elseif k == K_BS then
+        backspace()
+    elseif k == K_DEL then
+        delete_char()
+    elseif k == K_F2 then
+        left = 0
+        use_style((style + 1) % 3)
+        draw_title()
+    elseif k == K_CTRL + 19 then            -- S
+        save()
+    elseif k == K_CTRL + 15 then            -- O
+        open()
+    elseif k == K_CTRL + 14 then            -- N
+        if may_lose() then
+            clear_text()
+            name = ""
+        end
+    elseif k == K_CTRL + 24 then            -- X
+        cut()
+    elseif k == K_CTRL + 22 then            -- V
+        paste()
+    elseif k == K_ESC or k == K_CTRL + 17 then
+        return not may_lose()
+    end
+    if cx > length(cy) then cx = length(cy) end
+    return true
+end
+
+load_font()
+use_style(WIDE)
+keys_on()
+welcome()
+draw_title()
+show()
+bool running = true
+while running do
+    byte k = next_key()
+    draw_cursor(false)
+    running = handle(k)
+    show()
+end
+screen_off()

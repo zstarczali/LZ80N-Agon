@@ -593,3 +593,5 @@ mod tests_lang;
 mod tests_selfhost;
 #[cfg(test)]
 mod tests_ide;
+#[cfg(test)]
+mod tests_ac;

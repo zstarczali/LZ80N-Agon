@@ -1,0 +1,1666 @@
+-- ac.lz80n -- AC, the Agon Commander: a file manager with two panels
+--
+-- Put ac.bin into /bin on the SD card, then type  ac  in MOS.
+--
+--   cursor keys, PgUp, PgDn, Home, End   move        Tab    the other panel
+--   Enter   open a folder, start a program, look at another file
+--   Ins     mark a file (Space too, when the command is empty)
+--   + - *   mark all files, none, the others (when the command is empty)
+--   F1 help     F2 order     F3 look    F4 edit (Shift+F4: a new file)
+--   F5 copy     F6 move or rename       F7 new folder     F8, Del delete
+--   F9 find files by name, and by a text in them       F10 quit
+--   Shift+F6 rename the file at the cursor
+--   Ctrl+C  Ctrl+X   copy / cut the marked files: Ctrl+V in another folder
+--                    copies or moves them there
+--   Other characters make a command for MOS: Enter runs it.
+--   Ctrl+R reads the folders again, Ctrl+U swaps the panels,
+--   Ctrl+O shows the other panel's folder here.
+--
+-- Paths are at most 63 characters, a folder shows its first 500 entries.
+
+include "screen.lz80n"
+include "edit.lz80n"
+include "view.lz80n"
+
+const MAXE = 500            -- entries of a panel
+const PROWS = 23            -- rows of entries
+const PW = 40               -- the width of a panel
+const ROW1 = 2              -- the first row of entries
+const CHUNK = 16384         -- bytes copied at a time (in buf[])
+const PATHMAX = 63
+
+const A_DIR = 0x10          -- attributes: a folder
+const A_LONG = 0x40         -- its name is too long for us
+
+far noinit string names[2][500]
+far noinit long sizes[2][500]
+far noinit word dates[2][500]
+byte attrs[2][500]
+bool marked[2][500]
+word order[2][500]          -- row -> entry
+word count[2]
+word cur[2]                 -- the row of the cursor
+word ptop[2]                -- the first row on the screen
+string dir[2]
+byte sort_by[2]             -- 0 name, 1 extension, 2 size, 3 date
+bool more[2]                -- not all entries are here
+byte act = 0                -- the active panel
+string cmd = ""
+bool quit = false
+
+-- ------------------------------------------------------------ paths
+
+function join_path(string d, string n) -> string
+    if d == "/" then return "/" .. n end
+    return d .. "/" .. n
+end
+
+-- does d/n fit in a path? (a string is cut at 64 characters)
+function path_fits(string d, string n) -> bool
+    return word(len(d)) + len(n) + 1 <= PATHMAX
+end
+
+function last_slash(string p) -> byte
+    byte i = len(p)
+    while i > 0 do
+        i -= 1
+        if asc(p, i) == '/' then return i end
+    end
+    return 0
+end
+
+function parent_of(string p) -> string
+    byte i = last_slash(p)
+    if i == 0 then return "/" end
+    return sub(p, 0, i)
+end
+
+function name_of(string p) -> string
+    return sub(p, last_slash(p) + 1, 64)
+end
+
+-- what was typed as a full path without . and .. ; "" when it is too long
+function full_path(string base, string typed) -> string
+    string r = base
+    if asc(typed, 0) == '/' then r = "/" end
+    byte i = 0
+    while i < len(typed) do
+        string part = ""
+        while i < len(typed) and asc(typed, i) ~= '/' do
+            part = part .. chr(asc(typed, i))
+            i += 1
+        end
+        i += 1
+        if part == ".." then
+            r = parent_of(r)
+        elseif part ~= "" and part ~= "." then
+            if not path_fits(r, part) then return "" end
+            r = join_path(r, part)
+        end
+    end
+    return r
+end
+
+-- is `p` the folder `d` or in it?
+function inside(string p, string d) -> bool
+    string a = upper(p)
+    string b = upper(d)
+    if a == b or b == "/" then return true end
+    return len(a) > len(b) and sub(a, 0, len(b)) == b and asc(a, len(b)) == '/'
+end
+
+-- ------------------------------------------------------------ MOS calls
+
+byte zname2[65]
+
+-- a MOS call with one or two names (HL, DE)
+function mos_names(byte fn, string a, string b) -> bool
+    byte n = len(b)
+    byte i = 0
+    while i < n do
+        zname2[i] = asc(b, i)
+        i += 1
+    end
+    zname2[n] = 0
+    file_cname(a)
+    file_de = addr(zname2)
+    file_deu = 4
+    file_fn = fn
+    file_mos()
+    return not file_failed()
+end
+
+function change_dir(string d) -> bool
+    return mos_names(0x03, d, "")           -- mos_cd
+end
+
+function rename(string a, string b) -> bool
+    return mos_names(0x06, a, b)            -- mos_ren
+end
+
+function make_dir(string d) -> bool
+    return mos_names(0x07, d, "")           -- mos_mkdir
+end
+
+-- MOS's current folder ("/" when an old MOS does not tell)
+function current_dir() -> string
+    string s = ""
+    zname2[0] = 0
+    file_hl = addr(zname2)
+    file_hlu = 4
+    file_c = 64
+    file_e = 0
+    file_de = 0
+    file_deu = 0
+    file_fn = 0x9E                          -- ffs_getcwd
+    file_mos()
+    if file_a ~= 0 then return "/" end
+    byte i = 0
+    while i < 64 and zname2[i] ~= 0 do
+        s = s .. chr(zname2[i])
+        i += 1
+    end
+    if asc(s, 0) ~= '/' then return "/" end
+    return s
+end
+
+-- Folders open inside each other (the file module has only one): a FatFs
+-- DIR for every level
+const LEVELS = 12
+byte dirs[12][64]
+string d_name                               -- the entry d_next found
+byte d_attr
+byte entry[280]
+
+function d_open(byte level, string path) -> bool
+    file_cname(path)
+    file_de = file_hl
+    file_deu = 4
+    file_hl = addr(dirs) + word(level) * 64
+    file_fn = 0x91                          -- ffs_dopen
+    file_mos()
+    return not file_failed()
+end
+
+function d_close(byte level)
+    file_hl = addr(dirs) + word(level) * 64
+    file_hlu = 4
+    file_e = 0
+    file_fn = 0x92                          -- ffs_dclose
+    file_mos()
+end
+
+-- the next entry (file_info: FatFs's FILINFO) without . and .. ;
+-- a name that is too long sets A_LONG
+function d_next(byte level) -> bool
+    while true do
+        file_hl = addr(dirs) + word(level) * 64
+        file_hlu = 4
+        file_de = addr(file_info)
+        file_deu = 4
+        file_e = 0
+        file_fn = 0x93                      -- ffs_dread
+        file_mos()
+        if file_failed() or file_info[22] == 0 then return false end
+        d_attr = file_info[8] & 0x3F
+        byte n = 0
+        while n < 60 and file_info[22 + n] ~= 0 do
+            memory[addr(d_name) + 1 + n] = file_info[22 + n]
+            n += 1
+        end
+        if file_info[22 + n] ~= 0 then d_attr = d_attr | A_LONG end
+        memory[addr(d_name)] = n
+        if d_name ~= "." and d_name ~= ".." then return true end
+    end
+    return false
+end
+
+function is_dir(string p) -> bool
+    if p == "/" then return true end
+    if not d_open(LEVELS - 1, p) then return false end
+    d_close(LEVELS - 1)
+    return true
+end
+
+-- ------------------------------------------------------------ the panels
+
+byte rank[500]              -- what the entries are sorted by: first this,
+word key1[500]              -- then these two, then the name
+word key2[500]
+
+function letter(string s, byte i) -> word
+    byte c = asc(s, i)
+    if c >= 'a' and c <= 'z' then c -= 32 end
+    return c
+end
+
+function ext_at(string s) -> byte
+    byte i = len(s)
+    while i > 0 do
+        i -= 1
+        if asc(s, i) == '.' then return i + 1 end
+    end
+    return len(s)
+end
+
+function goes_first(byte p, word a, word b) -> bool
+    if rank[a] ~= rank[b] then return rank[a] < rank[b] end
+    if key1[a] ~= key1[b] then return key1[a] < key1[b] end
+    if key2[a] ~= key2[b] then return key2[a] < key2[b] end
+    return upper(names[p][a]) < upper(names[p][b])
+end
+
+function sort_panel(byte p)
+    word n = count[p]
+    word i = 0
+    while i < n do
+        string s = names[p][i]
+        byte m = sort_by[p]
+        bool folder = attrs[p][i] & A_DIR ~= 0
+        rank[i] = 2
+        if folder then
+            rank[i] = 1
+            if s == ".." then rank[i] = 0 end
+            if m < 3 then m = 0 end
+        end
+        if m == 1 then
+            byte e = ext_at(s)
+            key1[i] = letter(s, e) << 8 | letter(s, e + 1)
+            key2[i] = letter(s, e + 2) << 8 | letter(s, e + 3)
+        elseif m == 2 then                  -- the largest first
+            long z = sizes[p][i]
+            key1[i] = ~word(z >> 16)
+            key2[i] = ~word(z)
+        elseif m == 3 then                  -- the newest first
+            key1[i] = ~dates[p][i]
+            key2[i] = 0
+        else
+            key1[i] = letter(s, 0) << 8 | letter(s, 1)
+            key2[i] = letter(s, 2) << 8 | letter(s, 3)
+        end
+        order[p][i] = i
+        i += 1
+    end
+    -- shell sort
+    word gap = 121
+    while gap > 0 do
+        i = gap
+        while i < n do
+            word e = order[p][i]
+            word j = i
+            while j >= gap do
+                word o = order[p][j - gap]
+                if not goes_first(p, e, o) then break end
+                order[p][j] = o
+                j -= gap
+            end
+            order[p][j] = e
+            i += 1
+        end
+        gap = gap / 3
+    end
+end
+
+-- the cursor on the entry with this name (or where it was)
+function focus(byte p, string name)
+    string u = upper(name)
+    word i = 0
+    while i < count[p] do
+        if upper(names[p][order[p][i]]) == u then
+            cur[p] = i
+            break
+        end
+        i += 1
+    end
+    if count[p] == 0 then
+        cur[p] = 0
+    elseif cur[p] >= count[p] then
+        cur[p] = count[p] - 1
+    end
+    if cur[p] < ptop[p] then ptop[p] = cur[p] end
+    if cur[p] >= ptop[p] + PROWS then ptop[p] = cur[p] - PROWS + 1 end
+end
+
+function read_panel(byte p, string at_name)
+    string keep = at_name
+    -- a folder that is gone: the one above it
+    while not d_open(0, dir[p]) do
+        if dir[p] == "/" then
+            count[p] = 0
+            message("Error", "Cannot read the SD card", "")
+            return
+        end
+        keep = name_of(dir[p])
+        dir[p] = parent_of(dir[p])
+    end
+    word n = 0
+    if dir[p] ~= "/" then
+        names[p][0] = ".."
+        sizes[p][0] = 0
+        dates[p][0] = 0
+        attrs[p][0] = A_DIR
+        marked[p][0] = false
+        n = 1
+    end
+    more[p] = false
+    while d_next(0) do
+        if n == MAXE then
+            more[p] = true
+            break
+        end
+        names[p][n] = d_name
+        sizes[p][n] = long(file_info[3]) << 24 | long(file_info[2]) << 16 | long(file_info[1]) << 8 | file_info[0]
+        dates[p][n] = word(file_info[5]) << 8 | file_info[4]
+        attrs[p][n] = d_attr
+        marked[p][n] = false
+        n += 1
+    end
+    d_close(0)
+    count[p] = n
+    sort_panel(p)
+    focus(p, keep)
+end
+
+-- the name under the cursor
+function current_name(byte p) -> string
+    if count[p] == 0 then return "" end
+    return names[p][order[p][cur[p]]]
+end
+
+function read_both()
+    read_panel(0, current_name(0))
+    read_panel(1, current_name(1))
+end
+
+function two(word v) -> string
+    if v < 10 then return "0" .. v end
+    return str(v)
+end
+
+function draw_entry(byte p, byte r)
+    word i = ptop[p] + r
+    byte col = p * PW + 1
+    at(ROW1 + r, col)
+    if i >= count[p] then
+        colours(C_CYAN, C_BLUE)
+        repeat_char(' ', 18)
+        vdu(G_I)
+        repeat_char(' ', 8)
+        vdu(G_I)
+        repeat_char(' ', 10)
+        return
+    end
+    word e = order[p][i]
+    byte a = attrs[p][e]
+    string s = names[p][e]
+    byte fg = C_CYAN
+    byte bg = C_BLUE
+    if a & A_DIR ~= 0 then
+        fg = C_WHITE
+    elseif upper(sub(s, ext_at(s), 4)) == "BIN" then
+        fg = C_GREEN
+    end
+    if p == act and i == cur[p] then
+        fg = C_BLACK
+        bg = C_TEAL
+    end
+    if marked[p][e] then fg = C_YELLOW end
+    colours(fg, bg)
+    field(s, 18)
+    if bg == C_BLUE then colours(C_CYAN, bg) end
+    vdu(G_I)
+    colours(fg, bg)
+    if a & A_DIR ~= 0 then
+        if s == ".." then field("  <UP>", 8) else field("  <DIR>", 8) end
+    elseif sizes[p][e] > 99999999 then
+        field_right(str(sizes[p][e] >> 10) .. "K", 8)
+    else
+        field_right(str(sizes[p][e]), 8)
+    end
+    if bg == C_BLUE then colours(C_CYAN, bg) end
+    vdu(G_I)
+    colours(fg, bg)
+    word d = dates[p][e]
+    if d == 0 then
+        repeat_char(' ', 10)
+    else
+        field(str((d >> 9) + 1980) .. "-" .. two((d >> 5) & 15) .. "-" .. two(d & 31), 10)
+    end
+end
+
+-- the row at the bottom of a panel: the marked files, or the whole name
+function draw_info(byte p)
+    at(26, p * PW + 1)
+    long total = 0
+    word n = 0
+    word i = 0
+    while i < count[p] do
+        if marked[p][i] then
+            n += 1
+            total += sizes[p][i]
+        end
+        i += 1
+    end
+    if n > 0 then
+        colours(C_YELLOW, C_BLUE)
+        field(" " .. total .. " bytes, " .. n .. " marked", 38)
+    elseif more[p] then
+        colours(C_YELLOW, C_BLUE)
+        field(" Only the first 500 entries", 38)
+    else
+        colours(C_CYAN, C_BLUE)
+        field(" " .. current_name(p), 38)
+    end
+end
+
+function draw_panel(byte p)
+    byte col = p * PW
+    colours(C_CYAN, C_BLUE)
+    -- the top: the end of the path when it is long
+    string d = dir[p]
+    if len(d) > 34 then d = "~" .. sub(d, len(d) - 33, 33) end
+    byte n = len(d)
+    byte before_ = (PW - 4 - n) / 2
+    at(0, col)
+    vdu(G_TL)
+    repeat_char(G_H, before_)
+    if p == act then colours(C_BLACK, C_TEAL) end
+    vdu(' ')
+    field(d, n)
+    vdu(' ')
+    colours(C_CYAN, C_BLUE)
+    repeat_char(G_H, PW - 4 - n - before_)
+    vdu(G_TR)
+    at(1, col)
+    vdu(G_V)
+    colours(C_YELLOW, C_BLUE)
+    byte m = sort_by[p]
+    if m == 1 then field("      Name  (ext)", 18) else field("       Name", 18) end
+    colours(C_CYAN, C_BLUE)
+    vdu(G_I)
+    colours(C_YELLOW, C_BLUE)
+    field("  Size", 8)
+    colours(C_CYAN, C_BLUE)
+    vdu(G_I)
+    colours(C_YELLOW, C_BLUE)
+    field("   Date", 10)
+    colours(C_CYAN, C_BLUE)
+    vdu(G_V)
+    for r = 0, PROWS - 1 do
+        at(ROW1 + byte(r), col)
+        vdu(G_V)
+        draw_entry(p, byte(r))
+        colours(C_CYAN, C_BLUE)
+        vdu(G_V)
+    end
+    at(25, col)
+    vdu(G_LS)
+    repeat_char(G_S, 18)
+    vdu(G_BI)
+    repeat_char(G_S, 8)
+    vdu(G_BI)
+    repeat_char(G_S, 10)
+    vdu(G_RS)
+    at(26, col)
+    vdu(G_V)
+    draw_info(p)
+    colours(C_CYAN, C_BLUE)
+    vdu(G_V)
+    at(27, col)
+    vdu(G_BL)
+    repeat_char(G_H, PW - 2)
+    vdu(G_BR)
+end
+
+function draw_cmd()
+    at(28, 0)
+    colours(C_WHITE, C_BLACK)
+    -- the ends of a long folder and a long command
+    string d = dir[act]
+    if len(d) > 30 then d = "~" .. sub(d, len(d) - 29, 29) end
+    string c = cmd
+    byte room = 78 - len(d)
+    if len(c) > room then c = sub(c, len(c) - room, room) end
+    field(d, len(d))
+    vdu('>')
+    field(c, len(c))
+    vdu('_')
+    repeat_char(' ', room - len(c))
+end
+
+function draw_key(byte n, string s)
+    colours(C_WHITE, C_BLACK)
+    if n < 10 then vdu(' ') end
+    field(str(n), len(str(n)))
+    colours(C_BLACK, C_TEAL)
+    field(s, 6)
+end
+
+function draw_all()
+    draw_panel(0)
+    draw_panel(1)
+    draw_cmd()
+    at(29, 0)
+    draw_key(1, "Help")
+    draw_key(2, "Order")
+    draw_key(3, "View")
+    draw_key(4, "Edit")
+    draw_key(5, "Copy")
+    draw_key(6, "Move")
+    draw_key(7, "MkDir")
+    draw_key(8, "Delete")
+    draw_key(9, "Find")
+    draw_key(10, "Quit")
+end
+
+-- the cursor of the active panel to row n
+function move_to(word n)
+    if count[act] == 0 then return end
+    if n >= count[act] then n = count[act] - 1 end
+    word was = cur[act]
+    word old = ptop[act]
+    if n == was then return end
+    cur[act] = n
+    if n < old then ptop[act] = n end
+    if n >= old + PROWS then ptop[act] = n - PROWS + 1 end
+    word t = ptop[act]
+    byte l = act * PW + 1
+    if t == old then
+        draw_entry(act, byte(was - t))
+        draw_entry(act, byte(n - t))
+    elseif t == old + 1 then
+        scroll_area(ROW1, ROW1 + PROWS - 1, l, l + PW - 3, true)
+        if was >= t then draw_entry(act, byte(was - t)) end
+        draw_entry(act, PROWS - 1)
+    elseif t + 1 == old then
+        scroll_area(ROW1, ROW1 + PROWS - 1, l, l + PW - 3, false)
+        if was < t + PROWS then draw_entry(act, byte(was - t)) end
+        draw_entry(act, 0)
+    else
+        for r = 0, PROWS - 1 do draw_entry(act, byte(r)) end
+    end
+    draw_info(act)
+end
+
+function go_to(string d, string name)
+    dir[act] = d
+    cur[act] = 0
+    ptop[act] = 0
+    read_panel(act, name)
+    draw_panel(act)
+    draw_cmd()
+end
+
+function go_up()
+    if dir[act] == "/" then return end
+    string from = name_of(dir[act])
+    go_to(parent_of(dir[act]), from)
+end
+
+-- ------------------------------------------------------------ marks
+
+-- entry e can be marked and worked on
+function usable(word e) -> bool
+    return names[act][e] ~= ".."
+end
+
+function mark_current()
+    if count[act] == 0 then return end
+    word e = order[act][cur[act]]
+    if usable(e) then
+        marked[act][e] = not marked[act][e]
+        draw_entry(act, byte(cur[act] - ptop[act]))
+        draw_info(act)
+    end
+    move_to(cur[act] + 1)
+end
+
+function mark_all(byte k)
+    word i = 0
+    while i < count[act] do
+        if usable(i) then
+            if k == '+' then
+                marked[act][i] = attrs[act][i] & A_DIR == 0
+            elseif k == '-' then
+                marked[act][i] = false
+            else
+                marked[act][i] = not marked[act][i]
+            end
+        end
+        i += 1
+    end
+    draw_panel(act)
+end
+
+string new_name = ""        -- what rename_cmd made
+word lone = 0xFFFF          -- marked by work_count only
+
+-- cancelled before anything was done: the marks as they were
+function unmark_lone()
+    if lone ~= 0xFFFF then marked[act][lone] = false end
+end
+
+-- the files of an operation: the marked ones, or the one at the cursor
+function work_count() -> word
+    word n = 0
+    word i = 0
+    lone = 0xFFFF
+    while i < count[act] do
+        if marked[act][i] then n += 1 end
+        i += 1
+    end
+    if n > 0 or count[act] == 0 then return n end
+    word e = order[act][cur[act]]
+    if not usable(e) then return 0 end
+    marked[act][e] = true
+    lone = e
+    return 1
+end
+
+function work_first() -> word
+    word i = 0
+    while not marked[act][order[act][i]] do i += 1 end
+    return order[act][i]
+end
+
+-- ------------------------------------------------------------ copy, move, delete
+
+bool stop = false           -- Esc, or an error: no more files
+bool all_yes = false        -- write over every file that exists
+word done = 0
+
+function failed(string what, string name)
+    message("Error", what, name)
+    stop = true
+end
+
+function work_box(string title)
+    box(title, 7, C_BLACK, C_GREY)
+    box_text(5, "Esc = stop")
+    stop = false
+    all_yes = false
+    done = 0
+end
+
+-- may the file d be written over? (true when there is none)
+function may_write(string title, string d) -> bool
+    if all_yes or not file_exists(d) then return true end
+    box(title, 7, C_WHITE, C_RED)
+    box_text(2, "This file exists:")
+    box_text(3, d)
+    box_text(5, "Y = write over it   A = over all   N = skip   Esc = stop")
+    bool yes = false
+    while true do
+        byte k = next_key()
+        if k == 'a' or k == 'A' then
+            all_yes = true
+            yes = true
+            break
+        end
+        if k == 'y' or k == 'Y' then
+            yes = true
+            break
+        end
+        if k == 'n' or k == 'N' then break end
+        if k == K_ESC then
+            stop = true
+            break
+        end
+    end
+    box(title, 7, C_BLACK, C_GREY)
+    box_text(5, "Esc = stop")
+    return yes
+end
+
+function copy_file(string s, string d)
+    if upper(s) == upper(d) then
+        failed("A file cannot be copied to itself:", s)
+        return
+    end
+    if not may_write("Copy", d) then return end
+    box_text(2, s)
+    box_text(3, "")
+    byte a = file_open(s, FILE_READ)
+    if a == FILE_ERROR then
+        failed("Cannot read", s)
+        return
+    end
+    byte b = file_open(d, FILE_WRITE)
+    if b == FILE_ERROR then
+        file_close(a)
+        failed("Cannot write", d)
+        return
+    end
+    long size = file_size(a)
+    long n = 0
+    bool ok = true
+    while n < size do
+        word want = CHUNK
+        if size - n < CHUNK then want = word(size - n) end
+        word got = file_read(a, addr(buf), want)
+        if got ~= want or file_write(b, addr(buf), got) ~= got then
+            ok = false
+            break
+        end
+        n += got
+        if size > CHUNK then
+            byte bar = byte(n / (size / BOX_IN + 1))
+            at(12, BOX_COL + 2)
+            repeat_char(G_FULL, bar)
+            repeat_char(G_EMPTY, BOX_IN - bar)
+        end
+        if poll_key() == K_ESC then
+            stop = true
+            break
+        end
+    end
+    file_close(a)
+    file_close(b)
+    if not ok or n < size then file_delete(d) end   -- no half files
+    if not ok then
+        failed("Read or write error (is the card full?):", d)
+    elseif not stop then
+        done += 1
+    end
+end
+
+-- a file, or a folder with everything in it
+function copy_tree(string from, string to, bool folder)
+    if not folder then
+        copy_file(from, to)
+        return
+    end
+    string s = from
+    string d = to
+    if inside(d, s) then
+        failed("A folder cannot go into itself:", s)
+        return
+    end
+    byte level = 0
+    if not is_dir(d) then
+        if not make_dir(d) then
+            failed("Cannot make the folder", d)
+            return
+        end
+    end
+    if not d_open(0, s) then
+        failed("Cannot read the folder", s)
+        return
+    end
+    while true do
+        if not stop and d_next(level) then
+            string n = d_name
+            bool sub_ = d_attr & A_DIR ~= 0
+            if d_attr & A_LONG ~= 0 or not path_fits(s, n) or not path_fits(d, n) then
+                failed("This name or path is too long:", n)
+            elseif not sub_ then
+                string s1 = join_path(s, n)
+                string d1 = join_path(d, n)
+                copy_file(s1, d1)
+            elseif level == LEVELS - 2 then
+                failed("Too many folders in each other:", s)
+            else
+                string s2 = join_path(s, n)
+                string d2 = join_path(d, n)
+                if not is_dir(d2) then
+                    if not make_dir(d2) then failed("Cannot make the folder", d2) end
+                end
+                if not stop then
+                    if d_open(level + 1, s2) then
+                        level += 1
+                        s = s2
+                        d = d2
+                    else
+                        failed("Cannot read the folder", s2)
+                    end
+                end
+            end
+        else
+            d_close(level)
+            if level == 0 then return end
+            level -= 1
+            s = parent_of(s)
+            d = parent_of(d)
+        end
+    end
+end
+
+function delete_tree(string path, bool folder)
+    box_text(2, path)
+    if not folder then
+        if file_delete(path) then done += 1 else failed("Cannot delete", path) end
+        return
+    end
+    string s = path
+    byte level = 0
+    if not d_open(0, s) then
+        failed("Cannot read the folder", s)
+        return
+    end
+    while true do
+        if poll_key() == K_ESC then stop = true end
+        if not stop and d_next(level) then
+            string n = d_name
+            if d_attr & A_LONG ~= 0 or not path_fits(s, n) then
+                failed("This name or path is too long:", n)
+            else
+                string f = join_path(s, n)
+                if d_attr & A_DIR == 0 then
+                    if file_delete(f) then done += 1 else failed("Cannot delete", f) end
+                elseif level == LEVELS - 2 then
+                    failed("Too many folders in each other:", s)
+                elseif d_open(level + 1, f) then
+                    level += 1
+                    s = f
+                    box_text(2, s)
+                else
+                    failed("Cannot read the folder", f)
+                end
+            end
+        else
+            d_close(level)
+            if not stop then
+                -- empty now
+                if not file_delete(s) then failed("Cannot delete the folder", s) end
+            end
+            if level == 0 then return end
+            level -= 1
+            s = parent_of(s)
+        end
+    end
+end
+
+function move_one(string s, string d, bool folder)
+    if s == d then return end
+    if upper(s) ~= upper(d) then            -- (only the case: just rename)
+        if folder and inside(d, s) then
+            failed("A folder cannot go into itself:", s)
+            return
+        end
+        if is_dir(d) then
+            failed("There is a folder with this name:", d)
+            return
+        end
+        if file_exists(d) then
+            if folder then
+                failed("There is a file with this name:", d)
+                return
+            end
+            if not may_write("Move", d) then return end
+            if not file_delete(d) then
+                failed("Cannot write over", d)
+                return
+            end
+        end
+    end
+    if rename(s, d) then done += 1 else failed("Cannot move", s) end
+end
+
+-- false: nothing was done
+function copy_move(bool moving) -> bool
+    word n = work_count()
+    if n == 0 then return false end
+    string title = "Copy"
+    if moving then title = "Move or rename" end
+    string what = names[act][work_first()]
+    if n > 1 then what = str(n) .. " files and folders" end
+    string typed = ask(title, title .. " " .. what .. " to:", dir[1 - act])
+    if typed == "" then
+        unmark_lone()
+        return false
+    end
+    string target = full_path(dir[act], typed)
+    if target == "" then
+        message("Error", "This path is too long:", typed)
+        unmark_lone()
+        return false
+    end
+    -- into a folder, or (one file) to a new name
+    bool into = is_dir(target)
+    if n > 1 and not into then
+        message("Error", "There is no such folder:", target)
+        return false
+    end
+    work_box(title)
+    word i = 0
+    while i < count[act] and not stop do
+        word e = order[act][i]
+        if marked[act][e] then
+            string name = names[act][e]
+            bool folder = attrs[act][e] & A_DIR ~= 0
+            string d = target
+            if attrs[act][e] & A_LONG ~= 0 or not path_fits(dir[act], name) then
+                failed("This name or path is too long:", name)
+            elseif into and not path_fits(target, name) then
+                -- (only a folder's new case: abc -> ABC)
+                failed("This path is too long:", name)
+            else
+                string s = join_path(dir[act], name)
+                if into and not (moving and upper(s) == upper(target)) then
+                    d = join_path(target, name)
+                end
+                if moving then
+                    move_one(s, d, folder)
+                else
+                    copy_tree(s, d, folder)
+                end
+            end
+            if not stop then marked[act][e] = false end
+        end
+        i += 1
+    end
+    return true
+end
+
+function rename_cmd() -> bool
+    if count[act] == 0 then return false end
+    word e = order[act][cur[act]]
+    if not usable(e) then return false end
+    string name = names[act][e]
+    if attrs[act][e] & A_LONG ~= 0 or not path_fits(dir[act], name) then
+        message("Error", "This name or path is too long:", name)
+        return false
+    end
+    ask_keeps = true
+    string new = ask("Rename", "The new name of " .. name .. ":", name)
+    if new == "" or new == name then return false end
+    if find(new, "/") ~= NOT_FOUND or not path_fits(dir[act], new) then
+        message("Error", "This cannot be a name here:", new)
+        return false
+    end
+    work_box("Rename")
+    string s = join_path(dir[act], name)
+    string d = join_path(dir[act], new)
+    move_one(s, d, attrs[act][e] & A_DIR ~= 0)
+    if stop then return true end
+    new_name = new
+    return true
+end
+
+-- the files of Ctrl+C / Ctrl+X, for Ctrl+V
+far noinit string clip_names[500]
+bool clip_folder[500]
+word nclip = 0
+string clip_dir = ""
+bool clip_cut = false
+
+function clip_take(bool cutting)
+    word n = work_count()
+    if n == 0 then return end
+    nclip = 0
+    clip_dir = dir[act]
+    clip_cut = cutting
+    word i = 0
+    while i < count[act] do
+        word e = order[act][i]
+        if marked[act][e] then
+            if attrs[act][e] & A_LONG ~= 0 or not path_fits(dir[act], names[act][e]) then
+                message("Error", "This name or path is too long:", names[act][e])
+                nclip = 0
+                unmark_lone()
+                draw_all()
+                return
+            end
+            clip_names[nclip] = names[act][e]
+            clip_folder[nclip] = attrs[act][e] & A_DIR ~= 0
+            nclip += 1
+        end
+        i += 1
+    end
+    unmark_lone()
+    -- said on the command row, until the next key that draws it
+    at(28, 0)
+    colours(C_YELLOW, C_BLACK)
+    if cutting then
+        field(" " .. n .. " cut: Ctrl+V moves here what was cut", 80)
+    else
+        field(" " .. n .. " copied: Ctrl+V puts a copy into the folder shown", 80)
+    end
+end
+
+function clip_paste() -> bool
+    if nclip == 0 then return false end
+    string title = "Copy"
+    if clip_cut then title = "Move" end
+    work_box(title)
+    word i = 0
+    while i < nclip and not stop do
+        string n = clip_names[i]
+        string s = join_path(clip_dir, n)
+        string d = join_path(dir[act], n)
+        if not path_fits(dir[act], n) then
+            failed("This path is too long:", n)
+        elseif clip_cut then
+            move_one(s, d, clip_folder[i])
+        else
+            copy_tree(s, d, clip_folder[i])
+        end
+        i += 1
+    end
+    if clip_cut then nclip = 0 end
+    return true
+end
+
+-- false: nothing was done
+function delete_cmd() -> bool
+    word n = work_count()
+    if n == 0 then return false end
+    word first = work_first()
+    string what = names[act][first]
+    string note = ""
+    if attrs[act][first] & A_DIR ~= 0 then note = "This is a folder: everything in it goes too!" end
+    if n > 1 then
+        what = str(n) .. " marked files and folders"
+        note = "Everything in the folders goes too!"
+    end
+    if not confirm("Delete", "Delete " .. what .. "?", note, true) then
+        unmark_lone()
+        return false
+    end
+    work_box("Delete")
+    word i = 0
+    while i < count[act] and not stop do
+        word e = order[act][i]
+        if marked[act][e] then
+            string name = names[act][e]
+            if attrs[act][e] & A_LONG ~= 0 or not path_fits(dir[act], name) then
+                failed("This name or path is too long:", name)
+            else
+                delete_tree(join_path(dir[act], name), attrs[act][e] & A_DIR ~= 0)
+            end
+        end
+        i += 1
+    end
+    return true
+end
+
+function new_dir() -> string
+    string n = ask("New folder", "The name of the new folder:", "")
+    if n == "" then return "" end
+    string p = full_path(dir[act], n)
+    if p == "" then
+        message("Error", "This path is too long:", n)
+    elseif not make_dir(p) then
+        message("Error", "Cannot make the folder", p)
+    elseif upper(parent_of(p)) == upper(dir[act]) then
+        return name_of(p)
+    end
+    return ""
+end
+
+-- ------------------------------------------------------------ programs
+
+-- What AC was showing, kept above the runtime's own data while a program
+-- runs: a mark, the active panel, the orders, the two folders
+byte state[140]
+
+function state_copy(bool out)
+    if out then
+        asm
+            ld.lil hl,g_state
+            ld.lil de,$0AF200
+            ld.lil bc,140
+            ldir.lil
+        end
+    else
+        asm
+            ld.lil hl,$0AF200
+            ld.lil de,g_state
+            ld.lil bc,140
+            ldir.lil
+        end
+    end
+end
+
+function state_save()
+    state[0] = 'A'
+    state[1] = 'C'
+    state[2] = 0x5A
+    state[3] = act
+    state[4] = sort_by[0]
+    state[5] = sort_by[1]
+    dma_copy(addr(dir), addr(state) + 6, 130)
+    state_copy(true)
+end
+
+function state_forget()
+    byte k = state[0]
+    state[0] = 0
+    state_copy(true)
+    state[0] = k
+end
+
+-- true: AC is back after a program it started
+function state_load() -> bool
+    state_copy(false)
+    if state[0] ~= 'A' or state[1] ~= 'C' or state[2] ~= 0x5A then return false end
+    state_forget()
+    if state[3] > 1 or state[4] > 3 or state[5] > 3 or state[6] > 64 or state[71] > 64 then return false end
+    act = state[3]
+    sort_by[0] = state[4]
+    sort_by[1] = state[5]
+    dma_copy(addr(state) + 6, addr(dir), 130)
+    return asc(dir[0], 0) == '/' and asc(dir[1], 0) == '/'
+end
+
+-- the program to start at the end of an LZ80N program (rt_exit in the
+-- runtime; programs from elsewhere go back to MOS)
+function set_return(string name)
+    asm
+        ld hl,(p_set_return_name)
+        call rt_hl24
+        ld.lil a,(hl)
+        inc.lil hl
+        ld.lil bc,0
+        ld c,a
+        ld.lil de,RT_RET + 1
+        ldir.lil
+        xor a
+        ld.lil (de),a
+        ld a,RT_RET_ON
+        ld.lil (RT_RET),a
+    end
+end
+
+-- start the program in place of AC; comes back only when it cannot
+function start(string path, string folder)
+    byte h = file_open(path, FILE_READ)
+    if h == FILE_ERROR then
+        message("Start", "Cannot open", path)
+        return
+    end
+    word n = file_read(h, addr(buf), 128)
+    file_close(h)
+    if n < 69 or buf[64] ~= 'M' or buf[65] ~= 'O' or buf[66] ~= 'S' then
+        message("Start", "This is not a program for MOS:", path)
+        return
+    end
+    if buf[68] ~= 1 then
+        message("Start", "A Z80-mode program: start it from MOS", path)
+        return
+    end
+    if upper(parent_of(path)) == "/MOS" then
+        message("Start", "A MOS command: type its name", path)
+        return
+    end
+    change_dir(folder)
+    state_save()
+    if file_exists("/bin/ac.bin") then
+        set_return("/bin/ac.bin")
+    elseif file_exists("/ac.bin") then
+        set_return("/ac.bin")
+    end
+    screen_off()
+    file_run(path)
+    screen_on()
+end
+
+function run_cmd()
+    string c = cmd
+    cmd = ""
+    byte sp = find(c, " ")
+    string w = c
+    string rest = ""
+    if sp ~= NOT_FOUND then
+        w = sub(c, 0, sp)
+        rest = sub(c, sp + 1, 64)
+    end
+    w = lower(w)
+    if w == "cd" then
+        string d = full_path(dir[act], rest)
+        if d ~= "" and is_dir(d) then
+            go_to(d, "")
+        else
+            message("cd", "There is no such folder:", rest)
+            draw_all()
+        end
+        return
+    end
+    if w == "exit" then
+        quit = true
+        return
+    end
+    -- these would load a program over AC
+    if w == "load" or w == "run" or w == "jump" or w == "exec" or w == "try" then
+        message("Command", "AC cannot do this: " .. w, "Press Enter on the program, or use MOS.")
+        draw_all()
+        return
+    end
+    if len(w) < 40 and not file_exists("/mos/" .. w .. ".bin") then
+        string p = ""
+        if path_fits(dir[act], w .. ".bin") then p = join_path(dir[act], w .. ".bin") end
+        if p == "" or not file_exists(p) then p = "/bin/" .. w .. ".bin" end
+        if file_exists(p) then
+            if rest == "" then
+                start(p, dir[act])
+            else
+                message("Command", "AC starts programs without parameters only.", "Use MOS for this one.")
+            end
+            draw_all()
+            return
+        end
+    end
+    change_dir(dir[act])
+    colours(C_WHITE, C_BLACK)
+    cls()
+    vdu(23) vdu(16) vdu(0) vdu(0xFE)    -- MOS's output scrolls
+    print(dir[act] .. ">" .. c)
+    bool ok = file_exec(c)
+    byte err = file_status
+    print("")
+    if not ok then print("MOS error", err) end
+    print("Press a key")
+    kq_head = kq_tail
+    next_key()
+    screen_on()
+    read_both()
+    draw_all()
+end
+
+function enter_key()
+    if cmd ~= "" then
+        run_cmd()
+        return
+    end
+    if count[act] == 0 then return end
+    word e = order[act][cur[act]]
+    string n = names[act][e]
+    if n == ".." then
+        go_up()
+        return
+    end
+    if attrs[act][e] & A_LONG ~= 0 or not path_fits(dir[act], n) then
+        message("Error", "This name or path is too long:", n)
+        draw_all()
+        return
+    end
+    string p = join_path(dir[act], n)
+    if attrs[act][e] & A_DIR ~= 0 then
+        go_to(p, "")
+    else
+        if upper(sub(n, ext_at(n), 4)) == "BIN" then
+            start(p, dir[act])
+        else
+            view_file(p)
+        end
+        draw_all()
+    end
+end
+
+-- the file at the cursor for F3 and F4; "" when there is none
+function cursor_file() -> string
+    if count[act] == 0 then return "" end
+    word e = order[act][cur[act]]
+    string n = names[act][e]
+    if attrs[act][e] & (A_DIR | A_LONG) ~= 0 or not path_fits(dir[act], n) then return "" end
+    return join_path(dir[act], n)
+end
+
+function help()
+    colours(C_BLACK, C_GREY)
+    frame(3, 8, 23, 64, "AC - Agon Commander")
+    help_row(5, "Cursor keys, PgUp, PgDn, Home, End", "move")
+    help_row(6, "Tab", "the other panel")
+    help_row(7, "Enter", "open a folder, start or view a file")
+    help_row(8, "Backspace", "the folder above")
+    help_row(9, "Ins, Space", "mark a file")
+    help_row(10, "+  -  *", "mark all files, none, the others")
+    help_row(12, "F2", "order: name, extension, size, date")
+    help_row(13, "F3  F4  Shift+F4", "view, edit, edit a new file")
+    help_row(14, "F5  F6  F7  F8", "copy, move, new folder, delete")
+    help_row(15, "Shift+F6", "rename")
+    help_row(16, "Ctrl+C  Ctrl+X  Ctrl+V", "copy, cut, paste files")
+    help_row(17, "Ctrl+U  Ctrl+O", "swap panels, same folder here")
+    help_row(18, "F9  Ctrl+R  F10", "find files, read again, quit")
+    help_row(19, "Other letters", "a MOS command, Enter runs it")
+    help_row(20, "LZ80N programs come back", "to AC at their end")
+    at(23, 12)
+    field("Press a key", 40)
+    next_key()
+end
+
+function help_row(byte row, string keys, string what)
+    at(row, 10)
+    field(keys, 24)
+    field(what, 35)
+end
+
+-- ------------------------------------------------------------ find
+
+far noinit string hits[500]     -- the paths found
+word nhits = 0
+string find_name = "*"
+
+-- does the name fit the pattern (both in large letters)? * ?
+function fits(string s, string pat) -> bool
+    byte i = 0
+    byte j = 0
+    byte star = 255             -- after the last *, and where it began
+    byte from = 0
+    while i < len(s) do
+        byte c = asc(pat, j)
+        if j < len(pat) and c == '*' then
+            j += 1
+            star = j
+            from = i
+        elseif j < len(pat) and (c == '?' or c == asc(s, i)) then
+            i += 1
+            j += 1
+        elseif star ~= 255 then
+            from += 1
+            i = from
+            j = star
+        else
+            return false
+        end
+    end
+    while j < len(pat) and asc(pat, j) == '*' do j += 1 end
+    return j == len(pat)
+end
+
+function contains(string path, string t) -> bool
+    byte h = file_open(path, FILE_READ)
+    if h == FILE_ERROR then return false end
+    long p = search_from(h, 0, t)
+    file_close(h)
+    if search_esc then stop = true end
+    return p >= 0
+end
+
+const FTOP = 2                  -- the rows of the list
+const FROWS = 25
+
+function draw_hit(word i, word first, bool on)
+    at(FTOP + byte(i - first), 1)
+    colours(C_CYAN, C_BLUE)
+    if on then colours(C_BLACK, C_TEAL) end
+    if i < nhits then
+        string s = hits[i]
+        vdu(' ')
+        field(s, 77)
+    else
+        repeat_char(' ', 78)
+    end
+end
+
+function draw_hits(word first, word at_)
+    for r = 0, FROWS - 1 do draw_hit(first + r, first, first + r == at_) end
+end
+
+function find_bar(string s)
+    at(29, 0)
+    colours(C_BLACK, C_TEAL)
+    field(s, 80)
+end
+
+-- all files and folders under the active panel's folder
+function find_walk(string pat, string t)
+    string s = dir[act]
+    byte level = 0
+    stop = false
+    nhits = 0
+    if not d_open(0, s) then return end
+    while true do
+        if poll_key() == K_ESC then stop = true end
+        if not stop and nhits < 500 and d_next(level) then
+            string n = d_name
+            if d_attr & A_LONG == 0 and path_fits(s, n) then
+                string f = join_path(s, n)
+                bool folder = d_attr & A_DIR ~= 0
+                bool hit = fits(upper(n), pat)
+                if hit and t ~= "" then
+                    hit = not folder
+                    if hit then
+                        find_bar("  " .. f)
+                        hit = contains(f, t)
+                    end
+                end
+                if hit then
+                    hits[nhits] = f
+                    nhits += 1
+                    if nhits <= FROWS then draw_hit(nhits - 1, 0, false) end
+                end
+                if folder and level < LEVELS - 2 then
+                    if d_open(level + 1, f) then
+                        level += 1
+                        s = f
+                        find_bar("  " .. f)
+                    end
+                end
+            end
+        else
+            d_close(level)
+            if level == 0 then return end
+            level -= 1
+            s = parent_of(s)
+        end
+    end
+end
+
+function find_screen()
+    colours(C_CYAN, C_BLUE)
+    frame(0, 0, 29, 80, "Find " .. find_name .. " in " .. dir[act])
+end
+
+function find_cmd()
+    string n = ask("Find", "The name, or a part of it (* and ? work):", find_name)
+    if n == "" then return end
+    string t = ask("Find", "With this text in the file (nothing: any file):", "")
+    if ask_esc then return end
+    find_name = n
+    string pat = upper(n)
+    if find(n, "*") == NOT_FOUND and find(n, "?") == NOT_FOUND then pat = "*" .. pat .. "*" end
+    find_screen()
+    find_bar("  Esc = stop")
+    find_walk(pat, t)
+    string note = ""
+    if nhits == 500 then
+        note = " (the first ones)"
+    elseif stop then
+        note = " (stopped)"
+    end
+    word i = 0
+    word first = 0
+    while true do
+        draw_hits(first, i)
+        find_bar("  " .. nhits .. " found" .. note .. "    Enter Go there    F3 View    Esc Back")
+        byte k = next_key()
+        if k == K_ESC or k == K_F + 10 then return end
+        if k == K_UP and i > 0 then i -= 1 end
+        if k == K_DOWN then i += 1 end
+        if k == K_PGUP then
+            if i > FROWS then i -= FROWS else i = 0 end
+        end
+        if k == K_PGDN then i += FROWS end
+        if k == K_HOME then i = 0 end
+        if k == K_END then i = nhits end
+        if i >= nhits then
+            i = 0
+            if nhits > 0 then i = nhits - 1 end
+        end
+        if i < first then first = i end
+        if i >= first + FROWS then first = i - FROWS + 1 end
+        if nhits > 0 then
+            string p = hits[i]
+            if k == K_ENTER then
+                string name = name_of(p)
+                go_to(parent_of(p), name)
+                return
+            end
+            if k == K_F + 3 then
+                if is_dir(p) then
+                    message("View", "This is a folder:", p)
+                else
+                    if t ~= "" then look_for = t end
+                    view_file(p)
+                end
+                find_screen()
+            end
+        end
+    end
+end
+
+function swap_panels()
+    string d = dir[0]
+    string a = current_name(0)
+    string b = current_name(1)
+    dir[0] = dir[1]
+    dir[1] = d
+    byte s = sort_by[0]
+    sort_by[0] = sort_by[1]
+    sort_by[1] = s
+    read_panel(0, b)
+    read_panel(1, a)
+    act = 1 - act
+end
+
+function handle(byte k)
+    -- the keys that only move
+    if k == K_UP then
+        if cur[act] > 0 then move_to(cur[act] - 1) end
+        return
+    end
+    if k == K_DOWN then
+        move_to(cur[act] + 1)
+        return
+    end
+    if k == K_PGUP or k == K_LEFT then
+        if cur[act] > PROWS then move_to(cur[act] - PROWS) else move_to(0) end
+        return
+    end
+    if k == K_PGDN or k == K_RIGHT then
+        move_to(cur[act] + PROWS)
+        return
+    end
+    if k == K_HOME then
+        move_to(0)
+        return
+    end
+    if k == K_END then
+        move_to(MAXE)
+        return
+    end
+    if k == K_TAB then
+        act = 1 - act
+        draw_panel(0)
+        draw_panel(1)
+        draw_cmd()
+        return
+    end
+    if k == K_INS then
+        mark_current()
+        return
+    end
+    if k == K_ENTER then
+        enter_key()
+        return
+    end
+    if k == K_ESC then
+        cmd = ""
+        draw_cmd()
+        return
+    end
+    if k == K_BS then
+        if cmd == "" then
+            go_up()
+        else
+            cmd = sub(cmd, 0, len(cmd) - 1)
+            draw_cmd()
+        end
+        return
+    end
+    if k >= 32 and k < 127 then
+        if cmd == "" then
+            if k == ' ' then
+                mark_current()
+                return
+            end
+            if k == '+' or k == '-' or k == '*' then
+                mark_all(k)
+                return
+            end
+        end
+        if len(cmd) < 62 then cmd = cmd .. chr(k) end
+        draw_cmd()
+        return
+    end
+    -- the keys that work on files: all is drawn again after them
+    string keep = current_name(act)
+    if k == K_F + 1 then
+        help()
+    elseif k == K_F + 2 then
+        sort_by[act] = (sort_by[act] + 1) & 3
+        sort_panel(act)
+        focus(act, keep)
+    elseif k == K_F + 3 then
+        string f = cursor_file()
+        if f == "" then return end
+        view_file(f)
+    elseif k == K_F + 4 or k == K_NEWFILE then
+        string f = ""
+        if k == K_NEWFILE then
+            f = ask("Edit", "The name of the file:", "")
+            if f ~= "" then
+                f = full_path(dir[act], f)
+                if f == "" then message("Error", "This path is too long", "") end
+                if upper(parent_of(f)) == upper(dir[act]) then keep = name_of(f) end
+            end
+        else
+            f = cursor_file()
+        end
+        if f ~= "" then
+            edit_file(f)
+            read_panel(act, keep)
+            read_panel(1 - act, current_name(1 - act))
+        end
+    elseif k == K_F + 5 or k == K_F + 6 then
+        if copy_move(k == K_F + 6) then read_both() end
+    elseif k == K_RENAME then
+        new_name = ""
+        if rename_cmd() then
+            if new_name ~= "" then keep = new_name end
+            read_panel(act, keep)
+            read_panel(1 - act, current_name(1 - act))
+        end
+    elseif k == K_CTRL + 3 or k == K_CTRL + 24 then
+        clip_take(k == K_CTRL + 24)
+        return
+    elseif k == K_CTRL + 22 then
+        if clip_paste() then read_both() end
+    elseif k == K_F + 7 then
+        string n = new_dir()
+        if n ~= "" then keep = n end
+        read_panel(act, keep)
+        read_panel(1 - act, current_name(1 - act))
+    elseif k == K_F + 8 or k == K_DEL then
+        if delete_cmd() then read_both() end
+    elseif k == K_F + 9 then
+        find_cmd()
+    elseif k == K_CTRL + 18 then
+        read_both()
+    elseif k == K_F + 10 then
+        quit = confirm("Quit", "Leave the Agon Commander?", "", false)
+    elseif k == K_CTRL + 21 then
+        swap_panels()
+    elseif k == K_CTRL + 15 then
+        go_to(dir[1 - act], "")
+    else
+        return
+    end
+    if not quit then draw_all() end
+end
+
+screen_on()
+keys_on()
+if not state_load() then
+    dir[0] = current_dir()
+    dir[1] = dir[0]
+end
+read_panel(0, "")
+read_panel(1, "")
+draw_all()
+while not quit do
+    handle(next_key())
+end
+change_dir(dir[act])
+screen_off()

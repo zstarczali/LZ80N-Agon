@@ -7,10 +7,10 @@
 use crate::agon_emu::{Agon, Mos};
 use std::path::PathBuf;
 
-/// The IDE's screen: 80 x 60, the status line at the bottom.
-const STATUS: usize = 59;
+/// The IDE's screen: 80 x 30, the status line at the bottom.
+const STATUS: usize = 29;
 /// The text rows (1..=TROWS).
-const TROWS: usize = 58;
+const TROWS: usize = 28;
 
 fn ide_bin() -> &'static [u8] {
     static BIN: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -224,6 +224,42 @@ fn selfhost_ide_scroll() {
     let thumb: Vec<u8> = (1..=TROWS).map(|r| ide_attr(&cpu, r, 79)).collect();
     let blocks = thumb.windows(2).filter(|w| w[0] != w[1]).count();
     assert!(blocks <= 2 && thumb.contains(&38), "{thumb:?}");
+}
+
+/// EXT 5: 28 or 58 lines of text; the choice is kept in ide.cfg and the
+/// cursor stays on the screen.
+#[test]
+fn selfhost_ide_rows() {
+    let text: String = (1..=100).map(|i| format!("word v{i}\n")).collect();
+    let ses = ("ide.ses", &b"p.lz80n\n0\n0\n0\n0\n"[..]);
+    let file = ("p.lz80n", text.as_bytes());
+    let cpu = ide_run_files(&[file, ses, ("ide.key", &[XK | b'5'])]);
+    assert_eq!((cpu.vdp.mode, cpu.vdp.rows), (0, 60));
+    assert_eq!(ide_file(&cpu, "ide.cfg"), "60\n");
+    assert_eq!(ide_row(&cpu, 58), "  58 word v58");
+    assert!(ide_row(&cpu, 59).contains("Ln     1"), "{}", ide_row(&cpu, 59));
+
+    // started with 60 rows; 50 down, back to 30 rows: line 51 is the last
+    let mut keys = vec![K_DOWN; 50];
+    keys.push(XK | b'5');
+    let cpu = ide_run_files(&[file, ses, ("ide.cfg", b"60\n"), ("ide.key", &keys)]);
+    assert_eq!((cpu.vdp.mode, cpu.vdp.rows), (4, 30));
+    assert_eq!(ide_file(&cpu, "ide.cfg"), "30\n");
+    assert_eq!(ide_row(&cpu, TROWS), "  51 word v51");
+    assert!(ide_row(&cpu, STATUS).contains("Ln    51"), "{}", ide_row(&cpu, STATUS));
+}
+
+/// The scroll bar of a text a little longer than the screen: a thumb
+/// shorter than the bar.
+#[test]
+fn selfhost_ide_thumb_short_text() {
+    for n in [29, 31, 33] {
+        let text = "x\n".repeat(n);
+        let cpu = ide_run_files(&[("p.lz80n", text.as_bytes()), ("ide.ses", b"p.lz80n\n0\n0\n0\n0\n"), ("ide.key", &[XK | K_DOWN])]);
+        let thumb: Vec<u8> = (1..=TROWS).map(|r| ide_attr(&cpu, r, 79)).collect();
+        let first = thumb.iter().position(|&a| a == 38).unwrap();
+        assert!(first > 0 && thumb[first..].iter().all(|&a| a == 38), "{n} lines: {thumb:?}");
+    }
 }
 
 /// File -> Open: the file browser (folders first, then the program files,
@@ -509,7 +545,7 @@ fn selfhost_ide_exit() {
 0
 ")];
     // (the keys after the exit must not be typed)
-    let left = |cpu: &Agon| (0..60).all(|r| ide_row(cpu, r).is_empty());
+    let left = |cpu: &Agon| (0..cpu.vdp.rows).all(|r| ide_row(cpu, r).is_empty());
     let cpu = ide_run(&files, &[XK | b'Q', b'z']);
     assert!(left(&cpu), "{}", ide_row(&cpu, 0));
     assert_eq!(ide_file(&cpu, "a.txt"), "aaa
@@ -795,7 +831,7 @@ fn selfhost_ide_run_returns() {
     let mut waiting = false;
     for _ in 0..400 {
         cpu.run_frames(50).unwrap_or_else(|e| panic!("{e}\n{}", cpu.vdp.text()));
-        if cpu.vdp.text().contains("Press a key to return to the IDE") {
+        if cpu.vdp.text().contains("Press a key to go back") {
             waiting = true;
             break;
         }

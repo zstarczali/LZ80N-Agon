@@ -255,7 +255,8 @@ if s ~= "" and find(s, "Agon") ~= NOT_FOUND then print(upper(s)) end
 * String parameters are passed **by reference** (like structs): a function
   that assigns to its parameter changes the caller's variable.
   Functions can return strings (`-> string`); the result lives in a
-  per-function buffer and is copied by the caller when needed.
+  per-function buffer and is copied by the caller when needed (as an
+  argument too: `f(g(a), g(b))`).
 * Positions are 0-based.
 * `const TITLE = "text"` declares a string constant.
 * String **literals** (and constants) may be up to 255 characters, so long

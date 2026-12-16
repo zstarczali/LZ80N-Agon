@@ -1,6 +1,6 @@
 -- selfhost/ide.lz80n - the LZ80N IDE for the Agon
 --
--- A full-screen editor in the 80x60 text mode: a menu bar (File, Edit,
+-- A full-screen editor in 80x30 or 80x60 text (EXT 5): a menu bar (File, Edit,
 -- Search, Build, Help) with the tabs of up to 4 open files, syntax
 -- highlighting, a scroll bar, the mouse (click, drag to select, double
 -- click a word, right click a menu, the wheel), undo / redo, find and
@@ -22,7 +22,8 @@
 --   output, H the manual.
 --
 -- Files: the program as text (LF lines); ide.ses keeps the session (the
--- open files, their cursors) across a compile, ide.rec the recent files.
+-- open files, their cursors) across a compile, ide.rec the recent files,
+-- ide.cfg the rows of the screen.
 -- ide.key, when present, is read as keystrokes instead of the keyboard (for
 -- tests), and the IDE ends at its end (with ide.once: ide.key is deleted
 -- once read).
@@ -97,10 +98,11 @@ byte kq_head = 0
 -- away again when the program ends or runs another one)
 byte kq[128]
 -- the limits of the Agon (444K for the program and its far arrays)
-const ROWS = 60
+-- (the screen: 80x30 characters in mode 4, 80x60 in mode 0; set_rows)
+byte ROWS = 30
 const CW = 8
 const PX_MAX = 639
-const PY_MAX = 479
+word PY_MAX = 239
 const MAXLINES = 2000        -- lines of each open file
 const NCHUNKS = 2560         -- 64-byte chunks for the lines of all of them
 const SA2_N = 33280
@@ -131,7 +133,7 @@ byte ag_wh = 0
 -- the MOS mouse variables; take: the wheel's last move is used up)
 byte ag_mb = 0
 byte ag_bg[27] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 6, 1, 11, 2, 0, 5, 14, 2, 9, 2, 2, 2, 2, 2, 2, 7, 10}
--- the colour pairs (C_TEXT..) in the 16-colour palette of mode 0
+-- the colour pairs (C_TEXT..) in the 16-colour palette
 byte ag_fg[27] = {9, 4, 8, 3, 10, 9, 15, 7, 1, 0, 1, 0, 1, 1, 13, 3, 1, 6, 1, 12, 3, 8, 4, 1, 9, 1, 0}
 byte ag_top = 130           -- the last character shown (splash: the figure's too)
 byte ag_last = 255          -- the colour pair the VDP draws with
@@ -215,7 +217,8 @@ function ag_blocks()
 end
 
 function screen_init()
-    -- mode 0 (640x480, 16 colours) unless it is that already
+    -- mode 4 (640x240, 16 colours), with 60 rows mode 0 (640x480),
+    -- unless it is that already
     asm
         push ix
         ld.lil ix,(rt_sysvars)
@@ -223,9 +226,11 @@ function screen_init()
         ld (g_ag_mode),a
         pop ix
     end
-    if ag_mode ~= 0 then
+    byte want = 4
+    if ROWS == 60 then want = 0 end
+    if ag_mode ~= want then
         vdu(22)
-        vdu(0)
+        vdu(want)
     end
     vdu(23)                     -- no text cursor
     vdu(1)
@@ -249,7 +254,7 @@ function screen_init()
     vdu(128)
     vdu(12)
     word i = 0
-    while i < 4800 do
+    while i < word(ROWS) * 80 do
         sc_c[i] = ' '
         sc_a[i] = 255
         i += 1
@@ -434,7 +439,7 @@ end
 
 -- the mouse arrow follows the mouse
 function mouse_move()
-    -- the VDP draws the pointer: its place in pixels (640x480)
+    -- the VDP draws the pointer: its place in pixels
     ag_mouse_pos()
     if ag_mx ~= px or ag_my ~= py then
         px = ag_mx
@@ -472,8 +477,8 @@ end
 -- ---------------------------------------------------------------- screen
 
 const TEXT_TOP = 1          -- rows 1..ROWS - 2: the text
-const TEXT_ROWS = ROWS - 2
-const STATUS_ROW = ROWS - 1
+byte TEXT_ROWS = 28
+byte STATUS_ROW = 29
 const GUTTER = 5            -- line numbers
 const TW = 74               -- text columns (column 79: the scroll bar)
 
@@ -1314,7 +1319,7 @@ function thumb()
         th_n = TEXT_ROWS
         return
     end
-    word n = 900 / nlines
+    word n = word(TEXT_ROWS) * TEXT_ROWS / nlines
     if n < 1 then n = 1 end
     th_n = byte(n)
     word most = nlines - TEXT_ROWS
@@ -1511,11 +1516,15 @@ function item_text(byte it) -> string
     if it == 35 then return "Bookmark      EXT 9" end
     if it == 36 then return "Next bookmark EXT 0" end
     if it == 37 then return "Exit      EXT CAPS+Q" end
+    if it == 38 then
+        if ROWS == 60 then return "28 lines      EXT 5" end
+        return "58 lines      EXT 5"
+    end
     return ""
 end
 -- the items of the menus in order (File, Edit, Search, Build, Help)
-byte menu_order[37] = {0, 1, 23, 2, 3, 26, 24, 25, 37, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 13, 14, 18, 15, 19, 16}
-byte menu_first[6] = {0, 9, 21, 31, 34, 37}
+byte menu_order[38] = {0, 1, 23, 2, 3, 26, 24, 25, 37, 21, 22, 4, 5, 6, 7, 8, 9, 30, 31, 32, 20, 38, 10, 11, 27, 28, 29, 12, 33, 34, 35, 36, 13, 14, 18, 15, 19, 16}
+byte menu_first[6] = {0, 9, 22, 32, 35, 38}
 byte popup_items[8] = {21, 4, 5, 6, 7, 10, 33, 13}
 const NPOPUP = 8
 const BOXW = 22
@@ -1628,7 +1637,7 @@ function help_line(byte i) -> string
     if i == 13 then return "  F find  J next  P previous  E replace  G go to line" end
     if i == 14 then return "  D definition  U functions  9 bookmark  0 next one" end
     if i == 15 then return "  B compile  R compile & run  L build output" end
-    if i == 16 then return "  H the manual at the word under the cursor" end
+    if i == 16 then return "  H the manual at the word  5 28 or 58 lines of text" end
     if i == 17 then return "  cursor left / right: start / end of the line" end
     if i == 18 then return "  cursor up / down: start / end of the text" end
     if i == 20 then return "Mouse: click to move the cursor, drag to select, double" end
@@ -2157,7 +2166,7 @@ function click()
         thumb()
         byte i = byte(r - TEXT_TOP)
         if i < th_a then
-            scroll_by(-TEXT_ROWS)
+            scroll_by(-sword(TEXT_ROWS))
         elseif i >= th_a + th_n then
             scroll_by(TEXT_ROWS)
         else
@@ -4566,7 +4575,45 @@ function run_item(byte it)
         bm_next()
     elseif it == 37 then
         exit_cmd()
+    elseif it == 38 then
+        rows_cmd()
     end
+end
+
+-- 30 or 60 rows on the screen
+function set_rows(byte n)
+    ROWS = n
+    TEXT_ROWS = n - 2
+    STATUS_ROW = n - 1
+    PY_MAX = word(n) * 8 - 1
+end
+
+-- ide.cfg: the rows, as the first character (3 or 6)
+function rows_load()
+    if not file_exists("ide.cfg") then return end
+    byte h = file_open("ide.cfg", FILE_READ)
+    if h == FILE_ERROR then return end
+    if file_getc(h) == '6' then set_rows(60) end
+    file_close(h)
+end
+
+-- EXT 5: the other screen, kept in ide.cfg
+function rows_cmd()
+    if ROWS == 60 then set_rows(30) else set_rows(60) end
+    screen_init()
+    mouse_init()
+    scroll_to_cursor()
+    if hv_cur >= hv_top + TEXT_ROWS then hv_top = hv_cur - TEXT_ROWS + 1 end
+    redraw_all = true
+    string t = "30" .. chr(10)
+    if ROWS == 60 then t = "60" .. chr(10) end
+    byte h = file_open("ide.cfg", FILE_WRITE)
+    if h == FILE_ERROR then
+        set_msg("cannot write ide.cfg", C_ERR)
+        return
+    end
+    file_write(h, addr(t) + 1, len(t))
+    file_close(h)
 end
 
 -- EXT 9: the line marked / unmarked
@@ -4635,8 +4682,8 @@ function menu_key(word k)
 end
 
 -- the EXTEND letters: the menu commands they give
-string ext_keys_ = "nosbrfgcxvamkzyqwejptd-u90"
-byte ext_items[26] = {0, 1, 2, 13, 14, 10, 12, 5, 4, 6, 7, 8, 9, 21, 22, 24, 25, 28, 11, 27, 30, 33, 32, 34, 35, 36}
+string ext_keys_ = "nosbrfgcxvamkzyqwejptd-u905"
+byte ext_items[27] = {0, 1, 2, 13, 14, 10, 12, 5, 4, 6, 7, 8, 9, 21, 22, 24, 25, 28, 11, 27, 30, 33, 32, 34, 35, 36, 38}
 
 function ext_command(word c)
     byte i = 0
@@ -5005,10 +5052,10 @@ end
 -- The same box lists the recent files (File -> Recent files) and the
 -- functions of the file (Search -> Functions, EXT U).
 
-const BR_X = 14             -- the box: columns 14..65, rows 2..29
+const BR_X = 14             -- the box: columns 14..65, rows 2..28
 const BR_W = 52
 const BR_Y = 2
-const BR_ROWS = 25          -- entries shown
+const BR_ROWS = 24          -- entries shown
 const BR_MAX = 255
 far byte br_names[16320]    -- 64 bytes for each entry's name
 far byte br_len[255]
@@ -5824,7 +5871,8 @@ function row_centre(string t, byte colour)
     row_text(40 - len(t) / 2, t, colour)
 end
 
--- the Agon's figure, 48 x 64 pixels: 6 x 8 characters
+-- the Agon's figure, 48 x 64 pixels: 6 x 8 characters in mode 0; in
+-- mode 4 (pixels half as wide as high) every pixel twice: 12 x 8
 byte agon_fig[384] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -5893,36 +5941,52 @@ function splash(bool start)
     if v ~= "" then v = "v" .. v .. " - " end
     redraw_all = true
     redraw()
-    word g = 0
-    while g < 384 do
-        if g & 7 == 0 then
-            vdu(23)
-            vdu(131 + byte(g >> 3))
+    byte fw = 12
+    if ROWS == 60 then fw = 6 end
+    byte g = 0
+    while g < fw * 8 do
+        vdu(23)
+        vdu(131 + g)
+        byte j = 0
+        while j < 8 do
+            byte w = 0
+            byte f = 0
+            if fw == 6 then
+                w = agon_fig[word(g) * 8 + j]
+            else
+                f = agon_fig[word(g >> 1) * 8 + j]
+                if g & 1 == 0 then f = f >> 4 end
+            end
+            if f & 8 ~= 0 then w = 0xC0 end
+            if f & 4 ~= 0 then w = w | 0x30 end
+            if f & 2 ~= 0 then w = w | 0x0C end
+            if f & 1 ~= 0 then w = w | 0x03 end
+            vdu(w)
+            j += 1
         end
-        vdu(agon_fig[g])
         g += 1
     end
-    ag_top = 178
-    -- a box of rows 7..24, columns 18..61, over the editor
+    ag_top = 226
+    -- a box of rows 7..24, columns 16..63, over the editor
     byte r = 7
     while r <= 24 do
         build_text_row(r)
-        byte k = 18
-        while k <= 61 do
+        byte k = 16
+        while k <= 63 do
             rowc[k] = ' '
             rowa[k] = C_SPLASH * 2
             k += 1
         end
-        if r >= 8 and r <= 11 then logo_row("LZ80N", 30, byte(r - 8)) end
+        if r >= 8 and r <= 11 then logo_row("LZ80N", 33, byte(r - 8)) end
         if r >= 13 and r <= 16 then
-            logo_row("IDE", 36, byte(r - 13))
+            logo_row("IDE", 39, byte(r - 13))
         end
         if r >= 8 and r <= 15 then
-            -- the Agon's fighter: characters 131..178
+            -- the Agon's fighter: characters 131..226
             k = 0
-            while k < 6 do
-                rowc[21 + k] = 131 + (r - 8) * 6 + k
-                rowa[21 + k] = C_SPLASH * 2
+            while k < fw do
+                rowc[24 - fw / 2 + k] = 131 + (r - 8) * fw + k
+                rowa[24 - fw / 2 + k] = C_SPLASH * 2
                 k += 1
             end
         end
@@ -5982,6 +6046,7 @@ function load_script()
     end
 end
 
+rows_load()
 screen_init()
 kw_init()
 mouse_init()

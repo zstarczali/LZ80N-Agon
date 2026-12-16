@@ -4426,6 +4426,17 @@ function call_func(word e, word f, word alist)
     oi("ld a,(sh_reta)")
 end
 
+-- argument a of function f is a string in the buffer of the function that
+-- made it, and that one may be called again before f has used it (by a
+-- later argument or by f): it needs a place of its own
+function own_result(word a, word f) -> bool
+    if nk[a] == E_METHOD then return true end
+    if nk[a] ~= E_CALL then return false end
+    word g = lookup(n1[a])
+    if g == 0 or sk[g] ~= SK_FUNC then return false end
+    return nx[a] ~= 0 or reaches(f, g)
+end
+
 function call_args(word e, word f, word alist)
     byte kind = ps_kind
     word sv = ps_val
@@ -4468,6 +4479,12 @@ function call_args(word e, word f, word alist)
             oi("push hl")
         elseif pt == TY_STR then
             gen_str(a)
+            if own_result(a, f) and not failed then
+                word at_ = temp_str()
+                o_ins_lab("ld de,", at_, "")
+                oi("call rt_scopy")
+                o_ins_lab("ld hl,", at_, "")
+            end
             oi("push hl")
         else
             gen_for(a, pt)

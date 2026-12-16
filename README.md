@@ -7,7 +7,7 @@
 <p align="center"><em>The simplicity of Lua. The power of the eZ80.</em></p>
 
 <p align="center">
-  <img alt="version: 1.8.0" src="https://img.shields.io/badge/version-1.8.0-brightgreen">
+  <img alt="version: 1.8.1" src="https://img.shields.io/badge/version-1.8.1-brightgreen">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -23,7 +23,7 @@
   <a href="docs/manual-en.md"><img alt="manual: English" src="https://img.shields.io/badge/manual-English-0a7bbb"></a>
   <a href="docs/manual-hu.md"><img alt="kézikönyv: Magyar" src="https://img.shields.io/badge/k%C3%A9zik%C3%B6nyv-Magyar-0a7bbb"></a>
   <a href="docs/spec.md"><img alt="spec: 1.0" src="https://img.shields.io/badge/spec-1.0-0a7bbb"></a>
-  <a href="examples/"><img alt="examples: 26 programs" src="https://img.shields.io/badge/examples-26%20programs-2ea44f"></a>
+  <a href="examples/"><img alt="examples: 29 programs" src="https://img.shields.io/badge/examples-29%20programs-2ea44f"></a>
 </p>
 
 A statically typed, Lua-inspired language that compiles to native eZ80
@@ -32,7 +32,7 @@ VM, no garbage collector: the compiler writes a MOS executable (`.bin`)
 that runs in the eZ80's 24-bit ADL mode, so programs can be larger than
 64 KB.
 
-Status: **1.8.0** — a complete command-line compiler, and the same compiler
+Status: **1.8.1** — a complete command-line compiler, and the same compiler
 with an IDE on the Agon itself ([selfhost](selfhost/README.md)): typed
 variables, multi-dimensional arrays with initialisers, strings, `fixed`
 point and 32-bit math, structs and classes with inheritance, graphics
@@ -65,6 +65,7 @@ syntax highlighting and the manual built in. See
 compiler/        Rust compiler (lz80nc): lexer → parser → AST → checks + eZ80 codegen → assembler
 docs/spec.md     what 1.0 implements and the decisions behind it
 examples/        sample .lz80n programs
+tools/ac/        AC, the Agon Commander: a two-panel file manager in LZ80N
 benchmarks/      typical tasks timed on the Agon
 editors/vscode   VS Code extension: highlighting, errors on save, build + run in an emulator
 assets/          logos and icons
@@ -106,6 +107,7 @@ Examples:
 | `move.lz80n` | keyboard and joystick input, `at` |
 | `classes.lz80n` | structs, classes, methods, arrays of objects, by-reference params |
 | `text.lz80n` | text output: `print`, `write`, `at`, 16 inks |
+| `editor.lz80n` | a little text editor: 80 columns in 640 × 240 (8 × 8 letters of narrow pixels) or in 320 × 240 (a 4 × 8 font of its own), key events, files |
 | `layer2.lz80n` | graphics: gradient, lines, rectangles, `point()`, text and sprites over it |
 | `math.lz80n` | `fixed` point, `sin`/`cos`/`atan2`/`sqrt`, gravity, double buffering |
 | `palette.lz80n` | palette cycling animation |

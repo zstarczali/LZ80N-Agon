@@ -3106,6 +3106,9 @@ else
         lvdu(0)
         lvdu(0x89)
         lvdu(1)
+        -- the program starts in mode 0, as it would from MOS
+        lvdu(22)
+        lvdu(0)
         log_exec(name)
     elseif file_exists("ide.on") then
         log_exec(stage("ide"))
