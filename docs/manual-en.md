@@ -10,8 +10,16 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.7.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.8.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
+
+**New in 1.8.0:**
+
+* `sprite_picture(p, img)`: a sprite of any size from one picture (16.2)
+* pictures are compressed in the program, and the VDP unpacks them (16.1)
+* `sound_wave(ch, w)`: square, triangle, sawtooth or sine tones (17.1)
+* `~n` in a tune: notes that fade like a bell's (17.2)
+* `rt_mos_mode`: going back to the screen mode MOS was in (14.1)
 
 ---
 
@@ -71,7 +79,8 @@ lz80nc --export-selfhost /path/lz80n   # the compiler and the IDE for the Agon (
 ```
 
 Errors are reported as `file:line:column: error: message`. The compiler
-reports as many errors as it can find in one run.
+stops at the first syntax error; it reports the other errors (types,
+names) together.
 
 ### 1.3 Running
 
@@ -188,7 +197,9 @@ inside a method).
 
 **Built-in functions** (implemented by the compiler)
 
-`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing`
+`print` `write` `at` `ink` `cls` `border` `vsync` `pause` `frames` `key` `kempston` `any_key` `wait_key` `cpu_speed` `random` `seed` `memory` `addr` `dma_copy` `dma_fill` `plot` `point` `hline` `layer2_clear` `layer2_flip` `sprite_load` `sprite_picture` `ay_write` `note_period` `abs` `min` `max` `clamp` `sqrt` `sin` `cos` `atan2` `round` `len` `sub` `find` `val` `asc` `chr` `str` `upper` `lower` `draw_image` `draw_image_part` `image_width` `image_height` `layer2_mode` `layer2_width` `layer2_height` `sample_play` `sample_loop` `sample_stop` `sample_playing` `music_play` `music_once` `music_stop` `music_playing` `nextreg` `port`
+
+(`nextreg` and `port` are only reserved: they do nothing on the Agon.)
 
 **Standard library names** (functions, types and constants written in LZ80N).
 They are reserved in **every** program, even one that does not use the
@@ -199,16 +210,18 @@ module, so a name never changes meaning when a program starts to use it:
 | sprite | `Sprite` `sprite` `sprites_visible` `sprites_hardware` `sprite_collision` |
 | graphics | `layer2_visible` `rgb` `vline` `line` `rect` `fill_rect` `circle` `fill_circle` `ellipse` `fill_ellipse` `triangle` `fill_triangle` `layer2_scroll` `band_scroll` `vdu_batch` `vdu_flush` `vdp_sync` `TRANSPARENT` `L2_256` `L2_320` `L2_640` `L2_200` |
 | palette | `palette` `palette9` `palette_select` `rgb9` `PAL_LAYER2` `PAL_SPRITES` `PAL_TEXT` (and the other `PAL_` names) |
-| sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` |
+| sound | `sound_reset` `sound_mix` `tone` `noise` `volume` `sound_off` `beep` `play` `play_loop` `playing` `sound_tick` `sound_wave` |
 | file | the names starting with `file_` and `FILE_` |
+| copper | `copper_begin` `copper_wait` `copper_move` `copper_start` `copper_stop` (reserved, not available on the Agon) |
 
 Names starting with **`snd_`** are reserved for the sound module's internal
 variables and functions, names starting with **`l2_`** for the graphics
 module's helpers.
 
-**Built-in constants** (they already exist, so declaring them again is an
-error): `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
-`NOT_FOUND`.
+**Built-in constants** (they already exist, so declaring them again as
+globals is an error): `BLACK` … `WHITE`, `BRIGHT_BLACK` … `BRIGHT_WHITE`, `KEY_…`, `JOY_…`,
+`NOT_FOUND`, `MHZ_3` `MHZ_7` `MHZ_14` `MHZ_28` (for `cpu_speed`),
+`TARGET_AGON`, `TARGET_NEXT`.
 
 **One namespace.** Functions, types and global variables share one set of
 names: a variable cannot have the name of a function or a type.
@@ -359,7 +372,8 @@ word table[] = {N * 100, N * 200}         -- constant expressions are fine
 * **Local** arrays (inside a function): the values are copied in (one
   `LDIR`) every time the declaration runs, so each call starts with the
   original table.
-* Arrays of structs cannot have an initialiser yet.
+* Arrays of structs take one `{...}` list per element, also of constants
+  (8.3).
 
 ### 4.6 Conversions (casts)
 
@@ -420,8 +434,9 @@ Compound assignments: `+=  -=  *=  /=  %=  &=  |=  <<=  >>=`.
 * **Signedness**: an operation is signed if any operand or the destination
   is signed.
 * **Division** truncates toward zero; `%` has the sign of the dividend.
-  Division by a constant 0 is a compile error. At run time, `x / 0` gives
-  65535.
+  Division by a constant 0 is a compile error. At run time, an unsigned
+  `x / 0` gives the largest value (255 in 8 bits, 65535 in 16); the result
+  of a signed one is of no use.
 * Shifts: `>>` is arithmetic (keeps the sign) for signed types and logical
   for unsigned types.
 
@@ -563,9 +578,12 @@ p.speed.x = -1
 
 * Fields are stored **packed**, in declaration order, without padding.
 * A struct variable owns its memory. `a = b` copies the whole struct.
-* Default values (`= 100`) must be constants. They are stored each time the
+* Default values (`= 100`) must be integer constants, and only `byte`,
+  `sbyte`, `word`, `sword` and `long` fields can have one: set the others in
+  `init` (8.3) or in a `{...}` list. They are stored each time the
   declaration runs: globals at that point in the main program, locals every
-  time the block is entered.
+  time the block is entered. An ordinary array of structs with defaults can
+  have at most 16 elements (a `far` array any number, 19.1).
 
 ### 8.2 Classes
 
@@ -879,7 +897,8 @@ print("x =", x, "fixed:", 1.5, "ok:", true)
 ```
 
 * `print` and `write` accept numbers, `fixed` values, `bool` values and
-  strings. Characters below 32 or above 126 are shown as `?`.
+  strings. `\n` starts a new line; the other characters below 32, and those
+  above 126 (accented letters too), are shown as `?`.
 * A line longer than the screen continues on the next line. At the bottom
   of the screen the text scrolls up.
 * Colours: `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` (0–7) and
@@ -969,6 +988,11 @@ them it starts in a 64-colour graphics mode. A colour is an 8-bit
 `RRRGGGBB` value (`rgb(r, g, b)`); the VDP shows its top two bits of red and
 green and both bits of blue (RRGGBB). `TRANSPARENT` (`$E3`) draws black.
 
+The compiler looks for the names in the text of the program, comments
+included: the words `point`, `rect`, `circle`, `sprite` or `palette`
+anywhere (even in a name like `points`) bring their module in, and the
+graphics and sprite ones switch a text program to the graphics mode.
+
 | Call | Description |
 |------|-------------|
 | `layer2_clear(c)` | fill the screen with colour `c` |
@@ -1047,6 +1071,20 @@ word h = layer2_height()   -- 192, 240 or 200
   row.
 * Changing the mode clears the screen.
 * All modes have the 64 colours; the Agon has no mode with more.
+* A program that uses `layer2_flip` leaves the screen double-buffered when
+  it ends: MOS then writes into the hidden buffer, and only the cursor is
+  seen. Go back to the mode MOS was in, which the runtime keeps in
+  `rt_mos_mode`, as the last thing the program does:
+
+```lua
+vdu_batch(false)
+asm
+    ld a,22                 ; VDU 22,mode
+    call rt_vdu
+    ld a,(rt_mos_mode)
+    call rt_vdu
+end
+```
 
 The example `hires.lz80n` switches between the two wide modes.
 
@@ -1114,6 +1152,17 @@ while true do
 end
 ```
 
+Three more things that keep the picture steady:
+
+* Send the sprite moves **before** `layer2_flip()`. After it the VDP is busy
+  with them just as the first lines of the picture go out, and the top row
+  can flicker.
+* Move everything by a fixed step every frame. A step measured from the time
+  of the last picture (1 or 2 frames) looks uneven.
+* Send the pictures at the start, behind a loading screen: drawing one just
+  below the screen uploads it, e.g. `draw_image_part(img, 0, 240, 0, 0, 1, 1)`.
+  Otherwise its first use stops the game for a moment.
+
 With this the shooter went from 30 to 57–60 pictures a second and the
 christmas demo from 30 to 58–60. `examples/fps.lz80n` measures set-ups
 with and without batching (B).
@@ -1172,7 +1221,8 @@ is relative to the source file.
 
 * `.png`: the image (width and height multiples of 16) is cut into 16 × 16
   sprite patterns, left to right and top to bottom, at most 64 patterns.
-  Transparent pixels (alpha < 128) stay transparent.
+  Transparent pixels (alpha < 128) stay transparent. The patterns are in
+  the 64 KB data segment, 256 bytes each (64 of them: 16 KB).
 * `.spr`: raw 8-bit `RRRGGGBB` sprite patterns (256 bytes each, `$E3`
   transparent).
 * `.wav`: a sample (17.3).
@@ -1200,6 +1250,11 @@ const LOGO_H = image_height(logo)
   format, which it copies about 2-3 times faster. So cut big backgrounds
   into opaque and transparent parts, as `examples/christmas.lz80n` does
   (its ground and the lower parts of its mountains and hills).
+* The pixels are **compressed** in the program when that makes them smaller
+  (flat, drawn pictures shrink a lot: one game went from 407 to
+  200 KB). Nothing changes in the source: the picture goes to the VDP
+  compressed, and the VDP unpacks it on its first use. The compiler on the
+  Agon stores the pictures uncompressed.
 * `image_width` and `image_height` are constants.
 
 **Tiles from one picture.** `draw_image_part(img, x, y, sx, sy, w, h)`
@@ -1268,8 +1323,9 @@ sprite[1].update()                 -- send the changed fields to the VDP
   over the graphics and the text; a higher number is over a lower one.
   They need VDP 2.13.1 or newer (2.16.0 is best: with 2.15.0 a firmware
   update can crash while a hardware sprite is on); an older VDP keeps them
-  as software sprites. Very many sprites on one line (well over 100)
-  can upset the picture.
+  as software sprites. The VDP has little time for a line: many sprites side
+  by side on the same lines can make the picture shake. Make a big figure
+  one sprite with `sprite_picture` (below), not a block of 16 × 16 ones.
 * `sprites_hardware(false)` switches to **software sprites**, which the
   VDP draws into the picture (and `sprites_hardware(true)` back); it
   changes the sprites defined so far and the ones defined later.
@@ -1299,6 +1355,29 @@ sprite[1].update()                 -- send the changed fields to the VDP
   first time it is used; after that it costs nothing extra.
 * The `palette` field exists and is not used.
 
+**Big sprites.** `sprite_picture(p, img)` makes a whole picture pattern `p`
+(0–63), so one sprite can be of any size up to 255 × 255:
+
+```lua
+asset sleigh0 = image("assets/sleigh0.png")     -- 128 x 48
+asset sleigh1 = image("assets/sleigh1.png")     -- the second step
+
+sprite_picture(0, sleigh0)
+sprite_picture(1, sleigh1)
+sprite[1].position(60, 40)
+sprite[1].show(0)                               -- show(1): the other step
+```
+
+* On every line of the screen it costs the VDP one sprite. A sleigh of
+  8 × 3 small sprites made the picture shake on the hardware; as one big
+  sprite it does not, and the program sends one move instead of 24.
+* Transparent PNG pixels stay transparent.
+* `mirror_x`, `mirror_y`, `rotate` and `scale` have no effect on it, and
+  `overlaps` and `sprite_collision` still take it for a 16 × 16 square:
+  compare rectangles in your own code.
+* Do not draw the same picture with `draw_image` too when it has no
+  transparent pixel: the VDP's native format cannot be a sprite.
+
 ### 16.3 Collision detection
 
 ```lua
@@ -1326,7 +1405,8 @@ See `examples/sprites.lz80n`: a class that controls sprites.
 ## 17. Sound and music
 
 The sound module uses **9 channels** of the VDP's audio system (channels
-0–8): square waves for tones and noise for effects. For the tune notation
+0–8): square waves (or another waveform, `sound_wave`) for tones and noise
+for effects. For the tune notation
 and the note numbers, three groups of three channels are handled like three
 sound chips: channels 0–2, 3–5 and 6–8.
 
@@ -1346,6 +1426,7 @@ sound_off(6)
 | `tone(ch, period)` | square wave; frequency = 109375 / period Hz (period 1–4095) |
 | `noise(ch, period)` | noise, period 0–31 (one noise setting per group of three channels) |
 | `volume(ch, v)` | volume 0–15 |
+| `sound_wave(ch, w)` | the waveform of the channel's tones: 0 square (the default), 1 triangle, 2 sawtooth, 3 sine |
 | `sound_off(ch)` | silence a channel and stop its tune |
 | `sound_reset()` | silence everything |
 | `note_period(n)` → word | the period of note `n` |
@@ -1354,6 +1435,10 @@ sound_off(6)
 
 Notes are numbered `n = octave × 12 + semitone`: C4 = 48, A4 = 57 (440 Hz),
 C5 = 60.
+
+`sound_wave` is for `tone`, `beep` and tunes, and stays until it is changed.
+A triangle or a sine is softer than a square at the same volume. The volumes
+are logarithmic: 12 is much quieter than 15.
 
 A falling "laser" sound, updated every frame:
 
@@ -1388,6 +1473,7 @@ Tunes use a notation similar to BASIC's `PLAY` command:
 | `>` `<` | one octave up / down |
 | `l10` | default note length in frames (default 10; 60 frames = 1 second) |
 | `v12` | volume 0–15 (default 12) |
+| `~4` | fade: the volume of every note drops by 1 every 4 frames (`~0`, the default: held) |
 
 Spaces and other characters are ignored. The last frame of each note is
 silent, so repeated notes are heard separately.
@@ -1397,6 +1483,20 @@ LZ80N steps all channels once for every frame that has passed; it runs in
 `vsync()` (and in `pause` and `wait_key`, which call it), because the VDP's
 command stream cannot be used from an interrupt. A game that calls
 `vsync()` every frame therefore hears its music without gaps.
+
+**A music box.** A soft waveform and fading notes sound like a bell:
+
+```lua
+for ch = 0, 2 do sound_wave(byte(ch), 1) end    -- triangles
+play(0, "v15~4 o5 l16 e e e32 e e e32 e g c24 d8 e64")
+play(1, "v12~5 o3 l32 c g c g c g c g")
+play(2, "v11~4 o4 l16 r e r g r e r g r e r g r e r g")
+```
+
+Give the voices the same waveform and similar fades, and keep the
+accompaniment quieter than the melody. A long song goes in phrases, as a tune
+is at most 255 characters: start the next phrase on every channel when
+`playing(0)` is false.
 
 See `examples/sound.lz80n`.
 
@@ -1601,8 +1701,8 @@ It is part of a program when it uses a name starting with `file_` or
 ```lua
 byte h = file_open("scores.txt", FILE_WRITE)
 if h ~= FILE_ERROR then
-    string line = "hiscore " .. str(score) .. chr(10)
-    file_write(h, addr(line) + 1, len(line))   -- a string's bytes follow its length
+    string text = "hiscore " .. str(score) .. chr(10)
+    file_write(h, addr(text) + 1, len(text))   -- a string's bytes follow its length
     file_close(h)
 end
 
@@ -1643,6 +1743,9 @@ end
   `asm` block may use `AF BC DE HL IX IY` and the shadow registers.
 * It must keep `SP` and the stack balanced, must leave `MB` at `$04`, and
   must not change the interrupt mode.
+* With `vdu_batch(true)` call `vdu_flush()` first, or write with
+  `call rt_vdu` (A = the byte): `rst.lis $10` would overtake the collected
+  commands.
 * Use local labels (`.loop`) or unique names.
 * The peephole optimiser never changes `asm` blocks.
 
@@ -1694,10 +1797,11 @@ are in `benchmarks/README.md`.
    segment) and the stack is set up in the data segment.
 3. The MOS system variables and keyboard map are found, the text cursor is
    switched off, the ink is white and the screen is cleared.
-4. `far` arrays without initialisers are cleared; a program that uses
-   graphics switches to its screen mode.
+4. `far` arrays without initialisers are cleared, and the frame interrupt is
+   installed when there is one (its handler can run before the main program
+   has set the global variables: they are 0 until then).
 5. The library modules used by the program are initialised (sound,
-   sprites …), and the frame interrupt is installed when there is one.
+   sprites …); a program that uses graphics switches to its screen mode.
 6. The main program runs.
 
 When the main program ends (or calls `file_run`), the frame interrupt is
@@ -1712,7 +1816,7 @@ $04xxxx         startup code and runtime library
                 16-bit addresses), then the 4 KB stack
                 the main program and the functions (24-bit code: may go
                 past $050000)
-after the code  pictures (RGBA2222 pixels) and far arrays
+after the code  pictures (often compressed), samples, music and far arrays
 $0AF000         kept for file_run (the loader of the next program)
 ```
 
@@ -1725,7 +1829,7 @@ rest of the memory up to `$0AF000`.
 Some libraries are written in LZ80N itself (sprites, graphics shapes,
 palettes, sound, files). They are compiled in only when the program uses
 them, so an unused library costs no memory. Functions the program never
-calls are left out too.
+calls are left out too (the methods of its classes stay).
 
 ### 22.4 The compiler
 
@@ -1746,6 +1850,9 @@ Not supported yet:
 * more than 64 KB of variables, strings and the stack together (big tables,
   strings and arrays of structs belong in `far` arrays, 19.1)
 * `.pt3` music in the compiler on the Agon (the IDE); `lz80nc` takes it
+* compressed pictures in the compiler on the Agon: it stores them as they are
+* interlaced PNG files, and initialiser lists of more than 4096 values, in
+  the compiler on the Agon
 
 Planned: an intermediate representation and register allocation in the
 code generator (a register cache in the optimiser already drops the loads
@@ -1761,13 +1868,14 @@ of values that are still in a register).
 |----------|---------|
 | `print`, `write`, `at`, `ink`, `cls` | 11 |
 | `key`, `kempston`, `any_key`, `wait_key` | 12 |
-| `vsync`, `pause`, `frames`, `random`, `seed` | 13 |
-| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `band_scroll`, `vdu_batch`, `vdu_flush`, `vdp_sync`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb` | 14 |
+| `vsync`, `pause`, `frames`, `random`, `seed`, `border`, `cpu_speed` | 13 |
+| `layer2_clear`, `layer2_flip`, `layer2_mode`, `layer2_width`, `layer2_height`, `layer2_scroll`, `band_scroll`, `vdu_batch`, `vdu_flush`, `vdp_sync`, `plot`, `point`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `circle`, `fill_circle`, `ellipse`, `fill_ellipse`, `triangle`, `fill_triangle`, `rgb`, `layer2_visible` | 14 |
 | `draw_image`, `draw_image_part`, `image_width`, `image_height` | 14, 16 |
-| `palette`, `palette9`, `rgb9` | 15 |
-| `sprite_load`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
-| `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `note_period`, `ay_write` | 17 |
+| `palette`, `palette9`, `palette_select`, `rgb9` | 15 |
+| `sprite_load`, `sprite_picture`, `sprites_visible`, `sprites_hardware`, `sprite[n]`, `sprite_collision` | 16 |
+| `beep`, `tone`, `noise`, `volume`, `sound_off`, `sound_reset`, `play`, `play_loop`, `playing`, `sound_wave`, `note_period`, `ay_write` | 17 |
 | `sample_play`, `sample_loop`, `sample_stop`, `sample_playing` | 17.3 |
+| `music_play`, `music_once`, `music_stop`, `music_playing` | 17.4 |
 | `memory[]`, `addr`, `dma_copy`, `dma_fill`, `far` arrays | 19 |
 | `file_open`, `file_close`, `file_read`, `file_write`, `file_getc`, `file_seek`, `file_pos`, `file_size`, `file_exists`, `file_delete`, `file_opendir`, `file_readdir`, `file_exec`, `file_run` | 19.2 |
 | `len`, `sub`, `find`, `val`, `str`, `asc`, `chr`, `upper`, `lower` | 9 |

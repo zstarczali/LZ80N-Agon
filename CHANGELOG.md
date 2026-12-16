@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.8.0 — 2026-12-16
+
+* Big sprites: `sprite_picture(p, img)` makes a whole picture (up to
+  255 × 255) a sprite pattern. One sprite instead of a block of 16 × 16
+  ones: a sleigh of 8 × 3 small sprites made the picture shake on the
+  hardware, one big sprite does not.
+* Compressed pictures: `lz80nc` packs the pixels of every `image(...)` with
+  the VDP's own compression when that makes them smaller, and the VDP
+  unpacks them on their first use. Nothing changes in the source;
+  one game went from 407 to 200 KB. (The compiler on the Agon
+  stores the pictures as they are.)
+* Sound: `sound_wave(ch, w)` sets the waveform of a channel's tones
+  (square, triangle, sawtooth, sine), and `~n` in a tune makes its notes
+  fade like a bell's.
+* The runtime keeps the screen mode MOS was in (`rt_mos_mode`), so a
+  double-buffered program can go back to it at its end.
+* `tools/agon_send.py`: waits a little after every block (`--pause`), takes
+  `recv`'s quick repeated requests, and says what to do when console mode
+  on the Agon spoils a transfer ("Max errors").
+* Fixed: `sample_playing()` turned false a sixth of the sample too early.
+* The manuals were checked against the compiler from start to end and
+  corrected; they cover all of this, with more on steady pictures at 60 FPS.
+
 ## 1.7.0 — 2026-12-15
 
 * Tracker music on the Agon: `asset m = "file.pt3"` (ProTracker 3 /

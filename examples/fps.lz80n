@@ -1,6 +1,6 @@
 -- fps.lz80n -- how many pictures a second: a meter for the real Agon
 --
--- At the start it measures ten set-ups by itself (about 2 seconds
+-- At the start it measures twelve set-ups by itself (about 2 seconds
 -- each) and shows a table; then the boxes and sprites can be changed by
 -- hand.
 --

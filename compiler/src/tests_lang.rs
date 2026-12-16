@@ -576,6 +576,7 @@ fn write_test_wav(name: &str, n: usize) -> (PathBuf, Vec<u8>) {
     (path, want)
 }
 
+// 40000 bytes at 8000 Hz: 5 s, 300 frames
 #[test]
 fn run_samples() {
     let (path, want) = write_test_wav("boom.wav", 40000);
@@ -587,7 +588,7 @@ sample_play(boom)
 write(sample_playing(), " ")
 pause(240)
 write(sample_playing(), " ")
-pause(20)
+pause(70)
 print(sample_playing())
 sample_loop(boom)
 pause(300)
@@ -2541,6 +2542,34 @@ vsync()
     assert!(vol(8).is_some());
 }
 
+/// sound_wave and the fade of a tune's notes (~n): a sine on channel 0,
+/// every note's volume dropping every 2 frames, held again after `~0`
+#[test]
+fn run_sound_wave_and_fade() {
+    let src = r#"
+sound_wave(0, 3)
+play(0, "v15~2 c20 ~0 e20")
+for i = 1, 50 do vsync() end
+"#;
+    let (bin, syms) = build_opts("r_snd_fade", src, false).unwrap();
+    let mut m = machine(&bin, &syms, &[]);
+    m.run(2_000_000_000).unwrap();
+    let ch0: Vec<&Vec<u8>> = m.vdp.audio.iter().map(|(_, c)| c).filter(|c| c[0] == 0).collect();
+    assert!(ch0.iter().any(|c| c[1] == 4 && c[2] == 3), "a sine: {ch0:?}");
+    // both notes' pitches go out (a sine is a tone, not the noise)
+    // (C4 = 261 Hz, E4 = 330 Hz; the period's two registers are written
+    // one by one, so a value between them may go out too)
+    let freqs: Vec<u16> = ch0.iter().filter(|c| c[1] == 3).map(|c| c[2] as u16 | (c[3] as u16) << 8).collect();
+    assert!(freqs.iter().any(|f| f.abs_diff(261) <= 3), "c: {freqs:?}");
+    assert!(freqs.iter().any(|f| f.abs_diff(330) <= 3), "e: {freqs:?}");
+    // the volumes sent: the first note fades step by step, the second is held
+    let vols: Vec<u8> = ch0.iter().filter(|c| c[1] == 2).map(|c| c[2]).collect();
+    let top = vols.iter().position(|&v| v == 127).expect("the note starts at full volume");
+    let falling = vols[top..].windows(2).take_while(|w| w[1] < w[0]).count();
+    assert!(falling >= 6, "the note fades: {vols:?}");
+    assert!(vols.len() < 16, "the second note is held: {vols:?}");
+}
+
 #[test]
 fn run_sound_play_and_beep() {
     let src = r#"
@@ -2872,6 +2901,38 @@ end
     assert!(count(&[23, 27, 0x26]) <= 3, "adds: {}", count(&[23, 27, 0x26]));
     // frame 0 is the blank bitmap of the definition
     assert!(count(&[23, 27, 10, 1]) >= 25 && count(&[23, 27, 10, 2]) >= 25);
+}
+
+#[test]
+fn sprite_pictures() {
+    // sprite_picture(p, img): pattern p is the whole picture (32x16 here),
+    // one VDP bitmap uploaded once as RGBA2222 (format 1), the sprite's frame
+    let png = write_test_png("pic.png");
+    let src = format!(
+        r#"
+asset s = "{0}"
+asset big = image("{0}")
+layer2_mode(L2_320)
+sprite_load(0, s)
+sprite_picture(5, big)
+sprites_visible(true, false)
+sprite[1].position(100, 50)
+for i = 1, 6 do
+    sprite[1].show(byte(5 - (i % 2) * 5))
+    vsync()
+    layer2_flip()
+end
+"#,
+        png.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+    );
+    let (_, m) = run_with("r_pic", &src, |_| {}).unwrap();
+    let st = &m.vdp.stream;
+    let count = |pat: &[u8]| st.windows(pat.len()).filter(|w| *w == pat).count();
+    // the picture's buffer ($5000): cleared and written once, a 32x16 bitmap
+    assert_eq!(count(&[23, 0, 0xA0, 0x00, 0x50, 2]), 1);
+    assert_eq!(count(&[23, 27, 0x21, 32, 0, 16, 0, 1]), 1);
+    // added to the sprite as a frame (VDU 23,27,&26,buf;) once
+    assert_eq!(count(&[23, 27, 0x26, 0x00, 0x50]), 1);
 }
 
 #[test]
@@ -3281,7 +3342,8 @@ fn sendhex_writes_a_file_as_hex() {
     }
     let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
     let rows: Vec<String> = hex.as_bytes().chunks(64).map(|r| String::from_utf8(r.to_vec()).unwrap()).collect();
-    let want = format!("#SENDHEX 77\n{}\n#END {:08X}\n", rows.join("\n"), !c);
+    // (the first line is for the user)
+    let want = format!("sendhex: DATA.BIN (77)\n#SENDHEX 77\n{}\n#END {:08X}\n", rows.join("\n"), !c);
     assert_eq!(m.printed, want);
 }
 
@@ -3326,3 +3388,36 @@ print("end")
     assert!(ay_regs(&m, &syms)[0][8..11].iter().all(|&v| v == 0), "silent after music_once");
     assert_eq!(ay_regs(&m, &syms)[0][7], 0x3F);
 }
+
+/// The VDU commands a picture costs (the VDP runs about 110 a frame at 60
+/// FPS): a report, `cargo test --release vdu_commands_per_frame -- --ignored --nocapture`.
+#[test]
+#[ignore = "a report"]
+fn vdu_commands_per_frame() {
+    for (name, keys) in [("christmas", Vec::<u8>::new())] {
+        let src = std::fs::read_to_string(examples().join(format!("{name}.lz80n"))).unwrap();
+        let (bin, syms) = build_opts(name, &src, false).unwrap();
+        let mut m = machine(&bin, &syms, &[]);
+        m.run_frames(60).unwrap();
+        for k in keys {
+            m.press(k);
+            m.run_frames(2).unwrap();
+            for i in 0..16 {
+                m.poke(crate::agon_emu::KBMAP + i, 0);
+            }
+            m.run_frames(60).unwrap();
+        }
+        m.run_frames(60).unwrap();
+        let (r0, s0) = (m.vdp.runs, m.vdp.swaps);
+        let k0 = m.vdp.run_kinds.clone();
+        m.run_frames(120).unwrap();
+        let (r, s) = (m.vdp.runs - r0, m.vdp.swaps - s0);
+        eprintln!("{name}: {} commands a picture ({} pictures in 120 frames)", r / s.max(1), s);
+        let mut by: Vec<_> = m.vdp.run_kinds.iter().map(|(k, v)| (v - k0.get(k).copied().unwrap_or(0), *k)).filter(|x| x.0 > 0).collect();
+        by.sort_by(|a, b| b.cmp(a));
+        for (n, k) in by.iter().take(12) {
+            eprintln!("    {k:?}: {:.1}", *n as f64 / s.max(1) as f64);
+        }
+    }
+}
+

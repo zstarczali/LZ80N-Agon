@@ -62,6 +62,9 @@ byte snd_pos[9]
 byte snd_oct[9]
 byte snd_dur[9]
 byte snd_vol[9]
+byte snd_dec[9]           -- ~n: a note's volume drops by 1 every n frames (0: held)
+byte snd_dc[9]            -- frames to the next drop
+byte snd_cv[9]            -- the sounding note's volume
 byte snd_buf[2304]        -- 9 x 256: a copy of each channel's tune
 
 -- silence everything and stop all tunes
@@ -135,9 +138,31 @@ function play(byte ch, string tune)
     snd_oct[ch] = 4
     snd_dur[ch] = 10
     snd_vol[ch] = 12
+    snd_dec[ch] = 0
     snd_timer[ch] = 0
     sound_mix(ch, true, false)
     snd_mode[ch] = 2
+end
+
+-- the waveform of a channel's tone: 0 square (the default), 1 triangle,
+-- 2 sawtooth, 3 sine
+byte snd_wch
+byte snd_ww
+function sound_wave(byte ch, byte w)
+    snd_wch = ch
+    snd_ww = w & 3
+    asm
+            ld a,(g_snd_wch)
+            ld e,a
+            ld d,0
+            ld hl,rt_snd_tw
+            add hl,de
+            ld a,(g_snd_ww)
+            ld (hl),a
+            ld hl,rt_snd_lw         ; sent again at the next change
+            add hl,de
+            ld (hl),$FE
+    end
 end
 
 function play_loop(byte ch, string tune)
@@ -188,7 +213,7 @@ function sound_tick()
             jr c,.expired
             dec (hl)
             cp 2                    ; a short gap at the end of each tune note
-            jr nz,.next
+            jp nz,.decay
             ld a,c
             cp 2
             jr c,.next
@@ -222,6 +247,36 @@ function sound_tick()
             cp 9
             jp c,.chan
             jp .out
+
+; a tune's note fades (~n): its volume drops by 1 every n frames
+.decay:
+            ld a,c
+            cp 2
+            jp c,.next              ; (a beep: held)
+            ld hl,g_snd_dec
+            call .ix
+            ld a,(hl)
+            or a
+            jp z,.next
+            ld b,a
+            ld hl,g_snd_dc
+            call .ix
+            dec (hl)
+            jp nz,.next
+            ld (hl),b
+            ld hl,g_snd_cv
+            call .ix
+            ld a,(hl)
+            or a
+            jp z,.next
+            dec (hl)
+            ld e,(hl)
+            ld a,(g_snd_chip)
+            ld d,a
+            ld a,(g_snd_v)
+            add a,8
+            call rt_ay_write
+            jp .next
 
 ; HL += channel
 .ix:
@@ -367,6 +422,9 @@ function sound_tick()
             ld a,c
             cp 'r'
             jr nz,.tone
+            ld hl,g_snd_cv          ; (no fading in a rest)
+            call .ix
+            ld (hl),0
             call .silence
             jr .settime
 .tone:
@@ -399,6 +457,15 @@ function sound_tick()
             ld hl,g_snd_vol
             call .ix
             ld e,(hl)
+            ld hl,g_snd_cv          ; the fade starts from it
+            call .ix
+            ld (hl),e
+            ld hl,g_snd_dec
+            call .ix
+            ld b,(hl)               ; (.ix changes A)
+            ld hl,g_snd_dc
+            call .ix
+            ld (hl),b
             ld a,(g_snd_chip)
             ld d,a
             ld a,(g_snd_v)
@@ -461,6 +528,16 @@ function sound_tick()
             ld (hl),b
             jp .sl
 .c4:
+            cp '~'
+            jr nz,.c5
+            ld e,0
+            call .num
+            ld b,a
+            ld hl,g_snd_dec
+            call .ix
+            ld (hl),b
+            jp .sl
+.c5:
             cp 'v'
             jp nz,.sl
             ld e,12
@@ -1272,7 +1349,7 @@ pub const LIBRARY_NAMES: &[(&str, &[&str])] = &[
         "sound",
         &[
             "sound_reset", "sound_mix", "tone", "noise", "volume", "sound_off", "beep", "play",
-            "play_loop", "playing", "sound_tick",
+            "play_loop", "playing", "sound_tick", "sound_wave",
         ],
     ),
 ];

@@ -60,6 +60,7 @@ const FUNCTIONS = {
     rgb9: ['rgb9(r, g, b) -> word', '9-bit colour: r, g, b 0–7.', 15],
   // 16 sprites
   sprite_load: ['sprite_load(first, asset)', 'Upload the 16x16 patterns of a PNG asset to the VDP, starting at pattern `first`.', 16],
+  sprite_picture: ['sprite_picture(p, img)', 'Make a whole picture (`asset img = image("file.png")`, at most 255x255) pattern `p` (0-63): one sprite of any size.', 16],
   sprites_visible: ['sprites_visible(on, over_border)', 'Turn the sprites on or off (`over_border` is not used).', 16],
   sprites_hardware: ['sprites_hardware(on)', 'Hardware sprites (the default: the VDP puts them on the picture as it sends it out, no drawing cost; VDP 2.13.1+) or software sprites, for the sprites defined so far and later.', 16],
   sprite_collision: ['sprite_collision() -> bool', 'Do any two visible sprites overlap (their 16 << scale squares)? Find the pair with `sprite[a].overlaps(sprite[b])`.', 16],
@@ -72,8 +73,9 @@ const FUNCTIONS = {
   sound_reset: ['sound_reset()', 'Silence everything.', 17],
   sound_mix: ['sound_mix(ch, tone_on, noise_on)', 'Turn the tone and noise of a channel on or off.', 17],
   sound_tick: ['sound_tick()', 'The sound driver (run by `vsync()`).', 17],
-  play: ['play(ch, "music")', 'Play a PLAY-style tune once, in the background (e.g. `"o4 l8 c e g >c"`).', 17],
+  play: ['play(ch, "music")', 'Play a PLAY-style tune once, in the background (e.g. `"o4 l8 c e g >c"`). `~4`: the notes fade, 1 volume step every 4 frames.', 17],
   play_loop: ['play_loop(ch, "music")', 'Play a PLAY-style tune in a loop, in the background.', 17],
+  sound_wave: ['sound_wave(ch, w)', 'The waveform of the channel\'s tones: 0 square (default), 1 triangle, 2 sawtooth, 3 sine.', 17],
   playing: ['playing(ch) -> bool', 'Is a beep or tune still playing.', 17],
   note_period: ['note_period(n) -> word', 'Tone period of note `n` = octave × 12 + semitone (A4 = 57 = 440 Hz).', 17],
   ay_write: ['ay_write(group, reg, value)', 'Write a sound register directly (group 0–2, register 0–10).', 17],

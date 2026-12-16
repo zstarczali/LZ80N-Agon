@@ -208,7 +208,9 @@ print(image_width(land), image_height(land))
     );
     let px = syms["a_land_px"];
     assert!(px > syms["__stack_top"], "the pixels are after the data segment: {px:#x}");
-    assert!(bin.len() > 256 * 192, "the picture is in the program");
+    // the picture is in the program, compressed (the VDP unpacks it)
+    assert!(bin.len() > 4096, "the picture is in the program");
+    assert!(bin.len() < 256 * 192, "the picture is compressed");
     assert!(syms.contains_key("rt_draw_part"));
 }
 

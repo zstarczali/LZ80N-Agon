@@ -257,6 +257,8 @@ rt_agon_init:
     ld a,$08                ; mos_sysvars -> IX(U)
     call rt_mos
     ld.lil (rt_sysvars),ix
+    ld.lil a,(ix+$27)       ; sysvar_scrMode: the mode MOS was in (before
+    ld (rt_mos_mode),a      ; the program changes it)
     ld a,$1E                ; mos_getkbmap -> IX(U)
     call rt_mos
     ld.lil (rt_kbmap),ix
@@ -1789,6 +1791,29 @@ pub const SPR: &str = r#"
 ; ---- sprites (VDP) ----
 SPR_BLANK equ $3FFF         ; a 16x16 transparent bitmap: sprites with no pattern
 
+; A = pattern, HL = an image descriptor: the pattern is that picture, of
+; any size (sprite_picture); uploaded on first use as an RGBA2222 bitmap.
+; Mirroring, rotation and scaling do not apply to it.
+rt_sprite_picture:
+    and 63
+    ex de,hl
+    ld l,a
+    ld h,0
+    add hl,hl
+    push hl
+    ld bc,rt_spr_img
+    add hl,bc
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    pop hl
+    ld bc,rt_spr_pat        ; (a loaded pattern: not 0)
+    add hl,bc
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    ret
+
 ; A = first pattern, HL = RGBA2222 data (256 bytes a pattern), D = count
 rt_sprite_upload:
     ld b,a
@@ -1809,6 +1834,17 @@ rt_sprite_upload:
     ld (hl),e
     inc hl
     ld (hl),d
+    ld l,b                  ; not a picture
+    ld h,0
+    add hl,hl
+    push bc
+    ld bc,rt_spr_img
+    add hl,bc
+    pop bc
+    xor a
+    ld (hl),a
+    inc hl
+    ld (hl),a
     ld l,b                  ; no variant uploaded yet
     ld h,0
     add hl,hl
@@ -1839,6 +1875,29 @@ rt_sprite_upload:
 
 ; B = pattern, C = variant -> HL = buffer id of its bitmap, made if needed
 rt_spr_ensure:
+    ld l,b                  ; a picture (sprite_picture)?
+    ld h,0
+    add hl,hl
+    ld de,rt_spr_img
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld a,d
+    or e
+    jr z,.pat
+    ex de,hl                ; HL = its image descriptor: uploaded once,
+    ld a,(hl)               ; the variant is not used
+    and 1                   ; (flags: 1 loaded)
+    call z,rt_spr_picup     ; (in the pictures' runtime)
+.img:
+    inc hl                  ; its buffer id
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
+    ret
+.pat:
     ld l,c
     ld h,0
     add hl,hl
@@ -2622,15 +2681,25 @@ rt_ay_voice:
     ld (rt_snd_v),a
     ld a,c
     and 1
-    jr z,.w                 ; tone: square wave (0)
     ld a,4                  ; noise
+    jr nz,.w
+    push hl
+    push de
+    ld a,(rt_snd_ch)
+    ld e,a
+    ld d,0
+    ld hl,rt_snd_tw
+    add hl,de
+    ld a,(hl)               ; tone: the channel's waveform (sound_wave; 0 square)
+    pop de
+    pop hl
 .w:
     ld (rt_snd_w),a
     pop hl
     pop de
     push de
-    or a
-    jr nz,.np
+    cp 4                    ; noise (a tone's waveform is 0..3: sound_wave)
+    jr z,.np
     ld a,d                  ; tone period: registers 2v, 2v+1
     add a,a
     ld e,a
@@ -2932,6 +3001,7 @@ rt_snd_w:   db 0
 rt_snd_v:   db 0
 rt_snd_f:   dw 0
 rt_snd_last: dw 0
+rt_snd_tw:  ds 9            ; each channel's tone waveform (sound_wave)
 rt_snd_lw:  ds 9            ; what each channel was last sent
 rt_snd_lv:  ds 9
 rt_snd_lf:  ds 18
@@ -2948,13 +3018,17 @@ pub fn rgba2222(b: u8) -> u8 {
 }
 
 /// Pictures: VDP bitmaps made from the program's RGBA2222 data on first
-/// use. A descriptor: loaded (db), buffer id, width, height (dw), the
-/// pixels' 24-bit address and length (dl).
+/// use. A descriptor: flags (db: 1 loaded, 2 compressed, 4 opaque), buffer
+/// id, width, height (dw), the pixels' 24-bit address and length (dl).
+/// Compressed pixels (the VDP's compression, `compress.rs`) go to buffer
+/// IMG_TMP and the VDP unpacks them into the picture's buffer.
 pub const IMG: &str = r#"
 ; ---- pictures (VDP bitmaps) ----
 ; HL = descriptor: upload the picture if needed, select its bitmap
+IMG_TMP equ $4FFF           ; a compressed picture, until the VDP unpacks it
 rt_img_sel:
     ld a,(hl)
+    ld (rt_img_flags),a
     inc hl
     ld e,(hl)
     inc hl
@@ -2971,7 +3045,7 @@ rt_img_sel:
     ld d,(hl)
     inc hl
     ld (rt_img_h),de
-    or a
+    and 1
     jp nz,.sel
     ld de,rt_img_p          ; address and length (6 bytes)
     ld bc,6
@@ -2982,6 +3056,15 @@ rt_img_sel:
     call rt_buf_cmd
     ld a,2
     call rt_vdu
+    ld a,(rt_img_flags)     ; compressed: the data into IMG_TMP (cleared)
+    and 2
+    jr z,.raw
+    ld hl,IMG_TMP
+    ld (rt_spr_buf),hl
+    call rt_buf_cmd
+    ld a,2
+    call rt_vdu
+.raw:
     call rt_buf_cmd         ; VDU 23,0,&A0,buf;0,length;data
     xor a
     call rt_vdu
@@ -2995,6 +3078,22 @@ rt_img_sel:
     ld a,$04
     ld mb,a
     call rt_vb_back
+    ld a,(rt_img_flags)
+    and 2
+    jr z,.made
+    ld hl,(rt_img_buf)      ; VDU 23,0,&A0,buf;&41,IMG_TMP;: unpack
+    ld (rt_spr_buf),hl
+    call rt_buf_cmd
+    ld a,$41
+    call rt_vdu
+    ld hl,IMG_TMP
+    call rt_vdu16
+    ld hl,IMG_TMP           ; VDU 23,0,&A0,IMG_TMP;2: free it
+    ld (rt_spr_buf),hl
+    call rt_buf_cmd
+    ld a,2
+    call rt_vdu
+.made:
     ld hl,(rt_img_buf)
     call rt_bmp_select
     call rt_img_opaque      ; A = the format
@@ -3014,7 +3113,7 @@ rt_img_sel:
     pop af
     call rt_vdu
     ld hl,(rt_img_desc)
-    ld (hl),1               ; loaded
+    set 0,(hl)              ; loaded
     ret
 .sel:
     ld hl,(rt_img_buf)
@@ -3027,6 +3126,19 @@ rt_img_sel:
 ; pixels straight, without the alpha test and the call per pixel: about
 ; 2-3 times faster. (Native bitmaps cannot be sprite frames: pictures only.)
 rt_img_opaque:
+    ld a,(rt_img_spr)       ; a sprite's frame: never native
+    or a
+    ld a,1
+    ret nz
+    ld a,(rt_img_flags)     ; compressed: the compiler said (flag 4)
+    bit 1,a
+    jr z,.scan
+    and 4
+    ld a,1
+    ret z
+    ld a,3
+    ret
+.scan:
     ld.lil hl,(rt_img_p)
     ld bc,(rt_img_n)        ; (at most 256 x 255 pixels: 16 bits)
     ld.lil de,1
@@ -3041,6 +3153,19 @@ rt_img_opaque:
     or c
     jr nz,.l
     ld a,3
+    ret
+
+; HL = a picture's descriptor: upload it as a sprite's frame (sprite_picture;
+; RGBA2222 even when it has no transparent pixel); HL kept
+rt_spr_picup:
+    push hl
+    ld (rt_img_desc),hl
+    ld a,1
+    ld (rt_img_spr),a
+    call rt_img_sel
+    xor a
+    ld (rt_img_spr),a
+    pop hl
     ret
 
 ; HL = descriptor; (rt_img_x), (rt_img_y): draw the picture (PLOT &ED)
@@ -3140,6 +3265,8 @@ rt_smin:
 /// Picture work areas.
 pub const IMG_DATA: &str = r#"
 rt_img_desc: dw 0
+rt_img_flags: db 0          ; the picture's descriptor flags
+rt_img_spr: db 0            ; 1: uploading a sprite picture (RGBA2222 even when opaque)
 rt_img_buf: dw 0
 rt_img_w:   dw 0
 rt_img_h:   dw 0
@@ -3193,6 +3320,7 @@ rt_col:     db 0
 rt_mos_fn:  db 0
 rt_mos_sp:  dl 0
 rt_sysvars: dl 0
+rt_mos_mode: db 0           ; the screen mode at the start (sysvar_scrMode)
 rt_kbmap:   dl 0
 rt_p24:     dw 0
             db $04          ; the data segment: upper byte of rt_hl24's result
@@ -3270,6 +3398,7 @@ rt_spr_var: db 0
 rt_spr_rep: db 0
 rt_spr_size: dw 0
 rt_spr_pat: ds 128          ; a pointer for every pattern (0: not loaded)
+rt_spr_img: ds 128          ; a picture pattern's image descriptor (0: a 16x16 one)
 rt_spr_up:  ds 256          ; uploaded variants: 32 bits a pattern
 rt_spr_cur: ds 256          ; every sprite's bitmap
 rt_spr_fn:  ds 128          ; every sprite's frames on the VDP (0: not known)
