@@ -7,10 +7,10 @@
 use crate::agon_emu::{Agon, Mos};
 use std::path::PathBuf;
 
-/// The IDE's screen: 80 x 60, the status line at the bottom.
-const STATUS: usize = 59;
+/// The IDE's screen: 80 x 30, the status line at the bottom.
+const STATUS: usize = 29;
 /// The text rows (1..=TROWS).
-const TROWS: usize = 58;
+const TROWS: usize = 28;
 
 fn ide_bin() -> &'static [u8] {
     static BIN: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -509,7 +509,7 @@ fn selfhost_ide_exit() {
 0
 ")];
     // (the keys after the exit must not be typed)
-    let left = |cpu: &Agon| (0..60).all(|r| ide_row(cpu, r).is_empty());
+    let left = |cpu: &Agon| (0..cpu.vdp.rows).all(|r| ide_row(cpu, r).is_empty());
     let cpu = ide_run(&files, &[XK | b'Q', b'z']);
     assert!(left(&cpu), "{}", ide_row(&cpu, 0));
     assert_eq!(ide_file(&cpu, "a.txt"), "aaa

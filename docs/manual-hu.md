@@ -1984,8 +1984,8 @@ erőforrásai a saját mappájához képest értendők.
 
 ### 25.1 Az LZ80N IDE
 
-Az `ide.bin` teljes képernyős szerkesztő 80 × 60-as szöveges módban
-(640 × 480, 16 szín): menük (File, Edit, Search, Build, Help), legfeljebb
+Az `ide.bin` teljes képernyős szerkesztő 80 × 30-as szöveges módban
+(640 × 240, 16 szín): menük (File, Edit, Search, Build, Help), legfeljebb
 négy megnyitott fájl fülekben, szintaxiskiemelés, sorszámok, görgetősáv,
 állapotsor, és az egér a VDP mutatójával (kattintás, húzással kijelölés,
 dupla kattintás egy szóra, egy sorszámra kattintva az egész sor, egy fülre

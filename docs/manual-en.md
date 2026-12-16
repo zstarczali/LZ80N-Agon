@@ -1956,7 +1956,7 @@ relative to its own folder.
 
 ### 25.1 The LZ80N IDE
 
-`ide.bin` is a full-screen editor in 80 × 60 text (640 × 480, 16 colours):
+`ide.bin` is a full-screen editor in 80 × 30 text (640 × 240, 16 colours):
 menus (File, Edit, Search, Build, Help), up to four open files in tabs,
 syntax highlighting, line numbers, a scroll bar, a status line, and the
 mouse with the VDP's pointer (click, drag to select, double click a word,

@@ -1,6 +1,6 @@
 -- selfhost/ide.lz80n - the LZ80N IDE for the Agon
 --
--- A full-screen editor in the 80x60 text mode: a menu bar (File, Edit,
+-- A full-screen editor in 80x30 text (640x240 pixels): a menu bar (File, Edit,
 -- Search, Build, Help) with the tabs of up to 4 open files, syntax
 -- highlighting, a scroll bar, the mouse (click, drag to select, double
 -- click a word, right click a menu, the wheel), undo / redo, find and
@@ -97,10 +97,10 @@ byte kq_head = 0
 -- away again when the program ends or runs another one)
 byte kq[128]
 -- the limits of the Agon (444K for the program and its far arrays)
-const ROWS = 60
+const ROWS = 30
 const CW = 8
 const PX_MAX = 639
-const PY_MAX = 479
+const PY_MAX = 239
 const MAXLINES = 2000        -- lines of each open file
 const NCHUNKS = 2560         -- 64-byte chunks for the lines of all of them
 const SA2_N = 33280
@@ -119,8 +119,8 @@ end
 
 -- no screen memory to read back: sc_c / sc_a keep what is on the screen,
 -- and only the cells that change go to the VDP (VDU codes)
-byte sc_c[4800]
-byte sc_a[4800]
+byte sc_c[2400]
+byte sc_a[2400]
 
 word ag_my = 0
 word ag_mx = 0
@@ -131,7 +131,7 @@ byte ag_wh = 0
 -- the MOS mouse variables; take: the wheel's last move is used up)
 byte ag_mb = 0
 byte ag_bg[27] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 6, 1, 11, 2, 0, 5, 14, 2, 9, 2, 2, 2, 2, 2, 2, 7, 10}
--- the colour pairs (C_TEXT..) in the 16-colour palette of mode 0
+-- the colour pairs (C_TEXT..) in the 16-colour palette
 byte ag_fg[27] = {9, 4, 8, 3, 10, 9, 15, 7, 1, 0, 1, 0, 1, 1, 13, 3, 1, 6, 1, 12, 3, 8, 4, 1, 9, 1, 0}
 byte ag_top = 130           -- the last character shown (splash: the figure's too)
 byte ag_last = 255          -- the colour pair the VDP draws with
@@ -215,7 +215,7 @@ function ag_blocks()
 end
 
 function screen_init()
-    -- mode 0 (640x480, 16 colours) unless it is that already
+    -- mode 4 (640x240, 16 colours) unless it is that already
     asm
         push ix
         ld.lil ix,(rt_sysvars)
@@ -223,9 +223,9 @@ function screen_init()
         ld (g_ag_mode),a
         pop ix
     end
-    if ag_mode ~= 0 then
+    if ag_mode ~= 4 then
         vdu(22)
-        vdu(0)
+        vdu(4)
     end
     vdu(23)                     -- no text cursor
     vdu(1)
@@ -249,7 +249,7 @@ function screen_init()
     vdu(128)
     vdu(12)
     word i = 0
-    while i < 4800 do
+    while i < 2400 do
         sc_c[i] = ' '
         sc_a[i] = 255
         i += 1
@@ -434,7 +434,7 @@ end
 
 -- the mouse arrow follows the mouse
 function mouse_move()
-    -- the VDP draws the pointer: its place in pixels (640x480)
+    -- the VDP draws the pointer: its place in pixels (640x240)
     ag_mouse_pos()
     if ag_mx ~= px or ag_my ~= py then
         px = ag_mx
@@ -5005,10 +5005,10 @@ end
 -- The same box lists the recent files (File -> Recent files) and the
 -- functions of the file (Search -> Functions, EXT U).
 
-const BR_X = 14             -- the box: columns 14..65, rows 2..29
+const BR_X = 14             -- the box: columns 14..65, rows 2..28
 const BR_W = 52
 const BR_Y = 2
-const BR_ROWS = 25          -- entries shown
+const BR_ROWS = 24          -- entries shown
 const BR_MAX = 255
 far byte br_names[16320]    -- 64 bytes for each entry's name
 far byte br_len[255]
@@ -5824,7 +5824,8 @@ function row_centre(string t, byte colour)
     row_text(40 - len(t) / 2, t, colour)
 end
 
--- the Agon's figure, 48 x 64 pixels: 6 x 8 characters
+-- the Agon's figure, 48 x 64 pixels: 12 x 8 characters (the screen's
+-- pixels are half as wide as high: every pixel twice)
 byte agon_fig[384] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -5893,36 +5894,45 @@ function splash(bool start)
     if v ~= "" then v = "v" .. v .. " - " end
     redraw_all = true
     redraw()
-    word g = 0
-    while g < 384 do
-        if g & 7 == 0 then
-            vdu(23)
-            vdu(131 + byte(g >> 3))
+    byte g = 0
+    while g < 96 do
+        vdu(23)
+        vdu(131 + g)
+        byte j = 0
+        while j < 8 do
+            byte f = agon_fig[word(g >> 1) * 8 + j]
+            if g & 1 == 0 then f = f >> 4 end
+            byte w = 0
+            if f & 8 ~= 0 then w = 0xC0 end
+            if f & 4 ~= 0 then w = w | 0x30 end
+            if f & 2 ~= 0 then w = w | 0x0C end
+            if f & 1 ~= 0 then w = w | 0x03 end
+            vdu(w)
+            j += 1
         end
-        vdu(agon_fig[g])
         g += 1
     end
-    ag_top = 178
-    -- a box of rows 7..24, columns 18..61, over the editor
+    ag_top = 226
+    -- a box of rows 7..24, columns 16..63, over the editor
     byte r = 7
     while r <= 24 do
         build_text_row(r)
-        byte k = 18
-        while k <= 61 do
+        byte k = 16
+        while k <= 63 do
             rowc[k] = ' '
             rowa[k] = C_SPLASH * 2
             k += 1
         end
-        if r >= 8 and r <= 11 then logo_row("LZ80N", 30, byte(r - 8)) end
+        if r >= 8 and r <= 11 then logo_row("LZ80N", 33, byte(r - 8)) end
         if r >= 13 and r <= 16 then
-            logo_row("IDE", 36, byte(r - 13))
+            logo_row("IDE", 39, byte(r - 13))
         end
         if r >= 8 and r <= 15 then
-            -- the Agon's fighter: characters 131..178
+            -- the Agon's fighter: characters 131..226
             k = 0
-            while k < 6 do
-                rowc[21 + k] = 131 + (r - 8) * 6 + k
-                rowa[21 + k] = C_SPLASH * 2
+            while k < 12 do
+                rowc[18 + k] = 131 + (r - 8) * 12 + k
+                rowa[18 + k] = C_SPLASH * 2
                 k += 1
             end
         end

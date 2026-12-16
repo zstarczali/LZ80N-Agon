@@ -77,7 +77,7 @@ compiled into them; where they need such a word they write it with a `|`
 
 ## ide.lz80n: the LZ80N IDE
 
-`ide.bin` works in the 640x480 16-colour mode (80 x 60 characters). The
+`ide.bin` works in the 640x240 16-colour mode (80 x 30 characters). The
 screen is kept in a shadow (characters and colours) and only the changed
 cells are sent to the VDP; scrolling uses the VDP's own scroll (a text
 viewport and `VDU 23,7`). Keys come from MOS's keyboard event handler into

@@ -5,8 +5,7 @@
 -- like one command line session; the IDE shows the log after a compile.
 -- The lexer (the first stage) starts a new log.
 --
--- The screen is the 80x32 text mode with the IDE's small font (on the Agon:
--- mode 0, 80x60 characters, 16 colours), made to look like the IDE with a
+-- The screen is the IDE's (mode 4: 640x240, 80x30 characters, 16 colours), made to look like the IDE with a
 -- window for the log.
 --
 -- A line is built in log_buf (log_s, log_n, log_c, log_time), then log_end
@@ -63,11 +62,11 @@ end
 -- characters and colours of the screen, written by the IDE), with a window with the
 -- log in the middle; without ide.scr, a menu bar and a status line like the
 -- IDE's. The window's colours are pairs 48..55, after the IDE's.
-const LB_X = 6              -- the window: columns 6..73, rows 22..37
+const LB_X = 6              -- the window: columns 6..73, rows 7..22
 const LB_W = 68
-const LB_Y = 22
-const LB_ROWS = 14          -- log rows 23..36
-const LS_ROW = 59   -- the status line
+const LB_Y = 7
+const LB_ROWS = 14          -- log rows 8..21
+const LS_ROW = 29   -- the status line
 const LB_TEXT = 64          -- characters of a log row
 -- colour pairs (attribute = pair * 2)
 const LA_MENU = 100
@@ -261,11 +260,11 @@ function log_backdrop()
     ltext(LS_ROW, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
 end
 
--- the screen: 80x32 text mode, the small font, the IDE's look, the window
+-- the screen: 80x30 characters, the IDE's look, the window
 byte log_mode = 0
 
 function log_screen()
-    -- mode 0 (640x480, 80x60 characters) unless it is that already
+    -- mode 4 (640x240, 80x30 characters) unless it is that already
     asm
         push ix
         ld.lil ix,(rt_sysvars)
@@ -273,9 +272,9 @@ function log_screen()
         ld (g_log_mode),a
         pop ix
     end
-    if log_mode ~= 0 then
+    if log_mode ~= 4 then
         lvdu(22)
-        lvdu(0)
+        lvdu(4)
     end
     lvdu(23)                      -- no text cursor
     lvdu(1)

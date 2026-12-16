@@ -9,6 +9,9 @@
   new folders, find by name and by text, a viewer (text and hexadecimal),
   an editor, MOS commands; it starts programs, and LZ80N programs come
   back to it.
+* The IDE and the compiler's log window on the Agon use 640 × 240 (80 × 30
+  characters, twice as high as before) instead of 640 × 480 (80 × 60).
+  Compile & run still starts the program in mode 0.
 * Fixed (both compilers): when two arguments of a call were string results
   of the same function, `f(g(a), g(b))`, both were the second one; so was
   a string result changed under a function that called `g` itself.

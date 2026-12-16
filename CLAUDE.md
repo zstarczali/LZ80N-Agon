@@ -149,6 +149,12 @@ what is not yet confirmed on the hardware.
   `selfhost/codegen.lz80n`). Test: `run_string_results_as_arguments`.
 - To try the keys in Fab without a keyboard: a copy of the source whose `next_key()` reads a list.
 
+### The IDE's screen (2026-12-16)
+- `selfhost/ide.lz80n` and `selfhost/buildlog.lz80n` run in mode 4 (80 × 30; `ROWS`, `PY_MAX`,
+  `LS_ROW`, `LB_Y`); `asm.lz80n` sets mode 0 again before it starts the compiled program. The
+  boxes were laid out for 32 rows and fit. Checked in Fab, not yet on the hardware. The pictures
+  in `docs/screenshots` (01 to 07) still show 80 × 60.
+
 ### Exiting to MOS
 - A program that leaves a double-buffered mode on makes MOS write into the hidden screen: after
   the exit only the cursor shows. The runtime keeps `sysvar_scrMode` (`ix+$27`) in `rt_mos_mode`
