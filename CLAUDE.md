@@ -167,6 +167,9 @@ what is not yet confirmed on the hardware.
   loading screen and after `sound_reset()`.
 - A sprite's first showing of a pattern sends a new frame: show every pattern once, off the
   screen, while loading.
+- No `cls()` in a game that uses sprites, once it runs: VDU 12 switches every sprite off on the VDP
+  (`Context::cls`) and the runtime (`rt_spr_forget`) sends all their frames again. Draw over the
+  whole screen instead. (xmasgame's sleigh was missing once in play: the likely cause.)
 - Do not change sprites, sound and numbers in one picture: the sound can go one picture later, a
   score line can draw one or two changed characters a picture.
 - To find such things: run the program in the test emulator and compare the commands
