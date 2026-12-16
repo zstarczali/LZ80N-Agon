@@ -5513,6 +5513,19 @@ impl Gen {
             }
             Lay::Str => {
                 self.gen_str(a)?;
+                // a function's string result is in the function's own buffer:
+                // another argument, or the called function, may call it again
+                let own = match &a.kind {
+                    ExprKind::Call(n, _) => self.funcs.get(n).is_some_and(|f| f.ret_str.is_some()),
+                    ExprKind::MethodCall(..) => true,
+                    _ => false,
+                };
+                if own {
+                    let t = self.str_temp();
+                    self.e(&format!("ld de,{t}"));
+                    self.e("call rt_scopy");
+                    self.e(&format!("ld hl,{t}"));
+                }
                 Ok(Ty::Word)
             }
             Lay::Struct(id) => {

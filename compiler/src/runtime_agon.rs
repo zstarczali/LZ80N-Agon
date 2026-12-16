@@ -138,7 +138,7 @@ rt_exit_ret:
     ld.lil hl,RT_RET
     jp rt_run_24
 rt_ret_msg:
-    db 13,10,17,15,"Press a key to return to the IDE",0
+    db 13,10,17,15,"Press a key to go back",0
 
 ; Start the program in the file HL (LZ80N string) in place of this one, as
 ; if MOS had started it: a small routine copied to RT_TR (above the

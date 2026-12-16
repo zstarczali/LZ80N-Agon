@@ -1,0 +1,304 @@
+-- view.lz80n -- Agon Commander: the viewer (F3), text or hexadecimal
+--
+-- A file of any size: only 4 KB of it are in memory at a time.
+
+const VROWS = 28
+const VBUF = 4096
+const MAXSTARTS = 16000
+
+far noinit long starts[16000]   -- where the rows of the text begin
+word nstarts = 0                -- rows known so far
+bool all_known = false
+byte vh = 0                     -- the open file
+long vsize = 0
+long vstart = 0                 -- what is in buf[0..]
+word vlen = 0
+bool hex = false
+
+-- the byte at pos (it must be in the file)
+function view_byte(long pos) -> byte
+    if pos < vstart or pos >= vstart + vlen then
+        vstart = pos & 0x7FFFF000
+        file_seek(vh, vstart)
+        vlen = file_read(vh, addr(buf), VBUF)
+    end
+    return buf[word(pos - vstart)]
+end
+
+-- where the row after the one at pos begins
+function row_after(long pos) -> long
+    byte c = 0
+    while pos < vsize do
+        byte b = view_byte(pos)
+        -- straight through the buffer
+        word i = word(pos - vstart)
+        word first = i
+        while i < vlen do
+            b = buf[i]
+            if b == 10 then return pos + (i - first) + 1 end
+            if b == 9 then
+                c = (c | 7) + 1
+            elseif b ~= 13 then
+                if c >= 80 then return pos + (i - first) end
+                c += 1
+            end
+            i += 1
+        end
+        if i == first then return vsize end         -- (a read error)
+        pos += i - first
+    end
+    return vsize
+end
+
+-- find the beginnings of the rows up to row n
+function know(word n)
+    while nstarts <= n and not all_known do
+        long p = row_after(starts[nstarts - 1])
+        if p >= vsize or nstarts == MAXSTARTS then
+            all_known = true
+        else
+            starts[nstarts] = p
+            nstarts += 1
+        end
+    end
+end
+
+function hex_digit(byte d)
+    d = d & 15
+    if d < 10 then vdu('0' + d) else vdu('A' + d - 10) end
+end
+
+function hex_byte(byte b)
+    hex_digit(b >> 4)
+    hex_digit(b)
+end
+
+-- Where the text t is in the open file h, from byte `from` on (large and
+-- small letters alike); -1: nowhere, or Esc was pressed (search_esc).
+-- Uses buf[].
+bool search_esc = false
+
+function search_from(byte h, long from, string t) -> long
+    string u = upper(t)
+    string l = lower(t)
+    byte u0 = asc(u, 0)
+    byte l0 = asc(l, 0)
+    byte m = len(t)
+    word keep = 0                       -- the end of the part before
+    long base = from
+    search_esc = false
+    file_seek(h, from)
+    while true do
+        word got = file_read(h, addr(buf) + keep, 8192)
+        if got == 0 then return -1 end
+        word n = keep + got
+        word i = 0
+        while i + m <= n do
+            byte c = buf[i]
+            if c == u0 or c == l0 then
+                byte j = 1
+                while j < m do
+                    c = buf[i + j]
+                    if c ~= asc(u, j) and c ~= asc(l, j) then break end
+                    j += 1
+                end
+                if j >= m then return base + i end
+            end
+            i += 1
+        end
+        keep = m - 1
+        if keep > n then keep = n end
+        dma_copy(addr(buf) + (n - keep), addr(buf), keep)
+        base += n - keep
+        if poll_key() == K_ESC then
+            search_esc = true
+            return -1
+        end
+    end
+    return -1
+end
+
+string look_for = ""                    -- F7: the text, where it was found
+long found_pos = -1
+word found_row = 0xFFFF
+
+function view_row(byte r, word n)
+    at(r + 1, 0)
+    if n == found_row then colours(C_YELLOW, C_BLUE) end
+    byte c = 0
+    if hex then
+        long p = long(n) * 16
+        if p < vsize then
+            vdu(' ')
+            hex_byte(byte(p >> 16))
+            hex_byte(byte(p >> 8))
+            hex_byte(byte(p))
+            vdu(' ')
+            for i = 0, 15 do
+                if i & 7 == 0 then vdu(' ') end
+                if p + i < vsize then hex_byte(view_byte(p + i)) else repeat_char(' ', 2) end
+                vdu(' ')
+            end
+            vdu(' ')
+            for i = 0, 15 do
+                if p + i < vsize then put_char(view_byte(p + i)) else vdu(' ') end
+            end
+            c = 75
+        end
+    else
+        know(n)
+        if n < nstarts and vsize > 0 then
+            long p = starts[n]
+            while p < vsize do
+                byte b = view_byte(p)
+                if b == 10 then break end
+                if b == 9 then
+                    byte t = 8 - c % 8
+                    repeat_char(' ', t)
+                    c += t
+                elseif b ~= 13 then
+                    if c >= 80 then break end
+                    put_char(b)
+                    c += 1
+                end
+                p += 1
+            end
+        end
+    end
+    if c < 80 then repeat_char(' ', 80 - c) end
+    if n == found_row then colours(C_CYAN, C_BLUE) end
+end
+
+function view_bars(string name, word t)
+    colours(C_BLACK, C_TEAL)
+    at(0, 0)
+    vdu(' ')
+    field(name, 59)
+    field_right(str(vsize) .. " bytes ", 20)
+    at(29, 0)
+    if hex then
+        field("  F4 Text   F7 Find   N Next   PgUp PgDn Home End   Esc Back", 64)
+        field("Row " .. (t + 1), 16)
+    else
+        field("  F4 Hex    F7 Find   N Next   PgUp PgDn Home End   Esc Back", 64)
+        field("Line " .. (t + 1), 16)
+    end
+    colours(C_CYAN, C_BLUE)
+end
+
+function view_file(string name)
+    vh = file_open(name, FILE_READ)
+    if vh == FILE_ERROR then
+        message("View", "Cannot open", name)
+        return
+    end
+    vsize = file_size(vh)
+    found_pos = -1
+    found_row = 0xFFFF
+    vstart = 0
+    vlen = 0
+    nstarts = 1
+    starts[0] = 0
+    all_known = false
+    -- a 0 among the first bytes: not a text
+    hex = false
+    word probe = 256
+    if vsize < 256 then probe = word(vsize) end
+    word i = 0
+    while i < probe do
+        if view_byte(long(i)) == 0 then hex = true end
+        i += 1
+    end
+    word t = 0
+    word last = 0xFFFF                  -- the first row drawn
+    while true do
+        -- the last screen: not further down
+        word rows = 0
+        if hex then
+            rows = word((vsize + 15) / 16)
+        else
+            know(t + VROWS)
+            rows = nstarts
+        end
+        word limit = 0
+        if rows > VROWS then limit = rows - VROWS end
+        if t > limit then t = limit end
+        if t ~= last then
+            view_bars(name, t)
+            if last ~= 0xFFFF and t == last + 1 then
+                scroll_area(1, VROWS, 0, 79, true)
+                view_row(VROWS - 1, t + VROWS - 1)
+            elseif last ~= 0xFFFF and t + 1 == last then
+                scroll_area(1, VROWS, 0, 79, false)
+                view_row(0, t)
+            else
+                for r = 0, VROWS - 1 do view_row(byte(r), t + r) end
+            end
+            last = t
+        end
+        byte k = next_key()
+        if k == K_ESC or k == K_F + 3 or k == K_F + 10 or k == 'q' then break end
+        if k == K_UP and t > 0 then t -= 1 end
+        if k == K_DOWN then t += 1 end
+        if k == K_PGUP then
+            if t > VROWS then t -= VROWS else t = 0 end
+        end
+        if k == K_PGDN or k == ' ' then t += VROWS end
+        if k == K_HOME then t = 0 end
+        if k == K_END then
+            if not hex then
+                if not all_known then
+                    at(29, 0)
+                    colours(C_BLACK, C_TEAL)
+                    field("  Counting the lines ...", 80)
+                    last = 0xFFFF
+                    colours(C_CYAN, C_BLUE)
+                    know(MAXSTARTS)
+                end
+                t = nstarts
+            else
+                t = word((vsize + 15) / 16)
+            end
+        end
+        if k == K_F + 7 or (k == 'n' or k == 'N') and look_for ~= "" then
+            if k == K_F + 7 then
+                string typed = ask("Find", "The text to look for:", look_for)
+                if typed ~= "" then
+                    look_for = typed
+                    found_pos = -1
+                end
+                if ask_esc then k = 0 end
+            end
+            last = 0xFFFF
+            if k ~= 0 and look_for ~= "" then
+                long from = found_pos + 1
+                if found_pos < 0 then
+                    if hex then from = long(t) * 16 else from = starts[t] end
+                end
+                long p = search_from(vh, from, look_for)
+                vlen = 0                        -- (buf[] has changed)
+                if p < 0 then
+                    if not search_esc then message("Find", "Not found from here on:", look_for) end
+                else
+                    found_pos = p
+                    if hex then
+                        found_row = word(p / 16)
+                    else
+                        while starts[nstarts - 1] <= p and not all_known do know(nstarts) end
+                        found_row = nstarts - 1
+                        while starts[found_row] > p do found_row -= 1 end
+                    end
+                    t = found_row
+                end
+            end
+        end
+        if k == K_F + 4 then
+            hex = not hex
+            found_row = 0xFFFF
+            found_pos = -1
+            t = 0
+            last = 0xFFFF
+        end
+    end
+    file_close(vh)
+end

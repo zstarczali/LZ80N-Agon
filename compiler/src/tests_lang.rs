@@ -2836,6 +2836,139 @@ fn example_games_show_their_fps() {
     }
 }
 
+/// A function's string result as an argument, next to another result of the
+/// same function, or of a function that calls it again itself.
+pub(crate) const STRING_RESULT_ARGS: &str = r#"
+function j(string a, string b) -> string
+    return a .. "/" .. b
+end
+function swap(string a, string b) -> string
+    return b .. a
+end
+function two(string x, string y)
+    print(x, y)
+end
+function again(string x)
+    string t = j("z", "z")
+    print(x, t)
+end
+struct Box
+    byte n
+    function name(string s) -> string
+        return s .. self.n
+    end
+end
+two(j("a", "1"), j("b", "2"))
+two(j("a", "1"), "c")
+again(j("a", "1"))
+print(j(j("a", "1"), j("b", "2")), swap(swap("a", "b"), "c"))
+Box b
+b.n = 7
+two(b.name("p"), b.name("q"))
+function down(string s, byte n)
+    if n > 0 then down(j(s, "x"), n - 1) end
+    print(s)
+end
+down("d", 2)
+"#;
+
+#[test]
+fn run_string_results_as_arguments() {
+    let (out, _) = run_opts("strargs", STRING_RESULT_ARGS, false, |_| {}).unwrap();
+    assert_eq!(out.trim_end(), "a/1 b/2\na/1 c\na/1 z/z\na/1/b/2 cba\np7 q7\nd/x/x\nd/x\nd");
+}
+
+#[test]
+fn example_editor_half_width_font() {
+    // examples/editor.lz80n: 80 columns in 640x240, or in 320x240 with a 4x8 font; text
+    // typed, wrapped, scrolled, saved and read again; MOS's mode at the end
+    const ESC: (u8, u8, u8) = (27, 0, 125);
+    const ENTER: (u8, u8, u8) = (13, 0, 143);
+    const F2: (u8, u8, u8) = (0, 0, 160);
+    const PGDN: (u8, u8, u8) = (0, 0, 148);
+    const UP: (u8, u8, u8) = (0, 0, 150);
+    const DEL: (u8, u8, u8) = (0, 0, 130);
+    const BS: (u8, u8, u8) = (8, 0, 132);
+    let ctrl = |c: u8| (c - b'a' + 1, 1, 22 + c - b'a');
+    let src = std::fs::read_to_string(examples().join("editor.lz80n")).unwrap();
+    let (bin, syms) = build_opts("editor", &src, false).unwrap();
+    let long = format!("{}\r\nend", (1..=60).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\r\n"));
+    let wide = "x".repeat(100);
+    let mut m = machine(&bin, &syms, &[("long.txt", long.as_bytes()), ("wide.txt", wide.as_bytes())]);
+    fn keys(m: &mut Agon, ks: &[(u8, u8, u8)]) {
+        for &(a, mods, vk) in ks {
+            m.key(a, mods, vk);
+            m.run_frames(6).unwrap();
+        }
+    }
+    fn typed(m: &mut Agon, s: &str) {
+        for b in s.bytes() {
+            keys(m, &[(b, 0, 0)]);
+        }
+    }
+    let row = |m: &Agon, r: usize| m.vdp.row(r).trim_end().to_string();
+    m.run_frames(120).unwrap();
+    assert_eq!((m.vdp.mode, m.vdp.cols, m.vdp.rows), (4, 80, 30));
+    assert!(row(&m, 0).ends_with("Esc Quit    8x8"), "{}", m.vdp.text());
+    assert!(row(&m, 1).starts_with("HALF-WIDTH"), "{}", m.vdp.text());
+    // the 4x8 letters, the normal ones and back
+    keys(&mut m, &[F2]);
+    m.run_frames(30).unwrap();
+    assert_eq!((m.vdp.mode, m.vdp.cols), (9, 80));
+    assert!(row(&m, 0).ends_with("Esc Quit    4x8"), "{}", m.vdp.text());
+    keys(&mut m, &[F2]);
+    m.run_frames(30).unwrap();
+    assert_eq!((m.vdp.mode, m.vdp.cols), (9, 40));
+    assert!(row(&m, 1).starts_with("HALF-WIDTH"), "{}", m.vdp.text());
+    keys(&mut m, &[F2]);
+    m.run_frames(30).unwrap();
+    assert_eq!((m.vdp.mode, m.vdp.cols), (4, 80));
+    // a word that does not fit goes to the next line whole
+    keys(&mut m, &[ctrl(b'n')]);
+    let a = "a".repeat(76);
+    typed(&mut m, &format!("{a} word"));
+    assert_eq!((row(&m, 1), row(&m, 2)), (a.clone(), "word".into()));
+    // backspace, Enter, delete (joins), cut and paste
+    keys(&mut m, &[BS, BS, ENTER]);
+    typed(&mut m, "two");
+    keys(&mut m, &[ctrl(b'x'), ctrl(b'v'), ctrl(b'v')]);
+    assert_eq!((row(&m, 2), row(&m, 3), row(&m, 4)), ("two".into(), "two".into(), "wo".into()), "{}", m.vdp.text());
+    keys(&mut m, &[DEL, UP, UP, (0, 0, 135), DEL, ctrl(b's')]);
+    typed(&mut m, "t.txt");
+    keys(&mut m, &[ENTER]);
+    m.run_frames(60).unwrap();
+    let want = format!("{a} \ntwotwo\no");
+    assert_eq!(String::from_utf8_lossy(&m.mos.files["t.txt"]), want, "{}", m.vdp.text());
+    // a CR LF file: scrolled to its end, saved as it was
+    keys(&mut m, &[ctrl(b'o')]);
+    typed(&mut m, "long.txt");
+    keys(&mut m, &[ENTER]);
+    m.run_frames(60).unwrap();
+    assert_eq!(row(&m, 28), "row 28");
+    keys(&mut m, &[PGDN, PGDN, PGDN]);
+    assert_eq!((row(&m, 1), row(&m, 28)), ("row 34".into(), "end".into()), "{}", m.vdp.text());
+    keys(&mut m, &[UP; 29]);
+    assert_eq!((row(&m, 1), row(&m, 2), row(&m, 28)), ("row 32".into(), "row 33".into(), "row 59".into()));
+    keys(&mut m, &[ctrl(b's'), ENTER]);
+    m.run_frames(60).unwrap();
+    assert_eq!(m.mos.files["long.txt"], long.as_bytes());
+    // lines that are too long are cut: the file's name is not kept
+    keys(&mut m, &[ctrl(b'o')]);
+    typed(&mut m, "wide.txt");
+    keys(&mut m, &[ENTER]);
+    assert_eq!((row(&m, 1), row(&m, 2)), ("x".repeat(79), "x".repeat(21)));
+    assert!(row(&m, 29).contains("cut in two"));
+    // unsaved changes: asked first
+    typed(&mut m, "y");
+    keys(&mut m, &[ESC, (b'n', 0, 0)]);
+    assert!(!m.exited);
+    keys(&mut m, &[ESC]);
+    m.key(b'y', 0, 0);
+    m.run(m.cycles + 100_000_000).unwrap();
+    assert_eq!((m.vdp.mode, m.vdp.cols), (0, 80));
+    assert!(m.vdp.fonts.is_empty() && !m.vdp.buffers.contains_key(&1000));
+}
+
 #[test]
 fn unchanged_sprites_and_colours_not_sent_again() {
     // the VDP takes only so many commands a frame: a sprite's selection,

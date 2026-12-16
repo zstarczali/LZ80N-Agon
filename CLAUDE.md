@@ -126,6 +126,29 @@ what is not yet confirmed on the hardware.
   on the same waveform.
   In `docs/spec.md` and the manuals (17.1, 17.2).
 
+### Fonts (2026-12-16, checked in the Fab emulator, not yet on the hardware)
+- A font of another size: 256 letters in one VDP buffer sent as a single block (&A0 command 0, one
+  byte a row for widths up to 8, the left pixel in bit 7), `VDU 23,0,&95,1,id;w,h,ascent,0`, then
+  `VDU 23,0,&95,0,id;0` selects it (id 65535: the system font). `VDU 31`, 28 and the scrolling then
+  count in the new letter size, and the VDP sends the new columns to MOS (`sysvar_scrCols`,
+  `ix+$13`; clear bit 4 of `ix+4` before, wait for it after): 4 × 8 gives 80 columns in 320 × 240.
+  An old VDP keeps 40: look at the columns. `examples/editor.lz80n`.
+- Nicer 80 columns: mode 4 (640 × 240) with the 8 × 8 system font, like the Next's 80-column mode
+  (the user found the 4 × 8 letters not nice enough); the editor starts in it.
+
+### AC, the Agon Commander (tools/ac, 2026-12-16; run in Fab with the real MOS, not yet on the hardware)
+- `lz80nc tools/ac/ac.lz80n`, then `ac.bin` into `/bin` (typed as `ac`). Tests: `tests_ac.rs`.
+- MOS calls it makes through the file module's `file_mos()`: `$03` cd, `$06` ren (folders too), `$07`
+  mkdir, `$9E` getcwd; `mos_del` deletes empty folders. Several folders open at once: one 64-byte
+  `DIR` each with `$91` / `$93` (`file_opendir` has only one).
+- It comes back after an LZ80N program as the IDE does (`RT_RET`); its state waits at `$0AF200`.
+  A program loaded at `$040000` by `mos_oscli` would overwrite it: it starts programs itself.
+- Compiler bug found and fixed in both compilers (2026-12-16): in `f(g(a), g(b))` with `g` returning
+  a `string` both arguments were the second result (`g` has one result buffer, passed by reference).
+  Such an argument is copied into a temporary of the caller now (`gen_arg`; `own_result` in
+  `selfhost/codegen.lz80n`). Test: `run_string_results_as_arguments`.
+- To try the keys in Fab without a keyboard: a copy of the source whose `next_key()` reads a list.
+
 ### Exiting to MOS
 - A program that leaves a double-buffered mode on makes MOS write into the hidden screen: after
   the exit only the cursor shows. The runtime keeps `sysvar_scrMode` (`ix+$27`) in `rt_mos_mode`

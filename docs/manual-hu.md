@@ -1932,6 +1932,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `classes.lz80n` | struktúrák, osztályok, metódusok, objektumtömbök |
 | `inherit.lz80n` | konstruktorok, öröklődés, struktúra visszatérési értékek, struktúralisták |
 | `text.lz80n` | szövegkiírás, 16 szín |
+| `editor.lz80n` | egyszerű szövegszerkesztő: 80 oszlop 640 × 240-ben (8 × 8-as betűk keskeny pixelekből) vagy 320 × 240-ben (4 × 8-as VDP-font, `VDU 23,0,&95`), a MOS billentyűeseményei, fájlok |
 | `layer2.lz80n` | rajzolás, szöveg és sprite-ok a grafika fölött |
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, kettős pufferelés |
 | `palette.lz80n` | színciklus |

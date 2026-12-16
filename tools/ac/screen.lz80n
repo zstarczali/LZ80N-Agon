@@ -1,0 +1,378 @@
+-- screen.lz80n -- Agon Commander: the screen, the keyboard, questions
+--
+-- 640 x 240 pixels in 16 colours: 80 x 30 letters of the Agon's own font,
+-- half as wide as they are high. Frames are drawn with characters 129..142.
+
+const C_BLUE = 0
+const C_CYAN = 1
+const C_TEAL = 2
+const C_BLACK = 3
+const C_YELLOW = 4
+const C_WHITE = 5
+const C_GREY = 6
+const C_RED = 7
+const C_GREEN = 8
+
+const G_H = 129             -- double frame
+const G_V = 130
+const G_TL = 131
+const G_TR = 132
+const G_BL = 133
+const G_BR = 134
+const G_LS = 135            -- double frame with a single rule
+const G_RS = 136
+const G_S = 137             -- single rules
+const G_I = 138
+const G_TI = 139
+const G_BI = 140
+const G_FULL = 141
+const G_EMPTY = 142
+
+-- keys that are not characters; Ctrl + a letter is K_CTRL + 1..26
+const K_UP = 128
+const K_DOWN = 129
+const K_LEFT = 130
+const K_RIGHT = 131
+const K_HOME = 132
+const K_END = 133
+const K_PGUP = 134
+const K_PGDN = 135
+const K_BS = 136
+const K_DEL = 137
+const K_ENTER = 138
+const K_ESC = 139
+const K_TAB = 140
+const K_INS = 141
+const K_CTRL = 160
+const K_F = 200             -- K_F + 1..12: F1..F12
+const K_NEWFILE = 220       -- Shift + F4
+const K_RENAME = 221        -- Shift + F6
+
+-- ------------------------------------------------------------ the VDP
+
+function vdu(byte b)
+    asm
+        ld a,(p_vdu_b)
+        call rt_vdu
+    end
+end
+
+function colours(byte fg, byte bg)
+    vdu(17)
+    vdu(fg)
+    vdu(17)
+    vdu(128 + bg)
+end
+
+-- one colour of the 16: red, green, blue (0, 85, 170 or 255)
+function set_colour(byte n, byte r, byte g, byte b)
+    vdu(19) vdu(n) vdu(255) vdu(r) vdu(g) vdu(b)
+end
+
+byte glyphs[] = {
+    0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00,
+    0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+    0x00, 0x00, 0x7F, 0x60, 0x60, 0x67, 0x66, 0x66,
+    0x00, 0x00, 0xFE, 0x06, 0x06, 0xE6, 0x66, 0x66,
+    0x66, 0x66, 0x67, 0x60, 0x60, 0x7F, 0x00, 0x00,
+    0x66, 0x66, 0xE6, 0x06, 0x06, 0xFE, 0x00, 0x00,
+    0x66, 0x66, 0x66, 0x67, 0x66, 0x66, 0x66, 0x66,
+    0x66, 0x66, 0x66, 0xE6, 0x66, 0x66, 0x66, 0x66,
+    0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00,
+    0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+    0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0x18, 0x18,
+    0x18, 0x18, 0x18, 0xFF, 0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22}
+
+-- also after another program has had the screen
+function screen_on()
+    vdu(26)
+    vdu(22) vdu(4)                      -- 640 x 240, 16 colours
+    vdu(23) vdu(1) vdu(0)               -- no cursor of the VDP
+    vdu(23) vdu(16) vdu(1) vdu(0xFE)    -- no scrolling at the bottom right
+    set_colour(C_BLUE, 0, 0, 170)
+    set_colour(C_CYAN, 85, 255, 255)
+    set_colour(C_TEAL, 0, 170, 170)
+    set_colour(C_BLACK, 0, 0, 0)
+    set_colour(C_YELLOW, 255, 255, 85)
+    set_colour(C_WHITE, 255, 255, 255)
+    set_colour(C_GREY, 170, 170, 170)
+    set_colour(C_RED, 170, 0, 0)
+    set_colour(C_GREEN, 85, 255, 85)
+    for i = 0, 13 do
+        vdu(23)
+        vdu(129 + byte(i))
+        for j = 0, 7 do vdu(glyphs[i * 8 + j]) end
+    end
+    colours(C_CYAN, C_BLUE)
+    cls()
+end
+
+function screen_off()
+    vdu(23) vdu(0) vdu(0x91)            -- the letters as they were
+    asm
+        ld a,22                         ; back to the mode MOS was in
+        call rt_vdu
+        ld a,(rt_mos_mode)
+        call rt_vdu
+    end
+end
+
+-- a character; the VDP takes some codes as commands
+function put_char(byte c)
+    if c < 32 or c == 127 then c = '.' end
+    vdu(c)
+end
+
+function repeat_char(byte c, byte n)
+    while n > 0 do
+        vdu(c)
+        n -= 1
+    end
+end
+
+-- s in exactly w columns: cut (with a ~) or filled with spaces
+function field(string s, byte w)
+    byte n = len(s)
+    bool cut_off = n > w
+    if cut_off then n = w - 1 end
+    byte i = 0
+    while i < n do
+        put_char(asc(s, i))
+        i += 1
+    end
+    if cut_off then
+        vdu('~')
+    else
+        repeat_char(' ', w - n)
+    end
+end
+
+function field_right(string s, byte w)
+    byte n = len(s)
+    if n < w then repeat_char(' ', w - n) end
+    field(s, n)
+end
+
+-- a frame with a title, empty inside
+function frame(byte row, byte col, byte h, byte w, string title)
+    at(row, col)
+    byte t = len(title)
+    vdu(G_TL)
+    if t == 0 then
+        repeat_char(G_H, w - 2)
+    else
+        if t > w - 6 then t = w - 6 end
+        byte before = (w - 4 - t) / 2
+        repeat_char(G_H, before)
+        vdu(' ')
+        field(title, t)
+        vdu(' ')
+        repeat_char(G_H, w - 4 - t - before)
+    end
+    vdu(G_TR)
+    for r = row + 1, row + h - 2 do
+        at(byte(r), col)
+        vdu(G_V)
+        repeat_char(' ', w - 2)
+        vdu(G_V)
+    end
+    at(row + h - 1, col)
+    vdu(G_BL)
+    repeat_char(G_H, w - 2)
+    vdu(G_BR)
+end
+
+-- rows a..b, columns l..r one row up or down: the VDP moves them
+function scroll_area(byte a, byte b, byte l, byte r, bool up)
+    vdu(28) vdu(l) vdu(b) vdu(r) vdu(a)
+    vdu(23) vdu(7) vdu(0)
+    if up then vdu(3) else vdu(2) end
+    vdu(8)
+    vdu(26)
+end
+
+-- ------------------------------------------------------------ the keyboard
+
+byte kq_tail = 0
+byte kq_head = 0
+byte kq[128]                -- 32 key events: ASCII, modifiers, key, down
+
+-- MOS calls kb_event with every key event (the runtime takes it away at
+-- the end of the program)
+function keys_on()
+    asm
+        ld.lil hl,kb_event
+        ld c,0
+        ld a,$1D                ; mos_setkbvector
+        call rt_mos
+        jr kb_event_end
+kb_event:
+        push af
+        push bc
+        push hl
+        ld.lil hl,g_kq_tail
+        ld.lil a,(hl)
+        inc a
+        and 31
+        ld b,a
+        ld.lil a,(g_kq_head)
+        cp b
+        jr z,.full              ; (no room: the event is lost)
+        ld.lil a,(hl)
+        ld.lil (hl),b
+        add a,a
+        add a,a
+        ld.lil hl,g_kq
+        ld.lil bc,0
+        ld c,a
+        add.lil hl,bc
+        ld b,4
+.copy:
+        ld.lil a,(de)
+        ld.lil (hl),a
+        inc.lil de
+        inc.lil hl
+        djnz .copy
+.full:
+        pop hl
+        pop bc
+        pop af
+        ret
+kb_event_end:
+    end
+end
+
+-- a key event as a character or one of the K_ codes (0: nothing)
+function key_code(byte ascii, byte mods, byte vk) -> byte
+    if vk == 150 or vk == 151 then return K_UP end
+    if vk == 152 or vk == 153 then return K_DOWN end
+    if vk == 154 or vk == 155 then return K_LEFT end
+    if vk == 156 or vk == 157 then return K_RIGHT end
+    if vk == 133 or vk == 134 then return K_HOME end
+    if vk == 135 or vk == 136 then return K_END end
+    if vk == 146 or vk == 147 then return K_PGUP end
+    if vk == 148 or vk == 149 then return K_PGDN end
+    if vk == 128 or vk == 129 then return K_INS end
+    if vk == 130 or vk == 131 then return K_DEL end
+    if vk == 132 then return K_BS end
+    if vk == 125 then return K_ESC end
+    if vk == 142 then return K_TAB end
+    if vk >= 159 and vk <= 170 then
+        if vk == 162 and mods & 2 ~= 0 then return K_NEWFILE end
+        if vk == 164 and mods & 2 ~= 0 then return K_RENAME end
+        return K_F + vk - 158
+    end
+    if vk == 143 or vk == 144 or ascii == 13 then return K_ENTER end
+    if mods & 1 ~= 0 then                       -- Ctrl
+        if vk >= 22 and vk <= 47 then return K_CTRL + vk - 21 end
+        if vk >= 48 and vk <= 73 then return K_CTRL + vk - 47 end
+        return 0
+    end
+    if ascii >= 32 and ascii < 127 then return ascii end
+    return 0
+end
+
+-- the next key, or 0 when none waits
+function poll_key() -> byte
+    while kq_head ~= kq_tail do
+        byte o = kq_head * 4
+        byte k = 0
+        if kq[o + 3] ~= 0 then k = key_code(kq[o], kq[o + 1], kq[o + 2]) end
+        kq_head = (kq_head + 1) & 31
+        if k ~= 0 then return k end
+    end
+    return 0
+end
+
+function next_key() -> byte
+    while true do
+        byte k = poll_key()
+        if k ~= 0 then return k end
+        vsync()
+    end
+    return 0
+end
+
+-- ------------------------------------------------------------ questions
+
+const BOX_COL = 8
+const BOX_W = 64
+const BOX_IN = 60           -- the width inside
+
+-- a box of h rows in the middle of the screen
+function box(string title, byte h, byte fg, byte bg)
+    colours(fg, bg)
+    frame(9, BOX_COL, h, BOX_W, title)
+end
+
+-- row r of the box
+function box_text(byte r, string s)
+    at(9 + r, BOX_COL + 2)
+    field(s, BOX_IN)
+end
+
+function message(string title, string a, string b)
+    box(title, 7, C_WHITE, C_RED)
+    box_text(2, a)
+    box_text(3, b)
+    box_text(5, "Press a key")
+    next_key()
+end
+
+-- yes: Y or Enter
+function confirm(string title, string a, string b, bool danger) -> bool
+    if danger then
+        box(title, 7, C_WHITE, C_RED)
+    else
+        box(title, 7, C_BLACK, C_GREY)
+    end
+    box_text(2, a)
+    box_text(3, b)
+    box_text(5, "Y = yes    N, Esc = no")
+    while true do
+        byte k = next_key()
+        if k == 'y' or k == 'Y' or k == K_ENTER then return true end
+        if k == 'n' or k == 'N' or k == K_ESC then return false end
+    end
+    return false
+end
+
+bool ask_esc = false        -- the last ask() ended with Esc
+bool ask_keeps = false      -- the next ask(): typing goes on after `first`
+
+-- a line of text; "" after Esc. The first character typed replaces `first`.
+function ask(string title, string label, string first) -> string
+    string s = first
+    bool fresh = not ask_keeps
+    ask_keeps = false
+    ask_esc = false
+    box(title, 7, C_BLACK, C_GREY)
+    box_text(2, label)
+    box_text(5, "Enter = go    Esc = cancel")
+    while true do
+        colours(C_BLACK, C_TEAL)
+        at(12, BOX_COL + 2)
+        -- the end of a long one
+        byte n = len(s)
+        if n > BOX_IN - 1 then
+            field(sub(s, n - BOX_IN + 1, BOX_IN - 1) .. "_", BOX_IN)
+        else
+            field(s .. "_", BOX_IN)
+        end
+        byte k = next_key()
+        if k == K_ESC then
+            ask_esc = true
+            return ""
+        end
+        if k == K_ENTER then return s end
+        if k == K_BS and len(s) > 0 then s = sub(s, 0, len(s) - 1) end
+        if k >= 32 and k < 127 then
+            if fresh then s = "" end
+            if len(s) < 62 then s = s .. chr(k) end
+        end
+        fresh = false
+    end
+    return ""
+end

@@ -795,7 +795,7 @@ fn selfhost_ide_run_returns() {
     let mut waiting = false;
     for _ in 0..400 {
         cpu.run_frames(50).unwrap_or_else(|e| panic!("{e}\n{}", cpu.vdp.text()));
-        if cpu.vdp.text().contains("Press a key to return to the IDE") {
+        if cpu.vdp.text().contains("Press a key to go back") {
             waiting = true;
             break;
         }

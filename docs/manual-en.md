@@ -1904,6 +1904,7 @@ of values that are still in a register).
 | `classes.lz80n` | structs, classes, methods, arrays of objects |
 | `inherit.lz80n` | constructors, inheritance, struct results, struct lists |
 | `text.lz80n` | text output, 16 colours |
+| `editor.lz80n` | a little text editor: 80 columns in 640 × 240 (8 × 8 letters of narrow pixels) or in 320 × 240 (a 4 × 8 VDP font, `VDU 23,0,&95`), MOS key events, files |
 | `layer2.lz80n` | drawing, text and sprites over the graphics |
 | `math.lz80n` | `fixed`, `sin`/`cos`/`atan2`/`sqrt`, double buffering |
 | `palette.lz80n` | colour cycling |

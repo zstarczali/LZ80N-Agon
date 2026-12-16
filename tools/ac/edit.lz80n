@@ -1,0 +1,462 @@
+-- edit.lz80n -- Agon Commander: the editor (F4), from examples/editor.lz80n
+--
+-- At most 800 lines of 79 characters. A file that does not fit as it is
+-- is not opened: saving it would lose a part of it.
+
+const MAXL = 800            -- lines of text
+const LSIZE = 80            -- bytes of a line: its text, then its length
+const LMAX = 79
+const ROWS = 28             -- rows of text: between the two bars
+
+far noinit byte text[64000] -- MAXL places of LSIZE bytes
+byte buf[16384]             -- for copying files, the viewer, a line to save
+word place[800]             -- line -> its place (always all of them)
+word nlines = 1
+word cy = 0                 -- the cursor: line, column
+byte cx = 0
+word top = 0                -- the first line on the screen
+byte shown[28]              -- characters on each row of the screen
+word dirty_a = 0xFFFF       -- lines to draw again: first, last
+word dirty_b = 0
+byte clip[80]               -- the line Ctrl+X took
+bool has_clip = false
+string msg = ""
+bool modified = false
+bool crlf = false           -- the file's lines end in CR LF
+
+-- ------------------------------------------------------------ the text
+
+-- n bytes of the text to another place (from the first one on)
+function copy_text(word from, word to, byte n)
+    byte i = 0
+    while i < n do
+        text[to + i] = text[from + i]
+        i += 1
+    end
+end
+
+function start_of(word l) -> word
+    return place[l] * LSIZE
+end
+
+function length(word l) -> byte
+    return text[place[l] * LSIZE + LMAX]
+end
+
+function set_length(word l, byte n)
+    text[place[l] * LSIZE + LMAX] = n
+end
+
+function redraw(word a, word b)
+    if a < dirty_a then dirty_a = a end
+    if b > dirty_b then dirty_b = b end
+end
+
+function clear_text()
+    for i = 0, MAXL - 1 do place[i] = i end
+    nlines = 1
+    set_length(0, 0)
+    cy = 0
+    cx = 0
+    top = 0
+    modified = false
+    crlf = false
+    redraw(0, 0xFFFF)
+end
+
+-- an empty line in front of line l (one of the unused places)
+function insert_empty(word l) -> bool
+    if nlines == MAXL then
+        msg = "The text is full"
+        return false
+    end
+    word p = place[nlines]
+    word i = nlines
+    while i > l do
+        place[i] = place[i - 1]
+        i -= 1
+    end
+    place[l] = p
+    nlines += 1
+    set_length(l, 0)
+    redraw(l, 0xFFFF)
+    return true
+end
+
+function remove(word l)
+    redraw(l, 0xFFFF)
+    word p = place[l]
+    nlines -= 1
+    while l < nlines do
+        place[l] = place[l + 1]
+        l += 1
+    end
+    place[nlines] = p
+end
+
+-- line l from column c on becomes a line of its own
+function split(word l, byte c) -> bool
+    if not insert_empty(l + 1) then return false end
+    byte n = length(l) - c
+    copy_text(start_of(l) + c, start_of(l + 1), n)
+    set_length(l + 1, n)
+    set_length(l, c)
+    redraw(l, 0xFFFF)
+    return true
+end
+
+-- line l + 1 goes to the end of line l
+function join(word l)
+    byte n = length(l)
+    byte m = length(l + 1)
+    if n + m > LMAX then
+        msg = "The two lines do not fit in one"
+        return
+    end
+    copy_text(start_of(l + 1), start_of(l) + n, m)
+    set_length(l, n + m)
+    redraw(l, l)
+    remove(l + 1)
+    modified = true
+end
+
+-- a full line: its last word (or what is after the cursor) to a new line
+function wrap() -> bool
+    word s = start_of(cy)
+    byte c = LMAX
+    if cx < LMAX then c = LMAX - 1 end
+    byte i = c
+    while i > 0 do
+        if text[s + i - 1] == ' ' then
+            c = i
+            break
+        end
+        i -= 1
+    end
+    if not split(cy, c) then return false end
+    if cx >= c then
+        cx -= c
+        cy += 1
+    end
+    return true
+end
+
+function type_char(byte ch)
+    if length(cy) == LMAX then
+        if not wrap() then return end
+    end
+    word s = start_of(cy)
+    byte n = length(cy)
+    byte i = n
+    while i > cx do
+        text[s + i] = text[s + i - 1]
+        i -= 1
+    end
+    text[s + cx] = ch
+    set_length(cy, n + 1)
+    cx += 1
+    modified = true
+    redraw(cy, cy)
+end
+
+function delete_char()
+    byte n = length(cy)
+    if cx < n then
+        word a = start_of(cy) + cx
+        copy_text(a + 1, a, n - cx - 1)
+        set_length(cy, n - 1)
+        modified = true
+        redraw(cy, cy)
+    elseif cy + 1 < nlines then
+        join(cy)
+    end
+end
+
+function backspace()
+    if cx > 0 then
+        cx -= 1
+        delete_char()
+    elseif cy > 0 then
+        cy -= 1
+        cx = length(cy)
+        join(cy)
+    end
+end
+
+function cut()
+    word s = start_of(cy)
+    for i = 0, LSIZE - 1 do clip[i] = text[s + i] end
+    has_clip = true
+    if nlines > 1 then
+        remove(cy)
+        if cy == nlines then cy -= 1 end
+    else
+        set_length(0, 0)
+        redraw(0, 0)
+    end
+    cx = 0
+    modified = true
+end
+
+function paste()
+    if not has_clip then return end
+    if not insert_empty(cy) then return end
+    word s = start_of(cy)
+    for i = 0, LSIZE - 1 do text[s + i] = clip[i] end
+    cy += 1
+    cx = 0
+    modified = true
+end
+
+-- ------------------------------------------------------------ the screen
+
+function draw_row(byte r)
+    word l = top + r
+    byte n = 0
+    at(r + 1, 0)
+    if l < nlines then
+        n = length(l)
+        word a = start_of(l)
+        byte i = 0
+        while i < n do
+            put_char(text[a + i])
+            i += 1
+        end
+    end
+    -- spaces over what was longer before
+    if shown[r] > n then repeat_char(' ', shown[r] - n) end
+    shown[r] = n
+end
+
+function draw_cursor(bool on)
+    byte c = ' '
+    if cx < length(cy) then c = text[start_of(cy) + cx] end
+    at(byte(cy - top) + 1, cx)
+    if on then colours(C_BLACK, C_YELLOW) end
+    put_char(c)
+    colours(C_WHITE, C_BLUE)
+end
+
+function draw_status(string name)
+    at(ROWS + 1, 0)
+    colours(C_BLACK, C_TEAL)
+    vdu(' ')
+    if msg ~= "" then
+        field(msg, 59)
+    elseif modified then
+        field(name .. " *", 59)
+    else
+        field(name, 59)
+    end
+    field("Line " .. (cy + 1) .. "/" .. nlines .. " Col " .. (cx + 1), 20)
+    colours(C_WHITE, C_BLUE)
+end
+
+-- the rows of the text one up or down
+function shift_rows(bool up)
+    scroll_area(1, ROWS, 0, 79, up)
+    if up then
+        for i = 1, ROWS - 1 do shown[i - 1] = shown[i] end
+        shown[ROWS - 1] = 0
+        redraw(top + ROWS - 1, top + ROWS - 1)
+    else
+        byte i = ROWS - 1
+        while i > 0 do
+            shown[i] = shown[i - 1]
+            i -= 1
+        end
+        shown[0] = 0
+        redraw(top, top)
+    end
+end
+
+function show_text(string name)
+    word old = top
+    if cy < top then top = cy end
+    if cy >= top + ROWS then top = cy - ROWS + 1 end
+    if top == old + 1 then
+        shift_rows(true)
+    elseif top + 1 == old then
+        shift_rows(false)
+    elseif top ~= old then
+        redraw(0, 0xFFFF)
+    end
+    for r = 0, ROWS - 1 do
+        word l = top + r
+        if l >= dirty_a and l <= dirty_b then draw_row(byte(r)) end
+    end
+    dirty_a = 0xFFFF
+    dirty_b = 0
+    draw_status(name)
+    draw_cursor(true)
+end
+
+function edit_screen()
+    at(0, 0)
+    colours(C_BLACK, C_TEAL)
+    field("  F2 Save    Ctrl+X Cut line    Ctrl+V Paste line    Esc Back", 80)
+    colours(C_WHITE, C_BLUE)
+    for r = 1, ROWS do
+        at(byte(r), 0)
+        repeat_char(' ', 80)
+        shown[r - 1] = 0
+    end
+    redraw(0, 0xFFFF)
+end
+
+-- ------------------------------------------------------------ files
+
+function save_text(string name) -> bool
+    byte h = file_open(name, FILE_WRITE)
+    if h == FILE_ERROR then
+        msg = "Cannot write the file"
+        return false
+    end
+    bool ok = true
+    word l = 0
+    while l < nlines and ok do
+        word s = start_of(l)
+        word m = length(l)
+        word i = 0
+        while i < m do
+            buf[i] = text[s + i]
+            i += 1
+        end
+        l += 1
+        if l < nlines then
+            if crlf then
+                buf[m] = 13
+                m += 1
+            end
+            buf[m] = 10
+            m += 1
+        end
+        if m > 0 then ok = file_write(h, addr(buf), m) == m end
+    end
+    file_close(h)
+    if ok then
+        modified = false
+        msg = "Saved"
+    else
+        msg = "Write error: the file is not complete!"
+    end
+    return ok
+end
+
+-- false: it does not fit in the editor as it is
+function load_text(string name) -> bool
+    clear_text()
+    byte h = file_open(name, FILE_READ)
+    if h == FILE_ERROR then return true end         -- a new file
+    word l = 0
+    word s = start_of(0)
+    byte c = 0
+    bool ok = true
+    bool cr = false
+    word lf_only = 0
+    word ch = file_getc(h)
+    while ch ~= FILE_EOF and ok do
+        if cr and ch ~= 10 then ok = false end      -- a CR alone
+        if ch == 13 then
+            cr = true
+        elseif ch == 10 then
+            if cr then crlf = true else lf_only += 1 end
+            cr = false
+            set_length(l, c)
+            ok = insert_empty(l + 1)
+            l += 1
+            s = start_of(l)
+            c = 0
+        elseif c == LMAX or ch < 32 and ch ~= 9 then
+            ok = false
+        else
+            text[s + c] = byte(ch)
+            c += 1
+        end
+        if ok then ch = file_getc(h) end
+    end
+    if ok then set_length(l, c) end
+    file_close(h)
+    if cr or crlf and lf_only > 0 then ok = false end
+    return ok
+end
+
+function edit_key(byte k)
+    if k >= 32 and k < 127 then
+        type_char(k)
+    elseif k == K_UP then
+        if cy > 0 then cy -= 1 end
+    elseif k == K_DOWN then
+        if cy + 1 < nlines then cy += 1 end
+    elseif k == K_LEFT then
+        if cx > 0 then
+            cx -= 1
+        elseif cy > 0 then
+            cy -= 1
+            cx = length(cy)
+        end
+    elseif k == K_RIGHT then
+        if cx < length(cy) then
+            cx += 1
+        elseif cy + 1 < nlines then
+            cy += 1
+            cx = 0
+        end
+    elseif k == K_HOME then
+        cx = 0
+    elseif k == K_END then
+        cx = length(cy)
+    elseif k == K_PGUP then
+        if cy > ROWS then cy -= ROWS else cy = 0 end
+    elseif k == K_PGDN then
+        cy += ROWS
+        if cy >= nlines then cy = nlines - 1 end
+    elseif k == K_ENTER then
+        if split(cy, cx) then
+            cy += 1
+            cx = 0
+            modified = true
+        end
+    elseif k == K_BS then
+        backspace()
+    elseif k == K_DEL then
+        delete_char()
+    elseif k == K_CTRL + 24 then            -- X
+        cut()
+    elseif k == K_CTRL + 22 then            -- V
+        paste()
+    end
+    if cx > length(cy) then cx = length(cy) end
+end
+
+function edit_file(string name)
+    if not load_text(name) then
+        message("Edit", "This file does not fit in the editor:", "800 lines of 79 characters, text only. F3 shows it.")
+        return
+    end
+    msg = ""
+    edit_screen()
+    show_text(name)
+    while true do
+        byte k = next_key()
+        draw_cursor(false)
+        msg = ""
+        if k == K_ESC or k == K_F + 10 then
+            if not modified then return end
+            box("Edit", 7, C_BLACK, C_GREY)
+            box_text(2, "The text has changed. Save it?")
+            box_text(5, "Y = yes    N = no    Esc = back to the text")
+            byte a = next_key()
+            if a == 'n' or a == 'N' then return end
+            if a == 'y' or a == 'Y' then
+                if save_text(name) then return end
+            end
+            edit_screen()
+        elseif k == K_F + 2 or k == K_CTRL + 19 then
+            save_text(name)
+        else
+            edit_key(k)
+        end
+        show_text(name)
+    end
+end
