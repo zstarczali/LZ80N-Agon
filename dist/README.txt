@@ -41,6 +41,7 @@ CONTENTS
   agon/bin/ac.bin            AC, the Agon Commander: a file manager with two
                              panels; copy it into the bin folder of the SD
                              card, then type  ac  at the MOS prompt
+  agon/lz80n/ac/             the source of AC (ac.lz80n is the main file)
   README.txt                 this file
   CHANGELOG.md               what is new in each version
   LICENSE                    LZ80N licence (MIT)

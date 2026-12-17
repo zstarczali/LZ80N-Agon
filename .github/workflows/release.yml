@@ -5,7 +5,7 @@ name: release
 # into one archive per platform. The compiler that runs on the Agon itself
 # (lz80nc --export-selfhost: lexer.bin ... asm.bin, ide.bin) goes into every
 # archive (agon/) and into lz80n-<version>-agon-sdcard.zip, with AC, the
-# Agon Commander, as bin/ac.bin.
+# Agon Commander, as bin/ac.bin (its source: lz80n/ac/).
 #
 # * push a tag `v1.2.3` (it must match compiler/Cargo.toml) -> GitHub release
 # * run it by hand (Actions -> release -> Run workflow) -> the archives are
@@ -83,6 +83,9 @@ jobs:
           mkdir -p agon/bin
           ./compiler/target/release/lz80nc tools/ac/ac.lz80n -o agon/bin/ac.bin
           rm -f agon/bin/ac.asm
+          # and its source, next to the examples
+          mkdir -p agon/lz80n/ac
+          cp tools/ac/*.lz80n agon/lz80n/ac/
           (cd agon && zip -qr "../lz80n-$v-agon-sdcard.zip" lz80n bin)
           ls -l agon/lz80n agon/bin "lz80n-$v-agon-sdcard.zip"
 
