@@ -126,6 +126,38 @@ fn run_sd(name: &str, src: &str, files: &[(&str, &[u8])]) -> (String, Mos) {
     (m.printed.clone(), std::mem::take(&mut m.mos))
 }
 
+/// The programs of the language help (docs/help): all of them compile, and
+/// those with `-->` comments print what these say.
+#[test]
+fn help_examples() {
+    let mut bad = vec![];
+    for (page, n, src) in crate::helpfiles::examples() {
+        let name = format!("{page}, program {n}");
+        let want = crate::helpfiles::example_output(&src);
+        let r = std::panic::catch_unwind(|| match &want {
+            Some(_) => run_sd("help", &src, &[]).0,
+            None => {
+                build_opts("help", &src, false);
+                String::new()
+            }
+        });
+        match (r, want) {
+            (Err(e), _) => {
+                let m = e.downcast_ref::<String>().map(|s| s.chars().take(300).collect::<String>()).unwrap_or_default();
+                bad.push(format!("{name}: {m}"));
+            }
+            (Ok(got), Some(want)) => {
+                let got: Vec<&str> = got.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+                if got.join("\n") != want {
+                    bad.push(format!("{name}: printed {got:?}, not {want:?}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(bad.is_empty(), "{} bad examples:\n{}", bad.len(), bad.join("\n"));
+}
+
 #[test]
 fn spec_variables_and_loops() {
     assembles(

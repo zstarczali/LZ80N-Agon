@@ -8,6 +8,7 @@ mod ast;
 mod codegen;
 mod compress;
 mod diag;
+mod helpfiles;
 mod helptext;
 mod include;
 mod lexer;
@@ -21,7 +22,6 @@ mod runtime_agon;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub use helptext::help_text;
 
 /// Compile a program for the Agon: its assembly (a MOS executable when
 /// assembled). `main`: the path of the main source file (so
@@ -354,6 +354,11 @@ pub fn token_records(src: &str) -> Vec<u8> {
 /// A program built for the SD card: (file name, MOS executable, symbols).
 pub type Built = (String, Vec<u8>, std::collections::HashMap<String, i64>);
 
+/// The files of the IDE's language help (`lib/help/`).
+fn ide_help() -> Vec<(String, String)> {
+    helpfiles::help_files(&helptext::for_the_agon(include_str!("../../docs/manual-en.md")))
+}
+
 /// The self-hosted compiler (`--export-selfhost DIR`): the stages as MOS
 /// executables, the runtime texts, the modules, the sources, `chain.on`
 /// (each stage starts the next).
@@ -373,7 +378,9 @@ pub fn export_selfhost_agon(dir: &Path) -> Result<Vec<Built>, String> {
         write(&format!("src/{name}"), src.as_bytes())?;
     }
     write("chain.on", b"1")?;
-    write("lib/help.txt", help_text(&helptext::for_the_agon(include_str!("../../docs/manual-en.md"))).as_bytes())?;
+    for (name, text) in ide_help() {
+        write(&format!("lib/help/{name}"), text.as_bytes())?;
+    }
     write("lib/version.txt", format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes())?;
     let mut built = vec![];
     for stage in ["lexer", "codegen", "assets", "asm", "ide"] {

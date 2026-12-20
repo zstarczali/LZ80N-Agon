@@ -110,8 +110,6 @@ const SCRIPT_N = 4000
 const USIZE = 4096
 const UMAX = 3840
 const CLIP_N = 8192
-const HT1_N = 15280
-const HL_N = 2500
 const MACHINE = "Agon"
 
 
@@ -1387,6 +1385,11 @@ byte tab_w[4]
 
 function draw_menu_bar()
     row_clear(C_MENU)
+    if hv_open then
+        hv_bar()
+        put_row(0)
+        return
+    end
     byte m = 0
     while m < NMENUS do
         byte colour = C_MENU
@@ -1451,7 +1454,7 @@ function draw_status()
             if message ~= "" then
                 row_text(1, message, msg_colour)
             else
-                row_text(1, "Manual: arrows, left/right chapter, ENTER, F find, N next, BREAK close", C_STATUS)
+                row_text(1, "Manual: left/right topic  ENTER open  BkSp back  C contents  I index  F N find", C_STATUS)
             end
             put_row(STATUS_ROW)
             return
@@ -2083,6 +2086,17 @@ function right_click()
         return
     end
     if prompt_kind ~= 0 or ask_act ~= 0 then return end
+    -- (the menu works on the text: not over the manual or a list)
+    if hv_open then
+        hv_back()
+        return
+    end
+    if br_open then return end
+    if out_open then
+        out_open = false
+        redraw_all = true
+        return
+    end
     drag = false
     if not sel_on and mouse_text() then
         word l = hit_line
@@ -2132,6 +2146,10 @@ function click()
             set_msg("", C_STATUS)
             redraw_all = true
         end
+        return
+    end
+    if hv_open then
+        if r == 0 then hv_bar_click(c) else hv_click(r) end
         return
     end
     byte was_menu = 255
@@ -4536,7 +4554,7 @@ function run_item(byte it)
     elseif it == 18 then
         show_output()
     elseif it == 19 then
-        hv_show("lib/help.txt", hv_cur)
+        hv_menu()
     elseif it == 20 then
         format_code()
     elseif it == 21 then
@@ -5441,103 +5459,177 @@ function browser_wheel(sbyte d)
 end
 
 -- ---------------------------------------------------------------- the manual
--- Help -> Language manual: help.txt, the LZ80N
--- manual, in the text area: the cursor keys move, left / right go to the
--- previous / next chapter, ENTER on a line of the contents opens that
--- chapter, F finds a text (N: again), EXT H in the editor looks up the
--- word under the cursor. BREAK closes it.
+-- Help -> Language manual: the files of lib/help/ (one topic each, laid out
+-- by the export) in the text area; only the topic on the screen is in
+-- memory. 00.txt is the contents, then the language reference and the
+-- manual's chapters, 99.txt lists every word; words.txt says in which topic
+-- and line a word is described. The cursor keys move, left / right go to
+-- the previous / next topic, ENTER opens what the line names, Backspace goes
+-- back, F finds a text in all topics (N: again), EXT H in the editor looks
+-- up the word under the cursor. BREAK closes it.
 
-far byte ht0[65280]         -- the text (two arrays: a manual is over 64K)
-far byte ht1[HT1_N]
-far word hl_off[HL_N]       -- the lines: offset, array, length, kind
-far byte hl_arr[HL_N]
+const HT_N = 24576          -- the longest topic and its lines (the export
+const HL_N = 600            -- keeps to them)
+far byte ht[HT_N]           -- the text of the topic
+far word hl_off[HL_N]       -- its lines: offset, length, kind
 far byte hl_len[HL_N]
 far byte hl_kind[HL_N]      -- 0 text, 1 chapter, 2 section, 3 code, 4 table
-                            -- head, 5 table row, 6 rule (help.txt marks)
+                            -- head, 5 table row, 6 rule, 7 a topic to open
+                            -- (its number is the first two characters)
 word hl_n = 0
+byte hv_topic = 255         -- the topic in ht (255: none)
 word hv_top = 0
 word hv_cur = 0
 bool hv_open = false
-string hv_file = ""
 string hv_find = ""
-
-function ht_get(byte a, word o) -> byte
-    if a == 0 then return ht0[o] end
-    return ht1[o]
-end
+byte hv_bt[8]               -- Backspace goes back to these topics and lines
+word hv_bl[8]
+byte hv_bn = 0
 
 -- byte i of line l
 function hl_byte(word l, byte i) -> byte
-    return ht_get(hl_arr[l], hl_off[l] + i)
+    return ht[hl_off[l] + i]
 end
 
--- read a manual (help.txt: lines already laid out by the export)
-function hv_load(string name) -> bool
-    if hv_file == name then return true end
-    byte h = file_open(name, FILE_READ)
-    if h == FILE_ERROR then
-        set_msg("cannot read " .. name, C_ERR)
-        redraw_line = true
-        return false
-    end
-    set_msg("reading the manual...", C_STATUS)
-    draw_status()
-    hl_n = 0
-    byte arr = 0
-    word pos = 0
+function hv_error(string t)
+    set_msg(t, C_ERR)
+    redraw_line = true
+end
+
+-- the next line of a help file: its text in lbuf, length and kind here
+byte hv_ln = 0
+byte hv_lk = 0
+
+function hv_line(byte h) -> bool
+    hv_ln = 0
+    hv_lk = 0
     word c = file_getc(h)
-    while c ~= FILE_EOF and hl_n < HL_N do
-        -- one line into lbuf
-        byte n = 0
-        while c ~= FILE_EOF and c ~= 10 do
-            if n < 250 then
-                lbuf[n] = byte(c)
-                n += 1
-            end
-            c = file_getc(h)
+    if c == FILE_EOF then return false end
+    if c >= 0x11 and c <= 0x17 then
+        hv_lk = byte(c) - 0x10
+        c = file_getc(h)
+    end
+    while c ~= FILE_EOF and c ~= 10 do
+        if hv_ln < 250 then
+            lbuf[hv_ln] = byte(c)
+            hv_ln += 1
         end
-        if c == 10 then c = file_getc(h) end
-        byte kind = 0
-        byte from = 0
-        if n > 0 and lbuf[0] >= 0x11 and lbuf[0] <= 0x16 then
-            kind = lbuf[0] - 0x10
-            from = 1
-        end
-        -- into the arrays (a line does not cross from one to the other)
-        word cap = 65280
-        if arr == 1 then cap = HT1_N end
-        if cap - pos < n then
-            if arr == 1 then break end
-            arr = 1
-            pos = 0
-        end
+        c = file_getc(h)
+    end
+    return true
+end
+
+function hv_name(byte t) -> string
+    return "lib/help/" .. chr('0' + t / 10) .. chr('0' + t % 10) .. ".txt"
+end
+
+-- topic t into memory
+function hv_load(byte t) -> bool
+    if hv_topic == t then return true end
+    byte h = file_open(hv_name(t), FILE_READ)
+    if h == FILE_ERROR then return false end
+    hl_n = 0
+    word pos = 0
+    while hl_n < HL_N and hv_line(h) do
+        if word(HT_N) - pos < hv_ln then break end
         hl_off[hl_n] = pos
-        hl_arr[hl_n] = arr
-        hl_len[hl_n] = n - from
-        hl_kind[hl_n] = kind
-        byte i = from
-        while i < n do
-            if arr == 0 then ht0[pos] = lbuf[i] else ht1[pos] = lbuf[i] end
+        hl_len[hl_n] = hv_ln
+        hl_kind[hl_n] = hv_lk
+        byte i = 0
+        while i < hv_ln do
+            ht[pos] = lbuf[i]
             pos += 1
             i += 1
         end
         hl_n += 1
     end
     file_close(h)
-    hv_file = name
-    set_msg("", C_STATUS)
+    hv_topic = t
     return true
 end
 
-function hv_show(string name, word at_)
-    if not hv_load(name) then return end
-    hv_open = true
-    if at_ >= hl_n then at_ = 0 end
-    hv_cur = at_
-    hv_top = at_
+-- topic t on the screen, the cursor on line l
+function hv_show(byte t, word l) -> bool
+    if not hv_load(t) then return false end
+    if l >= hl_n then l = 0 end
+    hv_cur = l
+    hv_top = l
     if hv_top > 3 then hv_top -= 3 else hv_top = 0 end
     set_msg("", C_STATUS)
-    redraw_all = true
+    redraw_line = true
+    if hv_open then
+        draw_hv()
+    else
+        hv_open = true
+        redraw_all = true
+    end
+    return true
+end
+
+-- the same, and Backspace comes back to where we were
+function hv_jump(byte t, word l)
+    byte ot = hv_topic
+    word ol = hv_cur
+    bool was = hv_open
+    if not hv_show(t, l) then
+        hv_error("cannot read " .. hv_name(t))
+        return
+    end
+    if not was then
+        hv_bn = 0
+        return
+    end
+    if hv_bn == 8 then
+        byte i = 1
+        while i < 8 do
+            hv_bt[i - 1] = hv_bt[i]
+            hv_bl[i - 1] = hv_bl[i]
+            i += 1
+        end
+        hv_bn = 7
+    end
+    hv_bt[hv_bn] = ot
+    hv_bl[hv_bn] = ol
+    hv_bn += 1
+end
+
+function hv_back()
+    if hv_bn == 0 then
+        -- nowhere to go back to: the contents
+        if hv_topic ~= 0 then hv_show(0, 0) end
+        return
+    end
+    hv_bn -= 1
+    hv_show(hv_bt[hv_bn], hv_bl[hv_bn])
+end
+
+-- the word w in words.txt ("word topic line"): jump there
+function hv_lookup(string w) -> bool
+    byte h = file_open("lib/help/words.txt", FILE_READ)
+    if h == FILE_ERROR then
+        hv_error("cannot read lib/help/words.txt")
+        return true
+    end
+    byte n = len(w)
+    bool hit = false
+    while not hit and hv_line(h) do
+        if hv_ln > n and lbuf[n] == ' ' and lbuf[0] == asc(w, 0) then
+            byte i = 1
+            while i < n and lbuf[i] == asc(w, i) do i += 1 end
+            hit = i == n
+        end
+    end
+    file_close(h)
+    if not hit then return false end
+    byte t = (lbuf[n + 1] - '0') * 10 + lbuf[n + 2] - '0'
+    word l = 0
+    byte k = n + 4
+    while k < hv_ln do
+        l = l * 10 + (lbuf[k] - '0')
+        k += 1
+    end
+    hv_jump(t, l)
+    return true
 end
 
 function hv_close()
@@ -5560,7 +5652,7 @@ function hv_row(byte r)
                 rowa[x] = C_MENU * 2
                 x += 1
             end
-        elseif k == 2 then
+        elseif k == 2 or k == 7 then
             colour = C_KEY
         elseif k == 3 then
             colour = C_NUM
@@ -5572,6 +5664,7 @@ function hv_row(byte r)
         byte now = colour
         byte n = hl_len[l]
         byte i = 0
+        if k == 7 then i = 2 end
         byte x = 1
         while i < n and x < 79 do
             byte c = hl_byte(l, i)
@@ -5642,109 +5735,100 @@ function hv_go(word l)
     hv_row(byte(l - hv_top) + TEXT_TOP)
 end
 
--- does line l start with the text t?
-function hv_starts(word l, string t) -> bool
-    if hl_len[l] < len(t) then return false end
-    byte i = 0
-    while i < len(t) do
-        if hl_byte(l, i) ~= asc(t, i) then return false end
-        i += 1
-    end
-    return true
-end
+const HV_NONE = 0xFFFF      -- hv_scan: the text is not in the topic
+const HV_NOFILE = 0xFFFE    -- there is no such topic
 
--- the next (dir 1) or previous chapter: a line starting with "## "
-function hv_chapter(bool next)
-    word l = hv_cur
-    while true do
-        if next then
-            if l + 1 >= hl_n then return end
-            l += 1
-        else
-            if l == 0 then return end
-            l -= 1
+-- the first line of topic t, from line `from` on, with the text w (lower
+-- case; the letters compared without case); read from the file, so the topic
+-- on the screen stays in memory
+function hv_scan(byte t, string w, word from) -> word
+    byte h = file_open(hv_name(t), FILE_READ)
+    if h == FILE_ERROR then return HV_NOFILE end
+    byte n = len(w)
+    byte first = asc(w, 0)
+    word l = 0
+    word got = HV_NONE
+    while got == HV_NONE and hv_line(h) do
+        if l >= from then
+            byte i = 0
+            while i + n <= hv_ln do
+                byte a = lbuf[i]
+                if a >= 'A' and a <= 'Z' then a += 32 end
+                if a == first then
+                    byte j = 1
+                    while j < n do
+                        byte b = lbuf[i + j]
+                        if b >= 'A' and b <= 'Z' then b += 32 end
+                        if b ~= asc(w, j) then break end
+                        j += 1
+                    end
+                    if j == n then
+                        got = l
+                        break
+                    end
+                end
+                i += 1
+            end
         end
-        if hl_kind[l] == 1 then
-            hv_top = l
-            hv_go(l)
-            draw_hv()
-            return
-        end
-    end
-end
-
--- t in line l (letters compared without case)?
-function hv_has(word l, string t) -> bool
-    byte n = len(t)
-    byte ln = hl_len[l]
-    if n == 0 or ln < n then return false end
-    byte i = 0
-    while i + n <= ln do
-        byte j = 0
-        while j < n do
-            byte a = hl_byte(l, i + j)
-            byte b = asc(t, j)
-            if a >= 'A' and a <= 'Z' then a += 32 end
-            if b >= 'A' and b <= 'Z' then b += 32 end
-            if a ~= b then break end
-            j += 1
-        end
-        if j == n then return true end
-        i += 1
-    end
-    return false
-end
-
--- the next line with t after line from (around the end); hl_n if none
-function hv_search(string t, word from) -> word
-    word l = from
-    word tries = 0
-    while tries < hl_n do
         l += 1
-        if l >= hl_n then l = 0 end
-        if hv_has(l, t) then return l end
-        tries += 1
     end
-    return hl_n
+    file_close(h)
+    return got
 end
 
+-- the next line with the text: in this topic, then in the ones after it,
+-- around to this one
 function hv_find_next()
     if hv_find == "" then return end
-    word l = hv_search(hv_find, hv_cur)
-    if l == hl_n then
-        set_msg("not found: " .. hv_find, C_ERR)
-        redraw_line = true
-        return
-    end
-    hv_top = l
-    if hv_top > 3 then hv_top -= 3 else hv_top = 0 end
-    hv_cur = l
-    draw_hv()
-end
-
--- ENTER: a line of the contents ("12. ...") opens its chapter
-function hv_enter()
-    word lc = hv_cur
-    byte n = hl_len[lc]
-    byte i = 0
-    while i < n and hl_byte(lc, i) >= '0' and hl_byte(lc, i) <= '9' do i += 1 end
-    if i == 0 or i >= n or hl_byte(lc, i) ~= '.' then return end
-    string head = ""
-    byte k = 0
-    while k <= i do
-        head = head .. chr(hl_byte(lc, k))
-        k += 1
-    end
-    word l = 0
-    while l < hl_n do
-        if hl_kind[l] == 1 and hv_starts(l, head) then
-            hv_top = l
-            hv_cur = l
-            draw_hv()
+    set_msg("searching...", C_STATUS)
+    draw_status()
+    string w = lower(hv_find)
+    byte k = hv_topic
+    word from = hv_cur + 1
+    bool again = false
+    while true do
+        word l = hv_scan(k, w, from)
+        if l < HV_NOFILE then
+            if k == hv_topic then hv_show(k, l) else hv_jump(k, l) end
             return
         end
-        l += 1
+        if again and k == hv_topic then break end
+        if l == HV_NOFILE or k >= 99 then k = 0 else k += 1 end
+        if k == hv_topic then again = true end
+        from = 0
     end
+    hv_error("not found: " .. hv_find)
+end
+
+-- ENTER: a line of the contents opens its topic, another one the help of
+-- the first code word in it
+function hv_enter()
+    word l = hv_cur
+    if l >= hl_n then return end
+    if hl_kind[l] == 7 then
+        hv_jump((hl_byte(l, 0) - '0') * 10 + hl_byte(l, 1) - '0', 0)
+        return
+    end
+    byte n = hl_len[l]
+    byte i = 0
+    while i < n and hl_byte(l, i) ~= 1 do i += 1 end
+    i += 1
+    string w = ""
+    while i < n do
+        byte c = hl_byte(l, i)
+        if not (is_alpha(c) or is_digit(c)) then break end
+        w = w .. chr(c)
+        i += 1
+    end
+    if w ~= "" and not hv_lookup(w) then hv_error("no help for " .. w) end
+end
+
+-- the left button: the cursor to the line; on the cursor line: ENTER
+function hv_click(word r)
+    if r < TEXT_TOP or r >= TEXT_TOP + TEXT_ROWS then return end
+    word l = hv_top + (r - TEXT_TOP)
+    if l >= hl_n then return end
+    if l == hv_cur then hv_enter() else hv_go(l) end
 end
 
 function hv_key(word k)
@@ -5763,17 +5847,25 @@ function hv_key(word k)
     elseif k == K_PGDN then
         hv_go(hv_cur + TEXT_ROWS)
     elseif k == K_LEFT then
-        hv_chapter(false)
+        if hv_topic == 99 then
+            hv_show(0, 0)
+        elseif hv_topic > 0 then
+            hv_show(hv_topic - 1, 0)
+        end
     elseif k == K_RIGHT then
-        hv_chapter(true)
+        if hv_topic < 98 then hv_show(hv_topic + 1, 0) end
     elseif k == K_EXT + K_UP then
-        hv_top = 0
         hv_go(0)
-        draw_hv()
     elseif k == K_EXT + K_DOWN then
         hv_go(hl_n - 1)
     elseif k == K_ENTER then
         hv_enter()
+    elseif k == K_BS or k == K_DELF then
+        hv_back()
+    elseif k == 'c' or k == 'C' then
+        hv_jump(0, 0)
+    elseif k == 'i' or k == 'I' then
+        hv_jump(99, 0)
     elseif k == 'f' or k == 'F' or k == K_EXT + 'f' then
         prompt(5, "Find in the manual:", hv_find)
     elseif k == 'n' or k == 'N' then
@@ -5781,16 +5873,47 @@ function hv_key(word k)
     end
 end
 
--- EXT H: the word under the cursor in the manual (`word` first)
+-- the bar of the manual in place of the menus: a click is a key
+string hv_bars[] = {"Back", "Contents", "Index", "Find", "Previous", "Next", "Close"}
+byte hv_bar_x[7] = {1, 7, 17, 24, 30, 40, 46}
+byte hv_bar_k[7] = {K_BS, 'c', 'i', 'f', K_LEFT, K_RIGHT, K_BREAK}
+
+function hv_bar()
+    byte i = 0
+    while i < 7 do
+        row_text(hv_bar_x[i], hv_bars[i], C_MENU)
+        i += 1
+    end
+    row_text(66, "LZ80N manual", C_MENUKEY)
+end
+
+function hv_bar_click(word c)
+    byte i = 0
+    while i < 7 do
+        if c + 1 >= hv_bar_x[i] and c <= hv_bar_x[i] + len(hv_bars[i]) then
+            hv_key(hv_bar_k[i])
+            return
+        end
+        i += 1
+    end
+end
+
+-- Help -> Language manual: where it was left, at first the contents
+function hv_menu()
+    byte t = hv_topic
+    if t == 255 then t = 0 end
+    hv_jump(t, hv_cur)
+end
+
+-- EXT H: the help of the word under the cursor
 function context_help()
     load_cur(cy)
     byte a = cx
     while a > 0 and (is_alpha(cur[a - 1]) or is_digit(cur[a - 1])) do a -= 1 end
     byte b = cx
     while b < cur_len and (is_alpha(cur[b]) or is_digit(cur[b])) do b += 1 end
-    if not hv_load("lib/help.txt") then return end
     if a == b then
-        hv_show("lib/help.txt", 0)
+        hv_jump(0, 0)
         return
     end
     string w = ""
@@ -5799,22 +5922,8 @@ function context_help()
         w = w .. chr(cur[i])
         i += 1
     end
-    -- after the contents: code starting with `word(`, then the code `word`,
-    -- then code starting with it, then the word (1 and 2 mark code)
-    word start = 0
-    while start < hl_n and not (hl_kind[start] == 1 and hv_starts(start, "1.")) do start += 1 end
-    if start == hl_n then start = 0 end
-    word l = hv_search(chr(1) .. w .. "(", start)
-    if l == hl_n then l = hv_search(chr(1) .. w .. chr(2), start) end
-    if l == hl_n then l = hv_search(chr(1) .. w, start) end
-    if l == hl_n then l = hv_search(w, start) end
-    if l == hl_n then
-        set_msg("not in the manual: " .. w, C_ERR)
-        redraw_line = true
-        return
-    end
     hv_find = w
-    hv_show("lib/help.txt", l)
+    if not hv_lookup(w) then hv_error("no help for " .. w) end
 end
 
 -- ---------------------------------------------------------------- splash

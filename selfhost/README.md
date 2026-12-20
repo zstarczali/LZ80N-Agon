@@ -102,9 +102,16 @@ variables.
   `lexer.bin`. The IDE comes back with the result in the status line and
   puts the cursor on the line of an error.
 * File -> Open is a file browser (`file_opendir` / `file_readdir`).
-* Help -> Language manual shows `lib/help.txt` (written by the export from
-  `docs/manual-en.md` without the parts about the PC, laid out for 80
-  columns); F1 opens it at the word under the cursor.
+* Help -> Language manual: the language help in the text area. The export
+  writes it to `lib/help/` (`compiler/src/helpfiles.rs`), laid out for 80
+  columns in ASCII letters, a file for each topic, and only the topic on the
+  screen is in memory (at most 24 KB and 600 lines). `00.txt` is the
+  contents, then come the reference (`docs/help/*.md`) and the chapters of
+  `docs/manual-en.md` without the parts about the PC; `99.txt` is the index
+  of all words, `words.txt` says in which topic and line a word is
+  described. Left / right: the previous / next topic, ENTER opens what the
+  line names, Backspace goes back, C contents, I index, F finds a text in all
+  topics, N again. F1 opens the help of the word under the cursor.
 * A splash screen with the version (`lib/version.txt`).
 * `ide.key`: when it exists its bytes are the keys (`$80` + a letter =
   EXTEND + that letter) and the IDE ends at its end; the tests drive the

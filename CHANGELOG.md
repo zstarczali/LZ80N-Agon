@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.9.0 — 2026-12-20
+
+* Fixed: in the IDE the right button over the manual, the file list or the
+  build output opened the edit menu, whose commands (and those of the menu
+  bar over the manual) then changed the text behind it.
+* A detailed language help in the IDE (Help -> Language manual, F1): 23
+  pages of reference with the description, the parameters and a small program
+  for every function, keyword and constant, explained error messages and
+  recipes, then the manual. Links between the words, a way back, an index
+  from A to Z, and a search through all topics. It is in files of one topic
+  each (`lib/help/`, in place of `lib/help.txt`), so only the topic on the
+  screen takes memory. A bar with Back, Contents, Index and Find for the
+  mouse; the right button goes back. Its source is `docs/help/*.md`; the tests compile
+  every program in it, and run those that say what they print.
+
 ## 1.8.1 — 2026-12-16
 
 * New example `editor.lz80n`: a little text editor with 80 columns,

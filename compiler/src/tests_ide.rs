@@ -306,27 +306,53 @@ fn selfhost_ide_browser() {
 /// a text, ENTER on a line of the contents opens the chapter.
 #[test]
 fn selfhost_ide_manual() {
-    let help = crate::help_text(&crate::helptext::for_the_agon(include_str!("../../docs/manual-en.md")));
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
     let run = |keys: &[u8]| {
-        let cpu = ide_run_files(&[("lib/help.txt", help.as_bytes()), ("ide.key", keys)]);
-        cpu
+        let files: Vec<(&str, &[u8])> = help.iter().map(|(n, t)| (n.as_str(), t.as_bytes())).collect();
+        ide_run(&files, keys)
+    };
+    const LAST: usize = TROWS;
+    // the cursor line: its row and text
+    let cursor = |cpu: &Agon| {
+        let r = (1..=LAST).find(|&r| ide_attr(cpu, r, 0) == 36).expect("no cursor line");
+        (r, ide_row(cpu, r))
     };
     // `upper` under the cursor, EXT H
     let mut k = b"s = upper".to_vec();
     k.push(0x80 | b'h');
     let cpu = run(&k);
-    let rows: Vec<String> = (1..=TROWS).map(|r| ide_row(&cpu, r)).collect();
-    let cur = (1..=TROWS).find(|&r| ide_attr(&cpu, r, 0) == 36).expect("no cursor line");
-    assert!(rows[cur - 1].contains("upper("), "{}", rows[cur - 1]);
-    assert!(ide_row(&cpu, STATUS).contains("Manual"), "{}", ide_row(&cpu, STATUS));
+    let (at, text) = cursor(&cpu);
+    assert!(text.contains("upper(s)"), "{text}");
+    assert!(ide_row(&cpu, LAST + 1).contains("Manual"), "{}", ide_row(&cpu, LAST + 1));
+    // See also: ENTER on `asc` opens it, DELETE comes back
+    let rows: Vec<String> = (1..=LAST).map(|r| ide_row(&cpu, r)).collect();
+    let asc = (at..rows.len()).find(|&r| rows[r].trim_start().starts_with("asc(s, i)")).expect("no See also line");
+    k.extend(vec![2u8; asc + 1 - at]);
+    k.push(13);
+    let (_, text) = cursor(&run(&k));
+    assert!(text.trim_start().starts_with("asc(s, i)") && text.contains("byte"), "{text}");
+    k.push(8);
+    let (_, text) = cursor(&run(&k));
+    assert_eq!(text, rows[asc]);
+    // a word the help does not have
+    let mut k = b"nothing".to_vec();
+    k.push(0x80 | b'h');
+    let cpu = run(&k);
+    assert!(ide_row(&cpu, LAST + 1).contains("no help for nothing"), "{}", ide_row(&cpu, LAST + 1));
+    assert!(ide_row(&cpu, 1).contains("nothing"), "the text stays: {}", ide_row(&cpu, 1));
     // Help -> Language manual, find the contents line "9. Strings", ENTER
-    let mut k = vec![7u8, 4, 4, 4, 4, 2, 13, b'f'];
+    let menu = [7u8, 4, 4, 4, 4, 2, 13];
+    let cpu = run(&menu);
+    assert!(ide_row(&cpu, 1).contains("LANGUAGE HELP"), "{}", ide_row(&cpu, 1));
+    assert!(ide_row(&cpu, 0).contains("Back"), "{}", ide_row(&cpu, 0));
+    let mut k = menu.to_vec();
+    k.push(b'f');
     k.extend(b"9. Strings\r");
     k.push(13);
     let cpu = run(&k);
     assert!(ide_row(&cpu, 1).starts_with(" 9. Strings"), "{}", ide_row(&cpu, 1));
     assert_eq!(ide_attr(&cpu, 1, 40), 36, "the cursor line");
-    assert!(!(1..=TROWS).any(|r| ide_row(&cpu, r).contains("**") || ide_row(&cpu, r).contains('`')), "Markdown marks on the screen");
+    assert!(!(1..=LAST).any(|r| ide_row(&cpu, r).contains("**") || ide_row(&cpu, r).contains('`')), "Markdown marks on the screen");
     // right: the next chapter; BREAK: back to the text
     let mut k2 = k.clone();
     k2.extend([4u8]);
@@ -336,11 +362,34 @@ fn selfhost_ide_manual() {
     k2.push(10);
     let cpu = run(&k2);
     assert_eq!(ide_row(&cpu, 1), "   1");
-    // down past the bottom: the rows move up 5 (shift_rows), the cursor on
-    // the last row; up past the top again: they move down
-    let at9: Vec<String> = (1..=TROWS).map(|r| ide_row(&run(&k), r)).collect();
+    // closed and opened again: at the same place
     let mut k3 = k.clone();
-    // (to the last row, then 5 more)
+    k3.extend([2u8, 2, 2]);
+    let (_, place) = cursor(&run(&k3));
+    k3.push(10);
+    k3.extend(menu);
+    let (_, text) = cursor(&run(&k3));
+    assert_eq!(text, place);
+    // I: the index; find in it looks through the other topics too
+    let mut k3 = menu.to_vec();
+    k3.push(b'i');
+    assert!(ide_row(&run(&k3), 1).contains("INDEX"));
+    let mut k3 = menu.to_vec();
+    k3.push(b'f');
+    k3.extend(b"a ball that bounces\r");
+    let (_, text) = cursor(&run(&k3));
+    assert!(text.contains("A ball that bounces"), "{text}");
+    // not anywhere
+    let mut k3 = menu.to_vec();
+    k3.push(b'f');
+    k3.extend(b"qqqq\r");
+    let cpu = run(&k3);
+    assert!(ide_row(&cpu, LAST + 1).contains("not found: qqqq"), "{}", ide_row(&cpu, LAST + 1));
+    // down past the bottom: the rows move up 5 (shift_rows), the cursor on
+    // the last row; up again: they move down
+    let cpu = run(&k);
+    let at9: Vec<String> = (1..=TROWS).map(|r| ide_row(&cpu, r)).collect();
+    let mut k3 = k.clone();
     k3.extend(vec![2u8; TROWS - 1 + 5]);
     let cpu = run(&k3);
     for r in 1..=TROWS - 5 {
@@ -348,11 +397,10 @@ fn selfhost_ide_manual() {
     }
     assert_eq!(ide_attr(&cpu, TROWS, 40), 36, "the cursor line at the bottom");
     assert_ne!(ide_attr(&cpu, TROWS - 1, 40), 36);
-    // (back up: 6 rows above where it started)
-    k3.extend(vec![1u8; TROWS - 1 + 5 + 6]);
+    k3.extend(vec![1u8; TROWS - 1 + 5]);
     let cpu = run(&k3);
-    for r in 7..=TROWS {
-        assert_eq!(ide_row(&cpu, r), at9[r - 7], "row {r} after the ups");
+    for r in 1..=TROWS {
+        assert_eq!(ide_row(&cpu, r), at9[r - 1], "row {r} after the ups");
     }
     assert_eq!(ide_attr(&cpu, 1, 40), 36, "the cursor line at the top");
 }
