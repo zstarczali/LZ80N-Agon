@@ -9,16 +9,16 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.8.1-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
-**Újdonságok az 1.8.1-ben:**
+**Újdonságok az 1.9.0-ban:**
 
-* az IDE magasabb betűkkel: 28 sornyi szöveg, a Ctrl+5 után 58 (25.1)
-* AC, az Agon Commander: kétpaneles fájlkezelő (`tools/ac`)
-* új példa, az `editor.lz80n`: 80 oszlopos szöveg 640 × 240-ben vagy 320 × 240-ben
-* javítva: az `f(g(a), g(b))` szöveges eredményeknél kétszer a másodikat adta át (9)
+* részletes nyelvi súgó az IDE-ben: minden függvény, kulcsszó és konstans egy
+  kis programmal, mutatóval és kereséssel (Help -> Language manual, 25.1)
+* javítva: a súgó, a fájllista és a build kimenet fölött a jobb gomb a
+  szerkesztő menüjét nyitotta meg, és az a mögötte lévő szöveget módosította
 
 ---
 
@@ -2099,10 +2099,18 @@ vagy hogy egy blokk vagy zárójel nincs lezárva.
 mappák; az ENTER vagy a dupla kattintás megnyit egyet, egy betű az azzal
 kezdődő nevekre ugrik, a `<type a name>` nevet kér.
 
-**Help -> Language manual** ezt a kézikönyvet mutatja (angolul), a PC-ről
-szóló részek nélkül: balra / jobbra a fejezetek között lép, a tartalom egy
-során az ENTER megnyitja a fejezetét, F szöveget keres, N újra keresi. Az F1
-(vagy Ctrl+H) a kurzor alatti szónál nyitja meg.
+A **Help -> Language manual** a nyelvi súgót nyitja meg (angolul): témánként
+egy oldal (típusok, szövegek, rajzolás, hang, fájlok, hibaüzenetek, receptek
+...), ahol minden függvénynek, kulcsszónak és konstansnak van leírása,
+paraméterlistája és egy kis példaprogramja, utánuk a kézikönyv fejezetei. A
+balra / jobbra az előző / következő témára lép, az ENTER megnyitja, amit a sor
+megnevez (a tartalom egy sorát, a „See also” alatti szót), a Backspace
+visszalép, a C a tartalmat, az I az összes szó mutatóját mutatja, az F minden
+témában keres, az N újra keresi. Az F1 (vagy Ctrl+H) a kurzor alatti szó súgóját
+nyitja meg. A témák fájlok az SD-kártyán (`lib/help/`), a memóriában mindig
+csak az éppen látható van. A menüből ott nyílik meg újra, ahol bezártad.
+Egérrel: a felső sáv (Back, Contents, Index, Find, Previous, Next, Close),
+egy sorra másodszor kattintva megnyílik, a jobb gomb visszalép.
 
 ### 25.2 A fordítás lépései
 

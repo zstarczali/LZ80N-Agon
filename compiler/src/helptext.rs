@@ -11,7 +11,7 @@
 //! rule. Inside a line `\x01` ... `\x02` mark inline code.
 
 /// The width of a line (the IDE shows 78 columns of text).
-const WIDTH: usize = 77;
+pub const WIDTH: usize = 77;
 
 pub const CHAPTER: char = '\x11';
 pub const SECTION: char = '\x12';
@@ -23,7 +23,7 @@ pub const CODE_ON: char = '\x01';
 pub const CODE_OFF: char = '\x02';
 
 /// The letters outside ASCII as ASCII ones.
-fn ascii(s: &str) -> String {
+pub fn ascii(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             'á' | 'à' | 'ä' => "a".to_string(),
@@ -55,7 +55,7 @@ fn ascii(s: &str) -> String {
 
 /// Inline Markdown: links keep their text, `**` and `__` go, code spans
 /// are marked with CODE_ON / CODE_OFF, `\x` escapes give x.
-fn inline(s: &str) -> String {
+pub fn inline(s: &str) -> String {
     let mut out = String::new();
     let b: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -101,7 +101,7 @@ fn inline(s: &str) -> String {
 }
 
 /// The visible width (the marks take no column).
-fn width(s: &str) -> usize {
+pub fn width(s: &str) -> usize {
     s.chars().filter(|&c| c != CODE_ON && c != CODE_OFF).count()
 }
 

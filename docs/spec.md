@@ -699,6 +699,7 @@ variables, 24-bit pointers into the data segment).
 
 `selfhost/` holds the compiler written in LZ80N (lexer, assets, codegen,
 assembler stages and the IDE); `lz80nc --export-selfhost DIR` builds them
-with the runtime and module texts, `help.txt` (the English manual, laid out
-in ASCII) and `version.txt`. The stages chain with `file_run`;
+with the runtime and module texts, the language help (`help/`:
+a file for each topic, made from `docs/help/*.md` and the English manual, laid
+out in ASCII) and `version.txt`. The stages chain with `file_run`;
 `selfhost/README.md` describes them and the IDE.

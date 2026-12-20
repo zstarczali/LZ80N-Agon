@@ -237,3 +237,9 @@ The IDE in 80 × 30 (Ctrl+5: 80 × 60), AC, `editor.lz80n`, the string argument 
 put AC into the SD card archive as `bin/ac.bin` (it needs no other file). The checklist is
 done; the VS Code extension stays 1.6.0 (no new language element or library function). The commit,
 the push and the `v1.8.1` tag only when the user asks.
+
+### 1.9.0 (2026-12-20)
+The detailed language help: `docs/help/*.md` + the manual, laid out by `compiler/src/helpfiles.rs`
+(the same file in both repositories) into `lib/help/`; the manual's own bar and the right button
+in the IDE. The VS Code extension stays 1.6.0. The commit, the push and the `v1.9.0` tag only when
+the user asks.
