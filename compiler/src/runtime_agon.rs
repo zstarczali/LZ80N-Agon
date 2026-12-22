@@ -1069,6 +1069,48 @@ rt_plot_xy:
     pop de
     pop hl
 .go:
+    ld a,(rt_vb_on)         ; batched: the 6 bytes straight into the batch
+    or a
+    jr z,.slow
+    pop af
+    push af
+    push bc
+    ld b,a
+    push de
+    push hl
+    ld hl,(rt_vb_p)
+    ld de,(rt_vb_buf + RT_VB_SIZE - 6) & $FFFF
+    or a
+    sbc hl,de
+    jr nc,.sl2
+    ld hl,(rt_vb_p)
+    ld (hl),25
+    inc hl
+    ld (hl),b
+    inc hl
+    pop de
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    inc hl
+    pop bc
+    ld (hl),c
+    inc hl
+    ld (hl),b
+    inc hl
+    ld (rt_vb_p),hl
+    ex de,hl
+    ld d,b
+    ld e,c
+    pop bc
+    pop af
+    ret
+.sl2:                       ; the batch is (nearly) full: byte by byte
+    pop hl
+    pop de
+    pop bc
+.slow:                      ; (a block with RST $18 is no faster: MOS sends
+                            ; it byte by byte too)
     ld a,25
     call rt_vdu
     pop af
@@ -1660,6 +1702,30 @@ rt_tsh_draw:
     jr nz,.ch
     ld a,1
     ld (rt_tsh_run),a
+    push bc                 ; pass over the spaces after it
+    ld a,(rt_tcols)
+    dec a
+    sub c
+    jr z,.last              ; (this was the last column)
+    ld b,a
+    ld a,' '
+.sk:
+    inc hl
+    cp (hl)
+    jr nz,.found
+    djnz .sk
+    inc b                   ; none: at the last column, a space
+.found:
+    ld a,(rt_tcols)
+    sub b
+    pop bc
+    ld c,a
+    ld a,(hl)
+    cp ' '
+    jr z,.next
+    jr .ch
+.last:
+    pop bc
     jr .next
 .ch:
     push hl
@@ -1695,7 +1761,7 @@ rt_tsh_draw:
     inc c
     ld a,(rt_tcols)
     cp c
-    jr nz,.col
+    jp nz,.col
     push de                 ; skip the unused part of a 40-column row
     ld de,80
     sub e
@@ -1706,7 +1772,7 @@ rt_tsh_draw:
     inc b
     ld a,(rt_tsh_end)
     cp b
-    jr nz,.row
+    jp nz,.row
 .end:
     ld a,17
     call rt_vdu

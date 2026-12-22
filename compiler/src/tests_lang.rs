@@ -1263,6 +1263,9 @@ fn long_division_matches_rust() {
         (2147483647, 1), (2147483647, 65535), (2147483647, 65536), (-2147483647, 7), (123456789, 10),
         (-123456789, 100), (99999, 99999), (1, 65535), (1000000, 3), (65534, 65535), (16777215, 255),
         (16777216, 256), (1 << 30, 1 << 15), (1 << 30, (1 << 16) + 1), (-(1 << 30), 12345), (1234567, 2147483647),
+        // divisors around 256 (below it: the loop with the remainder in A)
+        (2147483647, 255), (2147483647, 254), (2147483647, 129), (2147483647, 128), (2147483647, 257), (255, 255),
+        (254, 255), (256, 255), (65535, 200), (-65536, 255), (16777215, 1), (-2147483647, 255),
     ];
     let mut x: u32 = 12345;
     for _ in 0..40 {
@@ -3301,13 +3304,14 @@ fn batched_vdu_output() {
         word w = 0\nfor i = 0, 200 do\n    w = 300 - word(i)\n    fill_rect(word(i), byte(i), 7, 5, byte(i))\n    plot(w, byte(i), 0xE0)\nend\n\
         at(2, 3)\nwrite(\"batched\")\nvsync()\n\
         for i = 0, 50 do line(0, byte(i), 319, byte(239 - i), 0x1C) end\n\
+        for i = 0, 1500 do\n    plot(i % 320, byte(60 + i / 9), byte(i))\n    if i % 100 == 0 then at(1, 1) write(i) end\nend\n\
         vsync()\n";
     let mut shots = vec![];
     for batch in [false, true] {
         let src = format!("{}{}", if batch { "vdu_batch(true)\n" } else { "" }, body.replace("PIC", &test_picture()));
         let (bin, syms) = build_opts("batched", &src, false).unwrap();
         let mut m = machine(&bin, &syms, &[]);
-        m.run_frames(20).unwrap();
+        m.run_frames(60).unwrap();
         let st = &m.vdp.stream;
         let calls = st.windows(6).filter(|w| *w == [23, 0, 0xA0, 0x00, 0x7E, 1]).count();
         if batch {

@@ -607,6 +607,9 @@ only by forward `jp`/`jr` (and maybe by falling through): it keeps what all
 the ways in agree on.
 Finally `jp`/`jp z|nz|c|nc` are relaxed to `jr` when the target is
 provably within range (size upper bounds; never across inline `asm`).
+The last pass (`native16`) leaves the `.SIS` prefix off `inc`/`dec rr`, and off
+`add hl,rr` where the carry is set again before anything can read it: the low
+16 bits are the same (they appear as `db $23  ; inc hl (24-bit)` in the `.asm`).
 Unreferenced functions are dropped. Inline `asm` blocks are never modified.
 
 ## Testing

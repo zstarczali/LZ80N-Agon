@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.9.1 — 2026-12-22
+
+Speed, measured in the test emulator and in the Fab emulator with the real MOS
+(not yet on the hardware):
+
+* The compiler on the Agon compiles about a quarter faster (`strings.lz80n`:
+  29.4 -> 22.2 million cycles): the assembler writes `ds`, `INCBIN` and `db`
+  bytes in blocks, the code generator reads the tokens, clears its tables and
+  looks names up in assembly.
+* `vdu_batch(true)`: a `plot`, line or rectangle corner goes into the batch in
+  one go, about 250 cycles instead of 600. The program's own work a frame:
+  `shooter` 57000 -> 41000 cycles, `christmas` 85000 -> 75000.
+* A `long` divided by a number below 256 (and printing a `long`) is faster.
+* `lz80nc`: 16-bit increments, and additions whose carry nobody reads, are a
+  byte and a cycle shorter (loops, arrays and structs 2-7% faster).
+
 ## 1.9.0 — 2026-12-20
 
 * Fixed: in the IDE the right button over the manual, the file list or the

@@ -85,6 +85,16 @@ what is not yet confirmed on the hardware.
   window, so a flat run costs 10 bits per 4 bytes at best. The self-hosted compiler does not
   compress (its tests turn compression off: `compress::OFF`). Confirmed on the hardware.
 
+### Speed (2026-12-22, measured in the emulators, not yet on the hardware)
+- A byte to the VDP costs about 250 cycles through MOS, with `RST $18` (a block) as with `RST $10`:
+  building an unbatched command in a buffer gains nothing (tried). `vdu_batch(true)` does:
+  a `plot` 1500 -> 250 cycles. The test emulator counts nothing for MOS: measure output in Fab.
+- Cycle counts with the real MOS, without a screen: `agon-cli-emulator -u --mos
+  firmware/mos_console8.bin --sdcard DIR` with `load p.bin` / `run` in `DIR/autoexec.txt`; in an `asm`
+  block `out ($40),a` resets the counter, `out ($41),a` prints it, `out ($00),a` quits.
+- `game_profile` (ignored test, `LZ80N_EXAMPLE`): where a frame's cycles go.
+- On Windows with `core.autocrlf=true` the test `selfhost_ide_many_lines` fails (the examples get CRLF).
+
 ### Emulators
 - The Fab emulator (`~/Dev/fab-agon-emulator`) runs these programs at 30 FPS at most (christmas
   too, batched or not) and shows none of the VDP's timing glitches: speed and shaking can only be
@@ -243,3 +253,8 @@ The detailed language help: `docs/help/*.md` + the manual, laid out by `compiler
 (the same file in both repositories) into `lib/help/`; the manual's own bar and the right button
 in the IDE. The VS Code extension stays 1.6.0. The commit, the push and the `v1.9.0` tag only when
 the user asks.
+
+### 1.9.1 (2026-12-22)
+Speed only: the self-hosted compiler, the batched drawing, `long` division, `native16` (see "Speed").
+The checklist is done; the VS Code extension stays 1.6.0. To check on the hardware: christmas and
+shooter (the drawing path changed). The commit, the push and the `v1.9.1` tag only when the user asks.

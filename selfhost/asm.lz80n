@@ -2149,11 +2149,34 @@ function adl_insn(byte id, word as_, word ae)
     end
 end
 
--- the 8K of image slot s (0: zeros) into the output, 256 bytes at a time
--- ibuf[from..from+n) into image slot s from offset off (inside its 8K)
--- ibuf[0..n) emitted: the bytes up to the end of an 8K slot in one go, the
--- first byte of a slot through emit (its guards)
+-- ibuf[0..n) emitted: copied into the image in one go; a block that does not
+-- fit goes through emit (its error message)
 function emit_block(word n)
+    if n == 0 then return end
+    if not strict then
+        pc += n
+        return
+    end
+    if pc >= 0x40000 and pc + n <= 0x40000 + 180000 then    -- AIMG_MAX
+        asm
+            ld.lil hl,(g_pc)
+            ld.lil de,-$040000
+            add.lil hl,de
+            ld.lil de,far_aimg0
+            add.lil hl,de
+            ex de,hl                ; the image at pc
+            ld.lil bc,0
+            ld a,(p_emit_block_n)
+            ld c,a
+            ld a,(p_emit_block_n+1)
+            ld b,a
+            ld.lil hl,g_ibuf
+            ldir.lil
+        end
+        pc += n
+        if pc - 0x40000 > a_top then a_top = pc - 0x40000 end
+        return
+    end
     word i = 0
     while i < n do
         emit(ibuf[i])
@@ -2383,11 +2406,7 @@ function incbin(word s, word e)
             if fail() then msg("INCBIN: the file ends early") end
             break
         end
-        word j = 0
-        while j < got do
-            emit(ibuf[j])
-            j += 1
-        end
+        emit_block(got)
         n -= got
     end
     file_close(h)
@@ -2481,9 +2500,12 @@ function pseudo_or_insn(byte id, word as_, word ae)
             if fail() then msg("bad DS size") end
             return
         end
-        while n > 0 do
-            emit(fill)
-            n -= 1
+        for i = 0, 255 do ibuf[i] = fill end
+        while n > 0 and not failed do
+            word k = 256
+            if n < 256 then k = word(n) end
+            emit_block(k)
+            n -= k
         end
         return
     end
