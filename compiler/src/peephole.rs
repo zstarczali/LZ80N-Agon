@@ -19,9 +19,73 @@ pub fn optimize(code: &str) -> String {
             break;
         }
     }
-    let mut out = lines.join("\n");
+    let mut out = native16(lines).join("\n");
     out.push('\n');
     out
+}
+
+/// The last pass: `inc`/`dec` of a register pair and `add hl,rr` without the
+/// `.SIS` prefix, one byte and one cycle less. The 24-bit instruction gives
+/// the same low 16 bits, and the generated code never relies on the upper
+/// byte (a 24-bit address is made with `.lil` loads). `add` sets its carry
+/// from bit 23, so it is only changed where the carry is dead. The assembler
+/// adds the prefix to the plain mnemonic: the opcode is written as `db`.
+fn native16(lines: Vec<String>) -> Vec<String> {
+    let mut in_asm = false;
+    let mut out = Vec::with_capacity(lines.len());
+    for (i, l) in lines.iter().enumerate() {
+        match l.trim() {
+            "; asm begin" => in_asm = true,
+            "; asm end" => in_asm = false,
+            _ => {}
+        }
+        let op = match ins(l) {
+            Some(c) if !in_asm => match c {
+                "inc bc" => Some(0x03),
+                "inc de" => Some(0x13),
+                "inc hl" => Some(0x23),
+                "dec bc" => Some(0x0B),
+                "dec de" => Some(0x1B),
+                "dec hl" => Some(0x2B),
+                "add hl,bc" if carry_dead(&lines[i + 1..]) => Some(0x09),
+                "add hl,de" if carry_dead(&lines[i + 1..]) => Some(0x19),
+                "add hl,hl" if carry_dead(&lines[i + 1..]) => Some(0x29),
+                _ => None,
+            },
+            _ => None,
+        };
+        out.push(match op {
+            Some(b) => format!("    db ${b:02X}                  ; {} (24-bit)", ins(l).unwrap()),
+            None => l.clone(),
+        });
+    }
+    out
+}
+
+/// Is the carry set again before anything can read it? Only what surely
+/// leaves it alone is passed over; a label, a jump or inline asm: no.
+fn carry_dead(rest: &[String]) -> bool {
+    for l in rest {
+        if l.trim() == "; asm begin" {
+            return false;
+        }
+        if is_comment(l) || l.trim().is_empty() {
+            continue;
+        }
+        let Some(c) = ins(l) else { return false };
+        let (mn, ops) = c.split_once(' ').unwrap_or((c, ""));
+        match mn {
+            "ld" | "inc" | "dec" => {}
+            "ex" if ops == "de,hl" => {}
+            "push" | "pop" if ops != "af" => {}
+            // (no function or runtime routine takes the carry)
+            "call" => return !ops.contains(','),
+            "ret" => return ops.is_empty(),
+            "or" | "and" | "xor" | "cp" | "sub" | "add" | "srl" | "sra" | "sla" => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Remove compiler-generated `__Lnn:` labels that nothing refers to.
@@ -568,5 +632,21 @@ __L3:
     fn asm_untouched() {
         let src = "    ret\n    ; asm begin\n    ld a,(1)\n    ld (1),a\n    ld a,(1)\n    ; asm end\n";
         assert_eq!(optimize(src), src);
+    }
+
+    /// `add hl,rr` loses its prefix only where nothing can read its carry.
+    #[test]
+    fn native_adds() {
+        let is_native = |src: &str| optimize(src).contains("db $19");
+        assert!(is_native("    add hl,de\n    ld a,(hl)\n    or a\n    ret\n"));
+        assert!(is_native("    add hl,de\n    ld (g_x),hl\n    ret\n"));
+        assert!(is_native("    add hl,de\n    call f_x\n"));
+        for reader in ["jr c,__L1", "adc hl,bc", "sbc hl,bc", "rla", "rr h", "push af", "ret c", "call c,f_x", "ccf"] {
+            assert!(!is_native(&format!("    add hl,de\n    inc de\n    {reader}\n    or a\n__L1:\n    ret\n")), "{reader}");
+        }
+        // a label, inline asm: not known
+        assert!(!is_native("    add hl,de\nf_y:\n    or a\n    ret\n"));
+        assert!(!is_native("    add hl,de\n    ; asm begin\n    or a\n    ; asm end\n    ret\n"));
+        assert!(!is_native("    ; asm begin\n    add hl,de\n    or a\n    ; asm end\n"));
     }
 }

@@ -260,9 +260,15 @@ function in_byte() -> byte
 end
 
 -- n bytes of the input into tpool[at..] (the ones below POOL_MAX); their hash
--- (h = h * 31 + c) in pc_hash. In steps: the bytes of the input block that
--- fall in one 8K block of tpool are copied in assembly.
+-- (h = h * 31 + c) in pc_hash. In steps: the bytes left in the input block
+-- are copied in assembly.
 word pc_hash = 0
+word pc_src = 0
+word pc_k = 0
+-- the head of a token's record (th_cl right after th_ln)
+byte th_k = 0
+word th_ln = 0
+word th_cl = 0
 byte pc_hh = 0              -- 1: hash the bytes (identifiers), 0: only copy them
 
 function pool_full()
@@ -427,7 +433,6 @@ function node(byte kind, word t) -> word
     end
     nnodes += 1
     word n = nnodes
-    if (n & 4095) == 0 then node_block(n) end
     nk[n] = kind
     nl[n] = tlno(t)
     nc[n] = tcol(t)
@@ -1128,15 +1133,48 @@ end
 
 -- an identifier just read at the end of the pool: refer it to an equal
 -- one read before, or remember it
+word it_o = 0
+word it_n = 0
+byte it_eq = 0
 function intern(word t, word h)
     word n = tlen_(t)
     word e = ihead[h]
     while e ~= 0 do
         if ilen[e] == n then
             word o = ioff[e]
-            word i = 0
-            while i < n and tpool[o + i] == tpool[pool_len + i] do i += 1 end
-            if i == n then
+            it_o = o
+            it_n = n
+            it_eq = 0
+            asm
+                ld.lil de,0
+                ld hl,(g_it_o)
+                ld e,l
+                ld d,h
+                ld.lil hl,far_tpool
+                add.lil hl,de
+                push hl                 ; the name kept
+                ld hl,(g_pool_len)
+                ld e,l
+                ld d,h
+                ld.lil hl,far_tpool
+                add.lil hl,de           ; the new one
+                pop de
+                ld bc,(g_it_n)
+.c:
+                ld.lil a,(de)
+                cp.lil (hl)
+                jr nz,.ne
+                inc.lil hl
+                inc.lil de
+                dec bc
+                ld a,b
+                or c
+                jr nz,.c
+                ld a,1
+                ld (g_it_eq),a
+.ne:
+            end
+            if it_eq ~= 0 then
                 set_toff(t, o)
                 return
             end
@@ -1174,13 +1212,35 @@ function load_tokens() -> bool
     nk[0] = 0
     nl[0] = 0
     nc[0] = 0
-    node_block(0)
+    clear_nodes()
     word fadd = 0               -- (T_FILE) the file of a copied module's lines
     while not eof_in do
-        byte k = in_byte()
-        if eof_in then break end
-        word ln = in_word()
-        word cl = in_word()
+        byte k = 0
+        word ln = 0
+        word cl = 0
+        if ib_pos + 5 <= ib_len then
+            -- the record's head lies in the block: read in one go
+            asm
+                ld hl,(g_ib_pos)
+                ld de,g_ibuf
+                add hl,de
+                ld a,(hl)
+                ld (g_th_k),a
+                inc hl
+                ld de,g_th_ln
+                ld bc,4                 ; th_ln, th_cl
+                ldir
+            end
+            ib_pos += 5
+            k = th_k
+            ln = th_ln
+            cl = th_cl
+        else
+            k = in_byte()
+            if eof_in then break end
+            ln = in_word()
+            cl = in_word()
+        end
         if k == T_FILE then
             fadd = ln
         elseif ntok >= MAX_TOKENS then
@@ -1251,12 +1311,66 @@ function pool_copy(word dst, word n)
         end
         word k = ib_len - ib_pos
         if k > n then k = n end
-        word j = 0
-        while j < k do
-            byte c = ibuf[ib_pos + j]
-            if dst + j < POOL_MAX then tpool[dst + j] = c end
-            if pc_hh ~= 0 then pc_hash = pc_hash * 31 + word(c) end
-            j += 1
+        if dst < POOL_MAX and k <= POOL_MAX - dst then
+            pc_src = addr(ibuf) + ib_pos
+            pc_k = k
+            asm
+                ld.lil de,0
+                ld hl,(p_pool_copy_dst)
+                ld e,l
+                ld d,h
+                ld.lil hl,far_tpool
+                add.lil hl,de
+                ex de,hl                ; de = tpool + dst (24 bits)
+                ld.lil hl,$040000
+                ld a,(g_pc_src)
+                ld l,a
+                ld a,(g_pc_src+1)
+                ld h,a                  ; hl = the source
+                ld.lil bc,0
+                ld a,(g_pc_k)
+                ld c,a
+                ld a,(g_pc_k+1)
+                ld b,a
+                ldir.lil
+                ld a,(g_pc_hh)
+                or a
+                jr z,.done
+                ld bc,(g_pc_k)
+                ld de,(g_pc_src)
+                ld hl,(g_pc_hash)
+.h:
+                push bc
+                ld b,h                  ; hash * 31 = hash * 32 - hash
+                ld c,l
+                add hl,hl
+                add hl,hl
+                add hl,hl
+                add hl,hl
+                add hl,hl
+                or a
+                sbc hl,bc
+                ld a,(de)
+                inc de
+                ld c,a
+                ld b,0
+                add hl,bc
+                pop bc
+                dec bc
+                ld a,b
+                or c
+                jr nz,.h
+                ld (g_pc_hash),hl
+.done:
+            end
+        else
+            word j = 0
+            while j < k do
+                byte c = ibuf[ib_pos + j]
+                if dst + j < POOL_MAX then tpool[dst + j] = c end
+                if pc_hh ~= 0 then pc_hash = pc_hash * 31 + word(c) end
+                j += 1
+            end
         end
         ib_pos += k
         dst += k
@@ -1264,20 +1378,16 @@ function pool_copy(word dst, word n)
     end
 end
 
--- the fields of the 4096 nodes from n on become 0 (`noinit`: a block is
--- cleared when its first node is made, not all 480K at startup); the write
--- maps the page at $2000
-function node_block(word n)
-    word e = MAX_NODES
-    if n < MAX_NODES - 4096 then e = n + 4096 end
-    while n < e do
-        nf[n] = 0
-        n1[n] = 0
-        n2[n] = 0
-        n3[n] = 0
-        n4[n] = 0
-        nx[n] = 0
-        n += 1
+-- the nodes' links and flags cleared: n1 to nx lie one after the other
+function clear_nodes()
+    asm
+        ASSERT far_nx == far_n1 + 41600, "n1..nx must follow each other (4 * 2 * MAX_NODES)"
+        ld.lil hl,far_n1
+        ld.lil bc,52000         ; 5 * 2 * MAX_NODES
+        call rt_zero24
+        ld.lil hl,far_nf
+        ld.lil bc,5200          ; MAX_NODES
+        call rt_zero24
     end
 end
 

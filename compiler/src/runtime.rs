@@ -1151,10 +1151,10 @@ rt_div_core:
     exx
     ld a,d
     or e
-    jr nz,.slow_alt         ; divisor >= 65536
+    jp nz,.slow_alt         ; divisor >= 65536
     ld a,h
     or l
-    jr z,.slow_alt          ; divisor 0
+    jp z,.slow_alt          ; divisor 0
     ex de,hl                ; DE' = divisor, HL' = 0
     exx
     push bc
@@ -1164,7 +1164,7 @@ rt_div_core:
     or a
     sbc hl,de
     pop hl
-    jr nc,.restore          ; remainder >= divisor: the general way
+    jp nc,.restore          ; remainder >= divisor: the general way
     ld a,h
     or l                    ; remainder 0: the dividend's leading zero
     exx                     ; bytes give quotient bits 0, skipped
@@ -1192,6 +1192,35 @@ rt_div_core:
     ld e,0
     ld b,8
 .fl:
+    exx
+    ld a,h
+    or l
+    or d                    ; remainder 0 and the divisor below 256
+    ld a,e
+    exx
+    jr nz,.fg
+    ld c,a
+    xor a
+.b8:
+    add hl,hl
+    rl e
+    rl d
+    rla
+    jr c,.b8s
+    cp c
+    jr c,.b8n
+.b8s:
+    sub c
+    inc l
+.b8n:
+    djnz .b8
+    exx
+    ld l,a
+    ld h,0
+    ld de,0
+    exx
+    ret
+.fg:
     add hl,hl
     rl e
     rl d                    ; next dividend bit
@@ -1202,7 +1231,7 @@ rt_div_core:
     jr nc,.ffit
     add hl,de
     exx
-    djnz .fl
+    djnz .fg
     jr .fdone
 .fsub:
     or a
@@ -1210,7 +1239,7 @@ rt_div_core:
 .ffit:
     exx
     inc l                   ; quotient bit
-    djnz .fl
+    djnz .fg
 .fdone:
     exx
     ld de,0                 ; remainder high

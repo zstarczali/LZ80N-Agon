@@ -10,15 +10,15 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.9.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.9.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
-**New in 1.9.0:**
+**New in 1.9.1:**
 
-* a detailed language help in the IDE: every function, keyword and constant
-  with a small program, an index and a search (Help -> Language manual, 25.1)
-* fixed: the right button over the manual, the file list or the build output
-  opened the edit menu, which changed the text behind it
+* the compiler on the Agon compiles about a quarter faster
+* with `vdu_batch(true)` a `plot` or a line takes less than half the time of
+  the eZ80 it took (14.3)
+* a `long` divided by a number below 256, loops, arrays and structs are faster
 
 ---
 

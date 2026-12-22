@@ -9,16 +9,17 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.0-s verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.1-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
-**Újdonságok az 1.9.0-ban:**
+**Újdonságok az 1.9.1-ben:**
 
-* részletes nyelvi súgó az IDE-ben: minden függvény, kulcsszó és konstans egy
-  kis programmal, mutatóval és kereséssel (Help -> Language manual, 25.1)
-* javítva: a súgó, a fájllista és a build kimenet fölött a jobb gomb a
-  szerkesztő menüjét nyitotta meg, és az a mögötte lévő szöveget módosította
+* az Agonon futó fordító körülbelül negyedével gyorsabban fordít
+* bekapcsolt `vdu_batch` mellett egy `plot` vagy egy vonal feleannyi idejét
+  sem viszi el az eZ80-nak, mint eddig (14.3)
+* gyorsabb a `long` osztása 256-nál kisebb számmal, valamint a ciklusok, a
+  tömbök és a structok
 
 ---
 

@@ -141,8 +141,8 @@ and Build -> Compile from there; or without the IDE: save the program as
 ## Speed
 
 In the built-in emulator (18.432 MHz, files at no cost) a small program
-(`examples/strings.lz80n`) takes: lexer 0.14 s, code generator 0.43 s,
-assembler 0.93 s (2.2 s while the whole runtime was assembled with every
+(`examples/strings.lz80n`) takes: lexer 0.14 s, code generator 0.29 s,
+assembler 0.78 s (2.2 s while the whole runtime was assembled with every
 program). `cargo test --release ez80_bench_selfhost -- --ignored
 --nocapture` prints the cycles of each stage, `selfhost_profile` where a
 stage spends them.

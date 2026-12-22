@@ -2076,7 +2076,7 @@ fn selfhost_asm_forward_refs() {
 
 /// Where a stage of the self-hosted compiler spends its time: cycles per
 /// function (flat), the stage given by LZ80N_PROFILE (lexer, codegen, asm;
-/// default asm) on examples/strings.lz80n. Run with `--ignored --nocapture`.
+/// default asm) on an example without assets (LZ80N_EXAMPLE; default strings). Run with `--ignored --nocapture`.
 #[test]
 #[ignore]
 fn selfhost_profile() {
@@ -2086,7 +2086,7 @@ fn selfhost_profile() {
     // the input: the files the stage before leaves
     let mut files: HashMap<String, Vec<u8>> = crate::tests_ez80::selfhost_sd().into_iter().collect();
     files.remove("chain.on");
-    files.insert("in.lz80n".into(), std::fs::read(root().join("examples/strings.lz80n")).unwrap());
+    files.insert("in.lz80n".into(), std::fs::read(root().join(format!("examples/{}.lz80n", std::env::var("LZ80N_EXAMPLE").unwrap_or("strings".into())))).unwrap());
     for st in ["lexer", "codegen", "asm"] {
         if st == stage {
             break;
@@ -2118,5 +2118,47 @@ fn selfhost_profile() {
     eprintln!("{stage}: {total} cycles");
     for (n, c) in v.iter().take(40) {
         eprintln!("{:>6.2}% {c:>11} {n}", *c as f64 * 100.0 / total as f64);
+    }
+}
+
+/// Where an example spends a frame: cycles per function (flat) in 100 frames
+/// after the first 200, the example given by LZ80N_EXAMPLE. The rest of the
+/// 307200 cycles is waiting in rt_vsync. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn game_profile() {
+    let ex = root().join("examples");
+    let name = std::env::var("LZ80N_EXAMPLE").unwrap_or("christmas".into());
+    let path = ex.join(format!("{name}.lz80n"));
+    let src = std::fs::read_to_string(&path).unwrap();
+    let asm = crate::compile_for(&src, Some(&path), true, &ex).unwrap();
+    let out = crate::asm::assemble(&asm, &ex).unwrap();
+    let mut labels: Vec<(u32, String)> = out.symbols.iter()
+        .filter(|(k, _)| !k.contains('.') && (k.starts_with("f_") || k.starts_with("rt_") || k.starts_with("__main")))
+        .map(|(k, v)| (*v as u32, k.clone())).collect();
+    labels.sort();
+    let mut mos = Mos::default();
+    for e in std::fs::read_dir(ex.join("assets")).unwrap().flatten() {
+        mos.files.insert(format!("assets/{}", e.file_name().to_string_lossy()), std::fs::read(e.path()).unwrap());
+    }
+    let bin = out.bin.unwrap();
+    let mut m = Agon::new(&bin, mos);
+    m.run_frames(200).unwrap();
+    let mut prof: HashMap<String, u64> = HashMap::new();
+    let c1 = m.cycles;
+    while !m.exited && m.cycles < c1 + 100 * 307200 {
+        let pc = m.pc;
+        let c0 = m.cycles;
+        m.step().unwrap();
+        let i = labels.partition_point(|(a, _)| *a <= pc);
+        let n = if i == 0 { "?".to_string() } else { labels[i - 1].1.clone() };
+        *prof.entry(n).or_default() += m.cycles - c0;
+    }
+    let total: u64 = prof.values().sum();
+    let mut v: Vec<_> = prof.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    eprintln!("{name}: {total} cycles, exited {}", m.exited);
+    for (n, c) in v.iter().take(14) {
+        eprintln!("{:>6.2}% {:>9}/frame {n}", *c as f64 * 100.0 / total as f64, c / 100);
     }
 }

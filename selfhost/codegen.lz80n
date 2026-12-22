@@ -77,37 +77,33 @@ end
 function os_run()
     while os_n > 0 do
         asm
+            ld hl,256           ; bc = the room in obuf, at most os_n
+            ld de,(g_olen)
+            or a
+            sbc hl,de           ; (1..256)
             ld a,(g_os_n)
-            ld b,a
-            ld hl,(g_olen)
-            ld de,g_obuf
+            ld c,a
+            ld b,0
+            ld a,h
+            or a
+            jr nz,.fits         ; 256
+            ld a,l
+            cp c
+            jr nc,.fits
+            ld c,l
+.fits:
+            ld a,(g_os_n)
+            sub c
+            ld (g_os_n),a
+            ld hl,g_obuf
             add hl,de
             ex de,hl            ; de = obuf + olen
-            ld hl,(g_os_src)
-.l:
-            ld a,b
-            or a
-            jr z,.done
-            ld a,(hl)
-            inc hl
-            dec b
-            ld (de),a
-            inc de
-            push hl
-            ld hl,g_obuf+256
-            or a
-            sbc hl,de
-            pop hl
-            jr nz,.l
-.done:
-            ld (g_os_src),hl
-            ld a,b
-            ld (g_os_n),a
-            ex de,hl
-            ld de,g_obuf
-            or a
-            sbc hl,de
+            ld hl,(g_olen)
+            add hl,bc
             ld (g_olen),hl
+            ld hl,(g_os_src)
+            ldir
+            ld (g_os_src),hl
         end
         if olen == 256 then flush() end
     end
@@ -5791,7 +5787,39 @@ function ar_next(word i, word e) -> word
 end
 
 -- is there an identifier token with this text (`|` ignored)?
+-- (looked up in the names intern keeps, when they all fit)
 function has_ident(string s) -> bool
+    if nint < MAX_IDENTS - 1 then
+        word h = 0
+        byte i = 0
+        byte n = 0                  -- the length without the `|`
+        while i < len(s) do
+            byte c = asc(s, i)
+            if c ~= '|' then
+                h = h * 31 + word(c)
+                n += 1
+            end
+            i += 1
+        end
+        word e = ihead[h & 4095]
+        while e ~= 0 do
+            if ilen[e] == n then
+                word o = ioff[e]
+                i = 0
+                while i < len(s) do
+                    byte d = asc(s, i)
+                    if d ~= '|' then
+                        if tpool[o] ~= d then break end
+                        o += 1
+                    end
+                    i += 1
+                end
+                if i == len(s) then return true end
+            end
+            e = inext[e]
+        end
+        return false
+    end
     word t = 1
     while t < ntok do
         if tk[t] == T_IDENT and text_isx(t, s) then return true end
