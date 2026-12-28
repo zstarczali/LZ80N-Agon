@@ -19,15 +19,12 @@ pub struct Sources {
     pub files: Vec<PathBuf>,
     /// Directory of every file (relative asset and include paths).
     pub dirs: Vec<PathBuf>,
-    /// All source text, for the standard library detection.
-    pub text: String,
 }
 
 struct State {
     seen: HashSet<PathBuf>,
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
-    text: String,
     out: Vec<Token>,
 }
 
@@ -37,7 +34,6 @@ pub fn expand(src: &str, main: Option<&Path>, base_dir: &Path) -> Result<Sources
         seen: HashSet::new(),
         files: vec![main.map(Path::to_path_buf).unwrap_or_default()],
         dirs: vec![base_dir.to_path_buf()],
-        text: src.to_string(),
         out: Vec::new(),
     };
     if let Some(canon) = main.and_then(|m| m.canonicalize().ok()) {
@@ -52,7 +48,7 @@ pub fn expand(src: &str, main: Option<&Path>, base_dir: &Path) -> Result<Sources
     // "end of file" errors point at the last token, in whichever file it is
     let eof = st.out.last().map_or(Pos { line: 1, col: 1, file: 0 }, |t| t.pos);
     st.out.push(Token { tok: Tok::Eof, pos: eof });
-    Ok(Sources { tokens: st.out, files: st.files, dirs: st.dirs, text: st.text })
+    Ok(Sources { tokens: st.out, files: st.files, dirs: st.dirs })
 }
 
 fn file(src: &str, idx: u16, st: &mut State) -> Result<(), Diag> {
@@ -91,8 +87,6 @@ fn file(src: &str, idx: u16, st: &mut State) -> Result<(), Diag> {
                 let n = st.files.len() as u16;
                 st.dirs.push(full.parent().map(Path::to_path_buf).unwrap_or_default());
                 st.files.push(full);
-                st.text.push('\n');
-                st.text.push_str(&text);
                 file(&text, n, st)?;
             }
             _ => {

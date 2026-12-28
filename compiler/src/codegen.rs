@@ -320,7 +320,7 @@ pub(crate) fn builtin_consts() -> Vec<(String, i64)> {
             v.push((format!("KEY_{k}"), (r * 8 + b) as i64));
         }
     }
-    for (n, val) in [("JOY_RIGHT", 1), ("JOY_LEFT", 2), ("JOY_DOWN", 4), ("JOY_UP", 8), ("JOY_FIRE", 16)] {
+    for (n, val) in [("JOY_RIGHT", 1), ("JOY_LEFT", 2), ("JOY_DOWN", 4), ("JOY_UP", 8), ("JOY_FIRE", 16), ("JOY_FIRE2", 32)] {
         v.push((n.to_string(), val));
     }
     let colours = ["BLACK", "BLUE", "RED", "MAGENTA", "GREEN", "CYAN", "YELLOW", "WHITE"];
@@ -5408,9 +5408,22 @@ impl Gen {
                 return Ok(Some(Ty::Word));
             }
             "kempston" => {
-                argc(0)?;
-                // (the Agon: joystick port 1, the cursor keys and space)
-                self.e("call rt_kempston");
+                // 0 (or no argument): joystick port 1, the cursor keys and
+                // space; 1: joystick port 2
+                if args.len() > 1 {
+                    return Err(Diag::new(pos, format!("`kempston` expects 0 or 1 argument(s), got {}", args.len())));
+                }
+                match args.first().map(|a| (a, self.const_eval(a))) {
+                    None | Some((_, Some(0))) => self.e("call rt_kempston"),
+                    Some((_, Some(1))) => self.e("call rt_kempston2"),
+                    Some((a, Some(_))) => {
+                        return Err(Diag::new(a.pos, "`kempston` expects 0 (first joystick) or 1 (second)"));
+                    }
+                    Some((a, None)) => {
+                        self.gen_expr(a, Ty::Byte)?;
+                        self.e("call rt_kempston_n");
+                    }
+                }
                 return Ok(Some(Ty::Byte));
             }
             "frames" => {

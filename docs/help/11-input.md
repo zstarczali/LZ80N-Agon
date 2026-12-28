@@ -58,7 +58,7 @@ cls()
 
 See also: `any_key`, `pause`
 
-### `kempston() -> byte`
+### `kempston([n]) -> byte`
 
 The state of joystick port 1 of the Console8, together with the cursor keys and SPACE: one bit for each direction and for fire.
 
@@ -71,6 +71,7 @@ if j & JOY_FIRE ~= 0 then beep(0, 60, 4) end
 ```
 
 * Read it once in a frame into a variable, then test the bits.
+* The second joystick: `byte k = kempston(1)`. Without a number, or with 0, it is the first one.
 
 See also: `key`, `JOY_LEFT`
 
@@ -82,7 +83,8 @@ See also: `key`, `JOY_LEFT`
 | `JOY_LEFT` | left |
 | `JOY_DOWN` | down |
 | `JOY_UP` | up |
-| `JOY_FIRE` | fire |
+| `JOY_FIRE` | fire, any button |
+| `JOY_FIRE2` | the second button |
 
 ### Key codes
 

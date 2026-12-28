@@ -9,17 +9,16 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.9.1-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.10.0-s verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
-**Újdonságok az 1.9.1-ben:**
+**Újdonságok az 1.10.0-ban:**
 
-* az Agonon futó fordító körülbelül negyedével gyorsabban fordít
-* bekapcsolt `vdu_batch` mellett egy `plot` vagy egy vonal feleannyi idejét
-  sem viszi el az eZ80-nak, mint eddig (14.3)
-* gyorsabb a `long` osztása 256-nál kisebb számmal, valamint a ciklusok, a
-  tömbök és a structok
+* összetett sprite-ok: `compose` és `attach` (16.2)
+* a második joystick, `kempston(1)`, és a második gomb, `JOY_FIRE2` (12)
+* egy könyvtári modul csak akkor kerül a programba, ha az használja: a „sprite”
+  szó egy megjegyzésben már nem növeli meg a programot
 
 ---
 
@@ -935,7 +934,7 @@ if j & JOY_LEFT ~= 0 then x -= 1 end
 | Hívás | Leírás |
 |-------|--------|
 | `key(KEY_x)` → bool | le van-e nyomva a billentyű |
-| `kempston()` → byte | joystick bitek (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
+| `kempston([n])` → byte | joystick bitek (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`, `JOY_FIRE2`); `n`: 0 = az első joystick (ez az alapértelmezés), 1 = a második |
 | `any_key()` → bool | le van-e nyomva bármelyik billentyű |
 | `wait_key()` | megvárja, amíg minden billentyű felenged, aztán egy lenyomást |
 
@@ -945,7 +944,9 @@ billentyűtérképét olvassa, így egyszerre több billentyű is lenyomva lehet
 
 A `kempston()` a Console8 1-es joystick-portját (fel, le, balra, jobbra,
 bármelyik tűzgomb) a kurzorbillentyűkkel és a SPACE-szel együtt adja, így
-egy játék mindkettővel működik.
+egy játék mindkettővel működik. A `kempston(1)` csak a 2-es joystick-portot olvassa.
+A második gomb a `JOY_FIRE2`-t és a `JOY_FIRE`-t is beállítja, ezért ha mást csinál,
+előbb a `JOY_FIRE2`-t vizsgáld.
 
 ---
 
@@ -1325,6 +1326,7 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
 | `visible`, `mirror_x`, `mirror_y`, `rotate` | bool |
 | `scale` | 0–3 |
 | `id` | a sprite sorszáma (csak olvasható) |
+| `cols`, `rows` | méret mintákban, a `compose` állítja be (0: csatolt; csak olvasható) |
 
 | Metódus | Leírás |
 |---------|--------|
@@ -1333,6 +1335,8 @@ sprite[1].update()                 -- a megváltozott mezők elküldése a VDP-n
 | `hide()` | elrejtés |
 | `update()` | a mezők elküldése a VDP-nek (csak ami változott) |
 | `overlaps(other)` → bool | átfedik-e egymást a két sprite négyzetei? |
+| `compose(cols, rows)` | egy nagy, `cols` × `rows` mintából álló sprite |
+| `attach(dx, dy, pattern)` | az előtte lévő sprite részévé teszi |
 
 * **Hardveres sprite-ok** (alapértelmezés): a VDP a kép minden sorára
   akkor teszi rá őket, amikor a képet kiküldi a képernyőre. A képhez nem
@@ -1398,6 +1402,43 @@ sprite[1].show(0)                               -- show(1): a másik mozdulat
   veszi: hasonlíts téglalapokat a saját kódodban.
 * Ha a képnek nincs átlátszó képpontja, ne rajzold ki `draw_image`-dzsel is:
   a VDP natív formátumú képe nem lehet sprite.
+
+**Összetett sprite-ok.** A `sprite[n].compose(cols, rows)` egyetlen, 16 × 16-os
+mintákból álló képpé fogja össze az `n`. sprite-ot és az utána következő
+`cols * rows - 1` darabot. Ettől kezdve elég a `sprite[n]`-t kezelni: a többi vele
+együtt mozog, jelenik meg, rejtőzik el, tükröződik, fordul és nő.
+
+```lua
+asset sheet = "assets/saucer.png"      -- 48 x 64: két kép, egyenként 3 x 2 minta
+sprite_load(0, sheet)
+sprites_visible(true, false)
+sprite[1].compose(3, 2)                -- az 1..6. sprite, 48 x 32 képpont
+sprite[1].position(100, 80)            -- a teljes kép bal felső sarka
+sprite[1].show(0)                      -- a 0..5. minta
+sprite[1].show(6)                      -- a második kép: a 6..11. minta
+```
+
+* **Melyiket válaszd?** A `sprite_picture` (fent) a VDP-nek egyetlen sprite és
+  mozgatásonként egy parancs, a `compose` minden részre egy-egy, és ha sok
+  sprite van egy sorban, remeghet a kép. A `compose` akkor jó, ha a nagy
+  sprite-ot tükrözni, forgatni vagy nagyítani kell, vagy ha a program a Nexten
+  is fut.
+* A minták soronként követik egymást, ahogy a `sprite_load` feldarabol egy olyan
+  PNG-t, amely éppen olyan széles, mint a nagy sprite.
+* Az `x`, `y` minden irányban a bal felső sarok, az `overlaps` és a
+  `sprite_collision` pedig a teljes téglalapot nézi.
+* A `compose(1, 1)` bármelyik sprite-ot (egy részt is) újra önállóvá teszi. A
+  többi rész csatolva marad: rejtsd el őket (`hide()`), vagy azokra is hívd meg.
+* `L2_640` módban a részek nem érnek össze: ott a sprite helye duplázódik, a
+  mérete nem.
+
+A `sprite[n].attach(dx, dy, pattern)` egyetlen részt tesz bárhová, −128 … 127
+képpontra az első sprite-tól; a `pattern` annak a mintájához adódik. A rész a
+legközelebbi előtte lévő, nem csatolt sprite-hoz tartozik, ezért közvetlenül utána
+következő sorszámot kapjon. Egy rész `position(dx, dy)`, `show(pattern)` és `hide()`
+hívása csak azt a részt változtatja; a `mirror_x`, `mirror_y` és `rotate` (az `attach`
+nullázza őket) a nagy sprite-éhoz adódik, az `overlaps` pedig vele `false`. Lásd:
+`examples/composite.lz80n`.
 
 ### 16.3 Ütközésvizsgálat
 
@@ -1916,7 +1957,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` | 0–7 |
 | `BRIGHT_BLACK` … `BRIGHT_WHITE` | 8–15 |
 | `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_CAPS`, `KEY_SYM` | billentyűkódok |
-| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | joystick bitek |
+| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE JOY_FIRE2` | joystick bitek |
 | `NOT_FOUND` | 255 |
 | `TRANSPARENT` | `$E3` |
 | `PAL_LAYER2` | a paletta |
@@ -1956,6 +1997,7 @@ optimalizáló regiszter-gyorsítótára már most kihagyja azoknak az
 | `music.lz80n` | ProTracker 3 zene (`music_play`, `music_once`, `music_stop`) |
 | `sound.lz80n` | háttérzene, `beep`, hangeffektek |
 | `sprites.lz80n` | sprite-ok, PNG erőforrások |
+| `composite.lz80n` | több sprite-ból álló nagy sprite (`compose`, `attach`) |
 | `benchmarks/benchmark.lz80n` | sebességmérés |
 
 ---

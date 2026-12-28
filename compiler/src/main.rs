@@ -40,20 +40,23 @@ pub fn compile_for(src: &str, main: Option<&Path>, optimize: bool, base_dir: &Pa
             })
             .collect()
     };
-    let src = sources.text.as_str();
+    let references = prelude::references(&sources.tokens);
     let mut prog = parser::parse(sources.tokens).map_err(|d| name_files(vec![d]))?;
+    let references = references.without_own(&prog);
+    let names = &references.names;
     let reserved = library_name_errors(&prog);
     if !reserved.is_empty() {
         return Err(name_files(reserved));
     }
     let sound_agon = prelude::sound_agon();
+    let graphics = parser::parse(lexer::lex(prelude::LAYER2_AGON).expect("prelude lexes")).expect("prelude parses");
     for (used, lib_src, name) in [
-        (prelude::uses_sound(src), sound_agon.as_str(), "sound"),
-        (prelude::uses_copper(src), "", "copper"),
-        (prelude::uses_file(src), prelude::FILE_AGON, "file"),
-        (prelude::uses_palette(src), prelude::PALETTE_AGON, "palette"),
-        (prelude::uses_layer2(src) || prelude::uses_sprites(src) || src.contains("draw_image"), prelude::LAYER2_AGON, "layer2"),
-        (prelude::uses_sprites(src), prelude::SPRITES_AGON, "sprites"),
+        (prelude::uses_module(names, "sound"), sound_agon.as_str(), "sound"),
+        (prelude::uses_module(names, "copper"), "", "copper"),
+        (prelude::uses_module(names, "file"), prelude::FILE_AGON, "file"),
+        (prelude::uses_module(names, "palette"), prelude::PALETTE_AGON, "palette"),
+        (prelude::uses_layer2(names), prelude::LAYER2_AGON, "layer2"),
+        (prelude::uses_sprites(names), prelude::SPRITES_AGON, "sprites"),
     ] {
         if used && !prelude::AGON_MODULES.contains(&name) {
             return Err(vec![diag::Diag::new(
@@ -61,10 +64,16 @@ pub fn compile_for(src: &str, main: Option<&Path>, optimize: bool, base_dir: &Pa
                 format!("the {name} module is not available on the Agon (yet)"),
             )]);
         }
-        if used {
+        if used || !references.assembly.is_empty() {
             let toks = lexer::lex(lib_src).expect("prelude lexes");
             let lib = parser::parse(toks).expect("prelude parses");
-            prog.items.splice(0..0, lib.items);
+            if used || prelude::uses_assembly(&lib, &references.assembly) {
+                // (the sprite module needs the graphics module's VDP code)
+                if name == "sprites" && !used && !prelude::uses_assembly(&graphics, &references.assembly) && !prelude::uses_layer2(names) {
+                    prog.items.splice(0..0, graphics.items.clone());
+                }
+                prog.items.splice(0..0, lib.items);
+            }
         }
     }
     let opts = codegen::Options {

@@ -582,6 +582,8 @@ class Sprite
     bool mirror_y
     bool rotate
     byte scale
+    byte cols                   -- size of the group in patterns (compose);
+    byte rows                   -- cols = 0: attached to the sprite before it
 
     function position(word px, word py)
         self.x = px
@@ -600,15 +602,71 @@ class Sprite
         self.update()
     end
 
+    -- one big sprite of c x r patterns: this one (top left) and the sprites
+    -- after it; update() of the first one sends them all
+    function compose(byte c, byte r)
+        if c == 0 then c = 1 end
+        if r == 0 then r = 1 end
+        self.cols = c
+        self.rows = r
+        byte n = self.id
+        byte p = 0
+        for j = 0, r - 1 do
+            for i = 0, c - 1 do
+                if p ~= 0 and n < 127 then
+                    n += 1
+                    sprite[n].attach(i * 16, j * 16, p)
+                end
+                p += 1
+            end
+        end
+        self.update()
+    end
+
+    -- a part of the nearest sprite before it that is not attached itself:
+    -- the place and the pattern are added to those of that sprite
+    function attach(sword dx, sword dy, byte pat)
+        spg_on = true
+        self.cols = 0
+        self.rows = 0
+        self.x = word(dx)
+        self.y = word(dy)
+        self.palette = 0
+        self.mirror_x = false
+        self.mirror_y = false
+        self.rotate = false
+        self.scale = 0
+        self.show(pat)
+    end
+
+    -- do the squares of two visible sprites (the rectangles of two groups)
+    -- overlap? (from the shadow fields; transparent pixels count, no
+    -- screen-edge wrapping)
     function overlaps(Sprite other) -> bool
-        if not self.visible or not other.visible then return false end
-        word a = word(16) << (self.scale & 3)
-        word b = word(16) << (other.scale & 3)
-        return self.x < other.x + b and other.x < self.x + a and self.y < other.y + b and other.y < self.y + a
+        if not self.visible or not other.visible or self.cols == 0 or other.cols == 0 then return false end
+        word aw = word(self.cols) * 16 << (self.scale & 3)
+        word ah = word(self.rows) * 16 << (self.scale & 3)
+        word bw = word(other.cols) * 16 << (other.scale & 3)
+        word bh = word(other.rows) * 16 << (other.scale & 3)
+        if self.rotate then
+            word t = aw
+            aw = ah
+            ah = t
+        end
+        if other.rotate then
+            word t = bw
+            bw = bh
+            bh = t
+        end
+        return self.x < other.x + bw and other.x < self.x + aw and self.y < other.y + bh and other.y < self.y + ah
     end
 
     function update()
         if self.id >= sprite_top then sprite_top = self.id + 1 end
+        if spg_on then
+            spg_update(self.id)
+            return
+        end
         asm
             push ix
             ld ix,(p_Sprite_update_self)
@@ -622,6 +680,93 @@ Sprite sprite[128]
 byte sprite_top = 0             -- sprites 0 .. sprite_top - 1 have been used
 for i = 0, 127 do
     sprite[i].id = i
+    sprite[i].cols = 1
+    sprite[i].rows = 1
+end
+
+-- composed sprites (compose, attach). The VDP does not know them: every part
+-- is a sprite of its own, sent with its place and direction worked out from
+-- those of the first one, as the sprite hardware of the Next does it
+bool spg_on = false             -- attach has been called
+Sprite spg_part                 -- the part as it is sent
+
+-- sprite n, and its parts when it is the first one of a group
+function spg_update(byte n)
+    byte a = n
+    while a > 0 and sprite[a].cols == 0 do a -= 1 end
+    spg_send(a, n)
+    if a == n then
+        byte i = n + 1
+        while i < sprite_top and sprite[i & 127].cols == 0 do
+            spg_send(a, i)
+            i += 1
+        end
+    end
+end
+
+-- part i of the group of sprite a (i = a: the first one itself). A mirrored or
+-- turned group lies to the left of / above its first sprite: that one moves,
+-- so x, y stay the top left corner
+function spg_send(byte a, byte i)
+    byte s = sprite[a].scale & 3
+    bool rot = sprite[a].rotate
+    bool mx = sprite[a].mirror_x
+    bool my = sprite[a].mirror_y
+    sword w = 0
+    sword h = 0
+    if sprite[a].cols > 1 then w = sword(sprite[a].cols - 1) * 16 end
+    if sprite[a].rows > 1 then h = sword(sprite[a].rows - 1) * 16 end
+    sword dx = 0
+    sword dy = 0
+    spg_part.id = i
+    spg_part.pattern = sprite[a].pattern
+    spg_part.visible = sprite[a].visible and sprite[a].cols ~= 0
+    bool pm = false
+    bool pn = false
+    bool pr = false
+    if i ~= a then
+        dx = sword(sprite[i].x)
+        dy = sword(sprite[i].y)
+        pm = sprite[i].mirror_x
+        pn = sprite[i].mirror_y
+        pr = sprite[i].rotate
+        spg_part.pattern = (sprite[i].pattern + sprite[a].pattern) & 63
+        spg_part.visible = spg_part.visible and sprite[i].visible
+    end
+    if rot then
+        sword t = dx
+        dx = dy
+        dy = t
+        t = w
+        w = h
+        h = t
+        bool q = pm
+        pm = pn ~= pr
+        pn = q ~= pr
+    end
+    if rot ~= mx then dx = w - dx end
+    if my then dy = h - dy end
+    spg_part.mirror_x = pm ~= mx
+    spg_part.mirror_y = pn ~= my
+    spg_part.rotate = pr ~= rot
+    spg_part.scale = s
+    -- (448 .. 511 are -64 .. -1; then exact, however far off the screen)
+    sword x = sword(sprite[a].x & 511)
+    sword y = sword(sprite[a].y & 511)
+    if x >= 448 then x -= 512 end
+    if y >= 448 then y -= 512 end
+    spg_part.x = word(x + (dx << s))
+    spg_part.y = word(y + (dy << s))
+    asm
+        push ix
+        ld a,1
+        ld (rt_spr_raw),a
+        ld ix,g_spg_part
+        call rt_spr_update
+        xor a
+        ld (rt_spr_raw),a
+        pop ix
+    end
 end
 
 -- the VDP has no border: over_border makes no difference
@@ -1285,34 +1430,125 @@ function file_getc(byte h) -> word
 end
 "#;
 
-pub fn uses_sound(src: &str) -> bool {
-    ["play(", "play_loop(", "beep(", "tone(", "noise(", "volume(", "sound_", "playing("]
-        .iter()
-        .any(|w| src.contains(w))
+/// Names from the expanded token stream, not arbitrary substrings of source.
+/// Assembly uses its generated symbols, kept separately from HLL identifiers.
+#[derive(Default)]
+pub struct References {
+    pub names: std::collections::HashSet<String>,
+    /// How often each of `names` occurs.
+    counts: std::collections::HashMap<String, usize>,
+    pub assembly: std::collections::HashSet<String>,
 }
 
-pub fn uses_file(src: &str) -> bool {
-    src.contains("file_") || src.contains("FILE_")
+pub fn references(tokens: &[crate::lexer::Token]) -> References {
+    use crate::lexer::Tok;
+    let mut refs = References::default();
+    let mut member = false;
+    for token in tokens {
+        match &token.tok {
+            // `song.volume` is a member of the program's own class
+            Tok::Ident(_) if member => {}
+            Tok::Ident(name) => *refs.counts.entry(name.clone()).or_default() += 1,
+            Tok::AsmBody(body) => {
+                refs.assembly.extend(crate::asm::identifiers(body).into_iter().map(str::to_owned));
+            }
+            _ => {}
+        }
+        member = token.tok == Tok::Dot;
+    }
+    refs.names = refs.counts.keys().cloned().collect();
+    refs
 }
 
-pub fn uses_copper(src: &str) -> bool {
-    src.contains("copper")
+impl References {
+    /// Leave out what the program declares itself: fields and methods may
+    /// have the name of a library function (`byte volume` in a class), and
+    /// assembly may use the program's own `g_fr_n` or `f_tr_edge`, which are
+    /// internal (not reserved) names of a module too.
+    pub fn without_own(mut self, prog: &crate::ast::Program) -> References {
+        use crate::ast::Item;
+        for item in &prog.items {
+            if let Item::Struct(class) = item {
+                let members = class.fields.iter().map(|f| &f.name).chain(class.methods.iter().map(|m| &m.name));
+                for name in members {
+                    if let Some(n) = self.counts.get_mut(name) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.counts.remove(name);
+                            self.names.remove(name);
+                        }
+                    }
+                }
+            }
+        }
+        if !self.assembly.is_empty() {
+            for label in labels(prog) {
+                self.assembly.remove(&label);
+            }
+        }
+        self
+    }
 }
 
-pub fn uses_palette(src: &str) -> bool {
-    src.contains("palette") || src.contains("PAL_") || src.contains("rgb9")
+/// Match actual module labels, including parameter storage used by native
+/// callers. A prefix guess would confuse p_palette_configure_x with p_palette_x.
+pub fn uses_assembly(lib: &crate::ast::Program, symbols: &std::collections::HashSet<String>) -> bool {
+    labels(lib).iter().any(|label| symbols.contains(label))
 }
 
-/// Does the program use the graphics module?
-pub fn uses_layer2(src: &str) -> bool {
-    ["layer2", "vdu_batch", "vdu_flush", "vdp_sync", "band_scroll", "plot", "point", "hline", "vline", "line(", "rect", "rgb(", "TRANSPARENT", "circle", "ellipse", "triangle"]
-        .iter()
-        .any(|w| src.contains(w))
+/// The assembly labels of a program's functions, parameters, globals and
+/// methods, derived from its declarations (not from a second list of names).
+fn labels(prog: &crate::ast::Program) -> Vec<String> {
+    use crate::ast::{Func, Item, StmtKind};
+    fn parameters(name: &str, function: &Func, out: &mut Vec<String>) {
+        out.extend(function.params.iter().map(|(arg, _)| format!("p_{name}_{arg}")));
+    }
+    let mut out = Vec::new();
+    for item in &prog.items {
+        match item {
+            Item::Func(function) => {
+                out.push(format!("f_{}", function.name));
+                parameters(&function.name, function, &mut out);
+            }
+            Item::Stmt(statement) => {
+                let kind = match &statement.kind {
+                    StmtKind::Far(inner, _) => &inner.kind,
+                    kind => kind,
+                };
+                if let StmtKind::VarDecl { name, is_const: false, .. } = kind {
+                    out.push(format!("g_{name}"));
+                }
+            }
+            Item::Struct(class) => {
+                for method in &class.methods {
+                    let name = format!("{}_{}", class.name, method.name);
+                    out.push(format!("m_{name}"));
+                    out.push(format!("p_{name}_self"));
+                    parameters(&name, method, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
-/// Does the program use the sprite module?
-pub fn uses_sprites(src: &str) -> bool {
-    src.contains("sprite") || src.contains("Sprite")
+pub fn uses_module(names: &std::collections::HashSet<String>, module: &str) -> bool {
+    names.iter().any(|name| library_module(name) == Some(module))
+}
+
+/// The graphics module, also for the native drawing built-ins: pictures and
+/// sprites are drawn with its VDP code. Match the full identifier; e.g.
+/// rnge_circle_count is unrelated to the circle routine.
+pub fn uses_layer2(names: &std::collections::HashSet<String>) -> bool {
+    uses_module(names, "graphics") || uses_sprites(names) || [
+        "plot", "point", "hline", "layer2_clear", "layer2_flip", "layer2_mode",
+        "layer2_width", "layer2_height", "draw_image", "draw_image_part",
+    ].iter().any(|name| names.contains(*name))
+}
+
+pub fn uses_sprites(names: &std::collections::HashSet<String>) -> bool {
+    uses_module(names, "sprite") || names.contains("sprite_load") || names.contains("sprite_picture")
 }
 
 /// Public names of the standard modules. They are reserved in every program,

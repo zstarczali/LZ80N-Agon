@@ -2862,9 +2862,15 @@ function builtin_expr(word e, byte w) -> bool
         oi("call rt_random")
         rt = TY_WORD
     elseif text_is(name, "kempston") then
-        if not want_args(e, 0) then return true end
-        -- (the Agon: joystick port 1, the cursor keys and space)
-        oi("call rt_kempston")
+        -- (the Agon: joystick port 1, the cursor keys and space; or port 2)
+        if a == 0 then
+            oi("call rt_kempston")
+        else
+            if not want_args(e, 1) then return true end
+            gen(a, 1, false)
+            oi("ld a,l")
+            oi("call rt_kempston_n")
+        end
         extend_a(TY_BYTE)
         rt = TY_BYTE
     elseif text_is(name, "sample_playing") then

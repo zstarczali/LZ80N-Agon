@@ -376,7 +376,7 @@ Converted at compile time and embedded in the program:
 ## Sprites (standard module)
 
 The sprite module is written in LZ80N (`compiler/src/prelude.rs`) and is
-compiled in automatically when the program mentions `sprite`.
+compiled in automatically when the program uses one of its names.
 
 ```lua
 sprite_load(0, sheet)                 -- patterns 0.. as VDP bitmaps
@@ -438,6 +438,11 @@ after it (an active sprite is drawn again after every drawing command;
 not 0, which removes the VDP's sprite list while its scanline interrupt
 may be reading it, and crashed the VDP within seconds); hardware sprites
 stay active. `cls()` and mode changes switch the sprites back on.
+
+`compose(cols, rows)` and `attach(dx, dy, pattern)`: composed sprites, as the
+relative sprites of the Next, worked out by the library (`spg_send`): every
+part is sent as a VDP sprite with its own place, pattern and variant when the
+first sprite's `update()` runs. `cols` = 0: attached, `x`, `y` are the offsets.
 
 ## Graphics (standard module)
 
@@ -581,7 +586,7 @@ end
 | `ink(c)`            | text colour 0–15 |
 | `cls()`             | clear the screen (`VDU 12`), cursor to 0,0 |
 | `key(KEY_x)` → bool | a bit of MOS's keyboard map (`mos_getkbmap`) |
-| `kempston()` → byte | joystick port 1 of the Console8 (GPIO ports C and D) or the cursor keys and SPACE; bits `JOY_RIGHT/LEFT/DOWN/UP/FIRE` |
+| `kempston([n])` → byte | n = 0 or none: joystick port 1 of the Console8 (GPIO ports C and D) or the cursor keys and SPACE; n = 1: joystick port 2; bits `JOY_RIGHT/LEFT/DOWN/UP/FIRE/FIRE2` (the second button sets both fire bits) |
 | `frames()` → word   | `sysvar_time / 2` |
 | `border(c)`, `cpu_speed(s)` | nothing |
 
@@ -675,8 +680,13 @@ $0AF000   file_run's loader
   canonical path is included once (the main file counts). Tokens carry
   `Pos::file` (0 = main); diagnostics in other files get `Diag::file`.
   Asset paths resolve against the declaring file's directory
-  (`Options::file_dirs`). The standard library detection scans the text of
-  all files.
+  (`Options::file_dirs`). The standard modules are chosen by the
+  identifiers in the tokens of all files (`prelude::references`): comments,
+  strings, longer names, and the fields and methods of the program's classes
+  do not count. In `asm` blocks the labels of a module (`f_circle`,
+  `g_sprite`) count, unless the program declares them itself. The compiler on
+  the Agon searches the text of the main file, without comments and strings,
+  for names that start with those of a module.
 
 
 

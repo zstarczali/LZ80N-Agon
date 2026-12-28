@@ -468,6 +468,9 @@ const SPRITE_MEMBERS = [
   ['scale', 'field', 'byte  (0..3: x1, x2, x4, x8)'], ['visible', 'field', 'bool'], ['id', 'field', 'byte  (read only)'],
   ['position', 'method', '(x, y) — move and update'], ['show', 'method', '(pattern) — set the pattern and show it'],
   ['hide', 'method', '() — hide it'], ['update', 'method', '() — send all fields to the hardware'],
+  ['compose', 'method', '(cols, rows) — one big sprite: this one and the next cols * rows - 1'],
+  ['attach', 'method', '(dx, dy, pattern) — make it a part of the sprite before it'],
+  ['cols', 'field', 'byte  (size in patterns, read only)'], ['rows', 'field', 'byte  (size in patterns, read only)'],
   ['overlaps', 'method', '(other) -> bool — do the squares (16 << scale) of two visible sprites overlap?'],
 ];
 

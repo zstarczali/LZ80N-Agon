@@ -804,10 +804,12 @@ string module_files[] = {
     "lib/lib_s|prites.lz80n", "lib/lib_l|ayer2.lz80n", "lib/lib_p|alette.lz80n",
     "lib/lib_file.lz80n", "lib/lib_c|opper.lz80n", "lib/lib_sound.lz80n"
 }
-const NPATTERNS = 29
+const NPATTERNS = 36
 string patterns[] = {
     "s|prite", "S|prite",
     "l|ayer2", "p|lot", "p|oint", "h|line", "v|line", "l|ine(", "r|ect", "r|gb(", "T|RANSPARENT", "c|ircle", "e|llipse", "t|riangle",
+    "f|ill_rect", "f|ill_circle", "f|ill_ellips", "f|ill_triang",
+    "v|du_", "v|dp_sync", "b|and_scroll",
     "p|alette", "P|AL_", "r|gb9",
     "f|ile_", "F|ILE_",
     "c|opper",
@@ -817,6 +819,8 @@ string patterns[] = {
 byte pattern_module[] = {
     0, 0,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1,
+    1, 1, 1,
     2, 2, 2,
     3, 3,
     4,
@@ -848,27 +852,159 @@ function drop_all_bars()
     end
 end
 
--- which modules does the main file mention? (a plain text search, as
--- compiler/src/prelude.rs does: comments and strings count too)
+-- which modules does the main file use? (a text search, not a search of
+-- the tokens as in compiler/src/prelude.rs: a longer name that starts with a
+-- pattern counts too) fm_blank first clears comments and strings.
 -- The file is read in blocks; fm_scan (in assembly) looks at each position
 -- whose character starts a pattern and compares the patterns that start
 -- with it (a chain for each first character).
-byte fm_buf[560]                -- 16 kept + 512 read + 16 zeros
+byte fm_buf[560]                -- 4 before + 16 kept + 512 read + 16 zeros
 byte fm_first[128]              -- first pattern (+1) starting with a character
-byte fm_next[29]                -- the next one with the same first character (+1)
-byte fm_pat[348]                -- 12 bytes a pattern: its length, its characters
-byte fm_hit[29]
+byte fm_next[36]                -- the next one with the same first character (+1)
+byte fm_pat[432]                -- 12 bytes a pattern: its length, its characters
+byte fm_hit[36]
 word fm_n = 0                   -- the positions to look at
 byte fm_k = 0
+byte fm_state = 0
+byte fm_prev = 0
+
+-- comments, strings and character literals -> spaces, in the n bytes at p.
+-- D = the state, kept between the blocks: 0 code, 1 comment to the end of the
+-- line (asm comments too), 2 block comment, 3 string, 4 / 5 after a comment
+-- sign / and one bracket, 6 escape in a string, 7-9 character literal;
+-- E = the character before
+function fm_blank(word p, word n)
+    asm
+        ld hl,(p_fm_blank_p)
+        ld bc,(p_fm_blank_n)
+        ld a,(g_fm_state)
+        ld d,a
+        ld a,(g_fm_prev)
+        ld e,a
+.ch:
+        ld a,b
+        or c
+        jp z,.out
+        ld a,d
+        or a
+        jr nz,.other
+.code:
+        ld a,(hl)
+        cp 45
+        jr nz,.c1
+        cp e
+        jr nz,.keep
+        ld d,4                  ; the second minus sign
+        jr .keep
+.c1:
+        cp 59
+        jr nz,.c2
+        ld d,1
+        jr .keep
+.c2:
+        cp 34
+        jr nz,.c3
+        ld d,3
+        jr .keep
+.c3:
+        cp 39
+        jr nz,.keep
+        ld d,7
+.keep:
+        ld e,a
+        jr .next
+.other:
+        ld a,(hl)
+        cp 10
+        jr nz,.s1
+        ld a,d
+        cp 2
+        jr z,.blank
+        ld d,0                  ; only a block comment goes on
+        jr .blank
+.s1:
+        ld a,d
+        cp 1
+        jr z,.blank
+        cp 2
+        jr nz,.s3
+        ld a,(hl)
+        cp 93
+        jr nz,.blank
+        cp e
+        jr nz,.blank
+        ld d,0
+        jr .blank
+.s3:
+        cp 3
+        jr nz,.s4
+        ld a,(hl)
+        cp 92
+        jr nz,.s3q
+        ld d,6
+        jr .blank
+.s3q:
+        cp 34
+        jr nz,.blank
+        ld d,0
+        jr .blank
+.s4:
+        cp 6
+        jr nc,.s6
+        cp 4                    ; 4 -> 5, 5 -> 2 at a bracket, else 1
+        ld a,5
+        jr z,.s5
+        ld a,2
+.s5:
+        ld d,a
+        ld a,(hl)
+        cp 91
+        jr z,.blank
+        ld d,1
+        jr .blank
+.s6:
+        jr nz,.s7
+        ld d,3
+        jr .blank
+.s7:
+        cp 9
+        jr z,.s9
+        ld d,9
+        cp 7
+        jr nz,.blank
+        ld a,(hl)
+        cp 92
+        jr nz,.blank
+        ld d,8
+        jr .blank
+.s9:
+        ld d,0
+        ld a,(hl)
+        cp 39
+        jp nz,.code             ; not a literal (the shadow af register)
+.blank:
+        ld e,(hl)
+        ld (hl),32
+.next:
+        inc hl
+        dec bc
+        jp .ch
+.out:
+        ld a,d
+        ld (g_fm_state),a
+        ld a,e
+        ld (g_fm_prev),a
+    end
+end
 
 function fm_scan()
     asm
-        ld hl,g_fm_buf
+        ld hl,g_fm_buf+4
         ld bc,(g_fm_n)
 .pos:
         ld a,b
         or c
-        jr z,.done
+        jp z,.done
         ld a,(hl)
         and 127
         ld e,a
@@ -879,7 +1015,48 @@ function fm_scan()
         ld a,(hl)
         pop hl
         or a
-        jr z,.next
+        jp z,.next
+        ; a name starts here? (or follows the f_ g_ m_ p_ of an asm label)
+        ld d,a
+        dec hl
+        ld a,(hl)
+        call .ident
+        jr nc,.dot
+        cp 95
+        jr nz,.no
+        dec hl
+        ld a,(hl)
+        cp 102
+        jr z,.lab
+        cp 103
+        jr z,.lab
+        cp 109
+        jr z,.lab
+        cp 112
+        jr nz,.no1
+.lab:
+        dec hl
+        ld a,(hl)
+        call .ident
+        inc hl
+        jr c,.no1
+        inc hl
+        jr .yes
+.no1:
+        inc hl
+.no:
+        inc hl
+        jr .next
+.dot:
+        cp 46                   ; a member (one dot), not a concatenation
+        jr nz,.yes
+        dec hl
+        cp (hl)
+        jr nz,.no1
+        inc hl
+.yes:
+        inc hl
+        ld a,d
 .pat:
         dec a
         ld (g_fm_k),a
@@ -925,7 +1102,26 @@ function fm_scan()
 .next:
         inc hl
         dec bc
-        jr .pos
+        jp .pos
+.ident:                         ; carry: A is a letter, a digit or _
+        cp 48
+        ccf
+        ret nc
+        cp 58
+        ret c
+        cp 65
+        ccf
+        ret nc
+        cp 91
+        ret c
+        cp 95
+        scf
+        ret z
+        cp 97
+        ccf
+        ret nc
+        cp 123
+        ret
 .done:
     end
 end
@@ -944,11 +1140,14 @@ function find_modules()
         for j = 0, n - 1 do fm_pat[pa + 1 + j] = asc(patterns[k], j) end
         fm_hit[k] = 0
     end
+    -- (the 4 characters before the text, for fm_scan)
+    for k = 0, 3 do fm_buf[k] = 0 end
     word have = 0
     bool eof = false
     while true do
         if not eof then
-            word got = file_read(h, addr(fm_buf) + have, 512)
+            word got = file_read(h, addr(fm_buf) + 4 + have, 512)
+            fm_blank(addr(fm_buf) + 4 + have, got)
             if got == 0 then eof = true end
             have += got
         end
@@ -959,12 +1158,12 @@ function find_modules()
         elseif have > 16 then
             n = have - 16
         end
-        for k = 0, 15 do fm_buf[have + k] = 0 end
+        for k = 0, 15 do fm_buf[4 + have + k] = 0 end
         fm_n = n
         fm_scan()
         word r = have - n
         word i = 0
-        while i < r do
+        while i < r + 4 do
             fm_buf[i] = fm_buf[n + i]
             i += 1
         end

@@ -13,7 +13,7 @@ const FUNCTIONS = {
   border: ['border(c)', 'Does nothing on the Agon (accepted for completeness).', 11],
   // 12 input
   key: ['key(KEY_x) -> bool', 'Is the key held down.', 12],
-  kempston: ['kempston() -> byte', 'Joystick port 1 of the Console8, or the cursor keys and SPACE: bits `JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`.', 12],
+  kempston: ['kempston([n]) -> byte', 'Joystick port 1 of the Console8, or the cursor keys and SPACE; `kempston(1)`: joystick port 2. Bits `JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE2`, `JOY_FIRE`.', 12],
   any_key: ['any_key() -> bool', 'Is any key held down.', 12],
   wait_key: ['wait_key()', 'Wait until all keys are released, then wait for a key press.', 12],
   // 13 time, random
@@ -130,7 +130,7 @@ const FUNCTIONS = {
 /** hardware arrays / objects */
 const ARRAYS = {
   memory: ['memory[address]', 'Read or write a byte of the data segment.', 19],
-  sprite: ['sprite[n]', 'Sprite 0–127 (`Sprite` object): `x y pattern mirror_x scale visible`, `position(x, y)`, `show(pattern)`, `hide()`, `update()`, `overlaps(other)`.', 16],
+  sprite: ['sprite[n]', 'Sprite 0–127 (`Sprite` object): `x y pattern mirror_x scale visible`, `position(x, y)`, `show(pattern)`, `hide()`, `update()`, `compose(cols, rows)`, `attach(dx, dy, pattern)`, `overlaps(other)`.', 16],
 };
 
 const TYPES = {
@@ -161,7 +161,7 @@ COLOURS.forEach((c, i) => {
 });
 for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') CONSTANTS['KEY_' + c] = 'Key code for `key()`.';
 for (const k of ['SPACE', 'ENTER', 'CAPS', 'SYM']) CONSTANTS['KEY_' + k] = 'Key code for `key()`.';
-for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE']) CONSTANTS['JOY_' + j] = 'Joystick bit, test with `kempston() & JOY_' + j + '`.';
+for (const j of ['RIGHT', 'LEFT', 'DOWN', 'UP', 'FIRE', 'FIRE2']) CONSTANTS['JOY_' + j] = 'Joystick bit, test with `kempston() & JOY_' + j + '`.';
 CONSTANTS.NOT_FOUND = '255, returned by `find()`.';
 CONSTANTS.TRANSPARENT = '`$E3`: drawn as black; transparent in `.spr` sprite patterns.';
 CONSTANTS.PAL_LAYER2 = 'The palette, for `palette()` / `palette9()`.';

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.10.0 — 2026-12-28
+
+The new things of LZ80N 2.1.0 for the Next, as far as the Agon can do them:
+
+* `sprite[n].compose(cols, rows)` makes one big sprite of up to 8 x 8
+  patterns: it moves, mirrors, rotates, scales and changes its picture as one.
+  `sprite[n].attach(dx, dy, pattern)` adds a part at any place. On the Agon
+  every part is a VDP sprite of its own: `sprite_picture` stays the cheaper
+  way for a big sprite that is not mirrored, rotated or scaled. New example:
+  `composite.lz80n`. Every program with sprites is about 2.3 KB bigger.
+* `kempston(1)` reads joystick port 2 of the Console8; `kempston()` and
+  `kempston(0)` read port 1, the cursor keys and SPACE.
+* `JOY_FIRE2` (32): the second button. It sets `JOY_FIRE` too, as before.
+* Fixed: a comment, a string, a longer name (`rnge_circle_count`) or a field
+  called `volume` no longer adds a library module (the word "sprite" in a
+  comment cost 11 KB, "copper" was a compile error). The fix of `lz80nc` is by
+  Ian Oliver; the compiler on the Agon has it too.
+
 ## 1.9.1 — 2026-12-22
 
 Speed, measured in the test emulator and in the Fab emulator with the real MOS

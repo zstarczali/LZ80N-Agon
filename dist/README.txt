@@ -31,7 +31,7 @@ CONTENTS
   docs/manual-hu.pdf         Programozói kézikönyv (magyar)
   docs/*.md                  the same manuals and the technical specification
                              as Markdown text
-  examples/                  29 example programs, their pictures and
+  examples/                  30 example programs, their pictures and
                              the include files of modules.lz80n (lib/)
   agon/lz80n/                the compiler and the LZ80N IDE that run on the
                              Agon itself: copy the folder to the SD card,
@@ -225,6 +225,7 @@ Built-in and library functions (selection):
               layer2_mode(L2_256 / L2_320 / L2_640) layer2_width layer2_height
     sprites   asset sheet = "ships.png"   sprite_load(0, sheet)
               sprite[n].position(x, y)  sprite[n].show(pattern)
+              sprite[n].compose(cols, rows)  sprite[n].attach(dx, dy, pattern)
     pictures  asset pic = image("title.png")   draw_image(pic, x, y)
     palette   palette palette9 rgb9
     sound     beep tone noise volume sound_off play play_loop playing
