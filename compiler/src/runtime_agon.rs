@@ -819,14 +819,18 @@ rt_key_bit:
     ret
 rt_bitmask: db 1,2,4,8,16,32,64,128
 
-; A = the joystick bits (0 right, 1 left, 2 down, 3 up, 4 fire)
-; from joystick port 1 of the Console8 (GPIO port C: up PC1, down PC3,
-; left PC5, right PC7; fire: PD5 or PD7; low when pressed) and from the
-; cursor keys and space
-rt_kempston:
+; C = the joystick bits (0 right, 1 left, 2 down, 3 up, 4 fire, 5 second
+; button, which sets bit 4 too) of joystick port D + 1 of the Console8,
+; D = 0 / 1. Port 1: up PC1, down PC3, left PC5, right PC7, the buttons PD5
+; and PD7; port 2 the pin before each; low when pressed
+rt_joy:
     ld bc,$009E             ; PC_DR
     in a,(c)
     cpl
+    bit 0,d
+    jr z,.p1
+    add a,a                 ; port 2: its pins to the places of port 1's
+.p1:
     ld c,0
     rla                     ; PC7: right
     rl c
@@ -850,10 +854,34 @@ rt_kempston:
     in a,(c)
     pop bc
     cpl
-    and $A0
+    bit 0,d
+    jr z,.p2
+    add a,a
+.p2:
+    bit 5,a
     jr z,.f
     set 4,c
 .f:
+    rla                     ; PD7
+    ret nc
+    set 4,c
+    set 5,c
+    ret
+
+; A = 0: the first joystick, else the second -> A = its bits
+rt_kempston_n:
+    or a
+    jr z,rt_kempston
+rt_kempston2:
+    ld d,1
+    call rt_joy
+    ld a,c
+    ret
+
+; A = the bits of the first joystick, the cursor keys and space
+rt_kempston:
+    ld d,0
+    call rt_joy
     ld hl,rt_kj_keys
     ld b,5
 .k:
@@ -2622,6 +2650,9 @@ rt_spr_forget:
 
 ; HL = a 9-bit sprite coordinate: 448..511 are -64..-1
 rt_spr_coord:
+    ld a,(rt_spr_raw)                ; 1: HL is exact (spg_send in the prelude)
+    or a
+    ret nz
     ld a,h
     and 1
     ld h,a
@@ -3415,6 +3446,7 @@ rt_l2wid:   dw 0
 rt_l2hmax:  db 0
 rt_l2bg:    db 0            ; the colour of the last layer2_clear (RRGGBB)
 rt_gcol_c:  db $FF          ; the last GCOL 0 colour (RRGGBB), $FF: not known
+rt_spr_raw: db 0            ; 1: rt_spr_coord takes exact coordinates
 rt_spr_dirty: db 0          ; sprites changed since the last VDU 23,27,15
 rt_spr_buf: dw 0            ; the VDP buffer of rt_buf_cmd
 rt_tsh_on:  db 0            ; 1: the text is kept for a double-buffered screen

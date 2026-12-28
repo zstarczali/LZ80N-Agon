@@ -10,15 +10,15 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.9.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.10.0 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
-**New in 1.9.1:**
+**New in 1.10.0:**
 
-* the compiler on the Agon compiles about a quarter faster
-* with `vdu_batch(true)` a `plot` or a line takes less than half the time of
-  the eZ80 it took (14.3)
-* a `long` divided by a number below 256, loops, arrays and structs are faster
+* composed sprites: `compose` and `attach` (16.2)
+* the second joystick, `kempston(1)`, and the second button, `JOY_FIRE2` (12)
+* a library module is only added when the program uses it: a comment with the
+  word "sprite" no longer makes the program bigger
 
 ---
 
@@ -926,7 +926,7 @@ if j & JOY_LEFT ~= 0 then x -= 1 end
 | Call | Description |
 |------|-------------|
 | `key(KEY_x)` → bool | is the key held down |
-| `kempston()` → byte | joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`) |
+| `kempston([n])` → byte | joystick bits (`JOY_RIGHT`, `JOY_LEFT`, `JOY_DOWN`, `JOY_UP`, `JOY_FIRE`, `JOY_FIRE2`); `n`: 0 = the first joystick (the default), 1 = the second |
 | `any_key()` → bool | is any key held down |
 | `wait_key()` | wait until all keys are released, then wait for a key press |
 
@@ -936,7 +936,8 @@ keyboard map, so several keys can be held at once.
 
 `kempston()` combines joystick port 1 of the Console8 (up, down, left,
 right, either fire button) with the cursor keys and SPACE, so a game works
-with both.
+with both. `kempston(1)` reads joystick port 2 alone. The second button sets
+`JOY_FIRE2` and `JOY_FIRE` too, so test `JOY_FIRE2` first when it does something else.
 
 ---
 
@@ -1306,6 +1307,7 @@ sprite[1].update()                 -- send the changed fields to the VDP
 | `visible`, `mirror_x`, `mirror_y`, `rotate` | bool |
 | `scale` | 0–3 |
 | `id` | the sprite's number (read only) |
+| `cols`, `rows` | size in patterns, set by `compose` (0: attached; read only) |
 
 | Method | Description |
 |--------|-------------|
@@ -1314,6 +1316,8 @@ sprite[1].update()                 -- send the changed fields to the VDP
 | `hide()` | hide it |
 | `update()` | send the fields to the VDP (only what changed) |
 | `overlaps(other)` → bool | do the two sprites' squares overlap? |
+| `compose(cols, rows)` | one big sprite of `cols` × `rows` patterns |
+| `attach(dx, dy, pattern)` | make it a part of the sprite before it |
 
 * **Hardware sprites** (the default): the VDP puts them on every line of
   the picture as it sends it out to the screen. They never touch the
@@ -1376,6 +1380,42 @@ sprite[1].show(0)                               -- show(1): the other step
   compare rectangles in your own code.
 * Do not draw the same picture with `draw_image` too when it has no
   transparent pixel: the VDP's native format cannot be a sprite.
+
+**Composed sprites.** `sprite[n].compose(cols, rows)` joins sprite `n` and the
+`cols * rows - 1` sprites after it into one picture of 16 × 16 patterns. From then
+on use only `sprite[n]`: the others move, show, hide, mirror, rotate and scale
+with it.
+
+```lua
+asset sheet = "assets/saucer.png"      -- 48 x 64: two pictures of 3 x 2 patterns
+sprite_load(0, sheet)
+sprites_visible(true, false)
+sprite[1].compose(3, 2)                -- sprites 1..6, 48 x 32 pixels
+sprite[1].position(100, 80)            -- the top left corner of the whole picture
+sprite[1].show(0)                      -- patterns 0..5
+sprite[1].show(6)                      -- the second picture: patterns 6..11
+```
+
+* **Which one?** `sprite_picture` (above) costs the VDP one sprite and one
+  command for a move, `compose` one for every part, and many sprites on a
+  line can make the picture shake. Take `compose` for a big sprite that is
+  mirrored, rotated or scaled, or for a program that also runs on the Next.
+* The patterns follow each other row by row, as `sprite_load` cuts a PNG that
+  is just as wide as the big sprite.
+* `x`, `y` are the top left corner in every direction, and `overlaps` and
+  `sprite_collision` take the whole rectangle.
+* `compose(1, 1)` makes any sprite, also a part, an ordinary one again. The
+  other parts stay attached: `hide()` them, or compose them too.
+* In `L2_640` the parts do not touch: there a sprite's place is doubled, its
+  size is not.
+
+`sprite[n].attach(dx, dy, pattern)` puts a single part anywhere, −128 … 127
+pixels from the first sprite; `pattern` is added to that one's pattern. The part
+belongs to the nearest sprite before it that is not attached itself, so number
+the parts right after it. `position(dx, dy)`, `show(pattern)` and `hide()` of a part
+change only that part; its `mirror_x`, `mirror_y` and `rotate` (reset by `attach`)
+are added to those of the big sprite, and `overlaps` with it is `false`. See
+`examples/composite.lz80n`.
 
 ### 16.3 Collision detection
 
@@ -1887,7 +1927,7 @@ of values that are still in a register).
 | `BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE` | 0–7 |
 | `BRIGHT_BLACK` … `BRIGHT_WHITE` | 8–15 |
 | `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_CAPS`, `KEY_SYM` | key codes |
-| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE` | joystick bits |
+| `JOY_RIGHT JOY_LEFT JOY_DOWN JOY_UP JOY_FIRE JOY_FIRE2` | joystick bits |
 | `NOT_FOUND` | 255 |
 | `TRANSPARENT` | `$E3` |
 | `PAL_LAYER2` | the palette |
@@ -1927,6 +1967,7 @@ of values that are still in a register).
 | `music.lz80n` | ProTracker 3 music (`music_play`, `music_once`, `music_stop`) |
 | `sound.lz80n` | background music, `beep`, sound effects |
 | `sprites.lz80n` | sprites, PNG assets |
+| `composite.lz80n` | a big sprite made of several (`compose`, `attach`) |
 | `benchmarks/benchmark.lz80n` | speed measurement |
 
 ---

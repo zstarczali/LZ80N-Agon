@@ -2162,3 +2162,212 @@ fn game_profile() {
         eprintln!("{:>6.2}% {:>9}/frame {n}", *c as f64 * 100.0 / total as f64, c / 100);
     }
 }
+
+fn selection_build(src: &str) -> Built {
+    build_sh(src)
+}
+
+/// Comments, strings, longer names, members and the program's own assembly
+/// names do not add a library module; its real uses do (LZ80N 2.1.0, #46).
+#[test]
+fn library_selection() {
+    let plain = selection_build("print(1)").0;
+    for src in [
+        "-- rectangle palette sprite copper file_open play( draw_image\nprint(1)",
+        "--[[ circle\n palette Sprite copper ]]\nprint(1)",
+    ] {
+        assert!(selection_build(src).0 == plain, "{src}");
+    }
+    let has = |src: &str, label: &str| selection_build(src).1.contains_key(label);
+    let song = "class Song\n    byte volume\n    word line = 5\n    function play()\n        self.volume += 1\n    end\nend\nSong s\ns.play()\nprint(s.volume, s.line)\n";
+    assert!(!has(song, "f_line") && !has(song, "f_volume"));
+    assert!(!has("print(\"circle copper\")\nword rnge_circle_count = 1\nprint(rnge_circle_count)", "f_circle"));
+    for (src, label) in [
+        ("circle(10, 10, 2, 7)", "f_circle"),
+        ("palette(PAL_LAYER2, 0, 7)", "f_palette"),
+        ("sprite[0].show(1)", "g_sprite"),
+        ("print(file_exists(\"x\"))", "f_file_exists"),
+        ("sound_off(0)", "f_sound_off"),
+        ("asm\n call f_circle\nend", "f_circle"),
+        ("asm\n ld hl,g_sprite\nend", "g_sprite"),
+    ] {
+        assert!(has(src, label), "{src}");
+    }
+    assert!(crate::compile_for("copper_begin()", None, true, &root()).is_err());
+}
+
+/// The compiler on the Agon chooses the same modules.
+#[test]
+fn selfhost_library_selection() {
+    let sh = SelfHost::new();
+    let runtime = selfhost_runtime_files();
+    // (from the tokens: the code generator leaves out unused functions)
+    let modules = |src: &str| -> Vec<&str> {
+        let mut files: HashMap<String, Vec<u8>> = runtime.iter().cloned().collect();
+        files.insert("in.lz80n".into(), src.as_bytes().to_vec());
+        let files = run_files(&sh.lex.0, files);
+        let tokens = &files["tokens.bin"];
+        [("sprite", "sprites_visible"), ("layer2", "layer2_visible"), ("palette", "palette_select"), ("file", "file_opendir"), ("sound", "sound_mix")]
+            .into_iter()
+            .filter(|(_, name)| tokens.windows(name.len()).any(|w| w == name.as_bytes()))
+            .map(|m| m.0)
+            .collect()
+    };
+    for src in [
+        "-- circle palette sprite copper file_open play(\nprint(1)",
+        "--[[ circle\n palette ] \" ' sprite ]]print(1)",
+        "print(\"circle \\\" palette sprite play(\")",
+        "print('\"') -- circle \"\nprint('\\'') -- sprite",
+        "word rnge_circle_count = 1\nword my_file_x = 2\nprint(rnge_circle_count, my_file_x)",
+        "asm\n ex af,af' ; circle\n ex af,af'\n nop ; f_palette\nend\nprint(1)",
+    ] {
+        assert!(modules(src).is_empty(), "{:?}\n{src}", modules(src));
+    }
+    for (src, want) in [
+        ("fill_rect(1, 1, 5, 5, 7)", vec!["layer2"]),
+        ("fill_ellipse(9, 9, 5, 7, 7)", vec!["layer2"]),
+        ("fill_triangle(1, 1, 5, 5, 1, 7, 7)", vec!["layer2"]),
+        ("vdu_batch(true)", vec!["layer2"]),
+        ("--[[ x ]]circle(9, 9, 5, 7)", vec!["layer2"]),
+        ("sprite[0].show(1)", vec!["sprite", "layer2"]),
+        ("string s = \"a\"..file_exists(\"x\")\nprint(s)", vec!["file"]),
+        ("asm\n ex af,af'\n ex af,af'\n ld hl,p_palette_colour\nend", vec!["palette"]),
+        ("play(0, \"c\")", vec!["sound"]),
+    ] {
+        assert_eq!(modules(src), want, "{src}");
+    }
+    for n in (488..=516).step_by(4) {
+        let pad = " ".repeat(n);
+        assert_eq!(modules(&format!("{pad}circle(9, 9, 5, 7)")), ["layer2"], "{n}");
+        assert!(modules(&format!("print(1){pad}-- circle")).is_empty(), "{n}");
+        assert!(modules(&format!("{pad}word rnge_circle = 1")).is_empty(), "{n}");
+    }
+}
+
+#[test]
+fn two_joysticks() {
+    let src = "byte n = 1\nprint(kempston(), kempston(0), kempston(1), kempston(n), kempston(n - 1))\nif kempston(1) & JOY_FIRE2 ~= 0 then print(\"fire 2\") end\n";
+    let sh = SelfHost::new();
+    let asm = sh.compile(src).unwrap();
+    // port 1: right PC7, up PC1, button 1 PD5; port 2: left PC4, down PC2,
+    // button 2 PD6 (low when pressed)
+    let want = "25 25 54 54 25\nfire 2\n";
+    let press = |m: &mut Agon| {
+        m.port_c = !(0x80 | 0x02 | 0x10 | 0x04);
+        m.port_d = !(0x20 | 0x40);
+    };
+    assert_eq!(run_with("joy2", src, press).unwrap().0, want);
+    let out = crate::asm::assemble(&asm, &sh_support_dir()).unwrap_or_else(|e| panic!("assembler: {}", e[0]));
+    let syms: HashMap<String, u32> = out.symbols.iter().map(|(k, v)| (k.clone(), *v as u32)).collect();
+    let mut m = Agon::new(&out.bin.unwrap(), Mos::default());
+    m.print_hooks = Some((syms["rt_putc"], syms.get("rt_pp_chr").copied().unwrap_or(0xFF_FFFF), syms["rt_newline"]));
+    press(&mut m);
+    m.run(4_000_000_000).unwrap();
+    assert_eq!(m.printed, want);
+    // the second button is a fire button of old programs too
+    let one = run_with("joy1", "print(kempston())", |m| m.port_d = 0x7F).unwrap().0;
+    assert_eq!(one, "48\n");
+    for bad in ["print(kempston(2))", "print(kempston(0, 1))"] {
+        assert!(crate::compile_for(bad, None, true, &root()).is_err(), "{bad}");
+    }
+}
+
+/// A composed sprite is one picture in every direction and size, its top left
+/// corner at x, y. The parts as they are sent to the VDP, drawn here with the
+/// rule of rt_spr_make; through both compilers.
+#[test]
+fn composite_sprites() {
+    let sh = SelfHost::new();
+    for case in 0..10usize {
+        let (mx, my, rot, scale) = (case & 1 != 0, case & 2 != 0, case & 4 != 0, if case > 7 { case - 7 } else { 0 });
+        let src = format!(
+            "layer2_mode(L2_320)\nsprite[2].compose(3, 2)\nsprite[2].mirror_x = {mx}\nsprite[2].mirror_y = {my}\nsprite[2].rotate = {rot}\nsprite[2].scale = {scale}\nsprite[2].position(60, 230)\nsprite[2].show(4)\nfor i = 2, 7 do\n    spg_send(2, byte(i))\n    print(spg_part.x, spg_part.y, spg_part.pattern, spg_part.mirror_x, spg_part.mirror_y, spg_part.rotate, spg_part.scale, spg_part.visible)\nend\nprint(sprite[2].x, sprite[7].cols)\n"
+        );
+        let (out, m) = run_with("compose", &src, |_| {}).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[6], "60 0", "{out}");
+        let (w, h) = if rot { (32, 48) } else { (48, 32) };
+        let mut got = HashMap::new();
+        for (n, l) in lines[..6].iter().enumerate() {
+            let f: Vec<&str> = l.split(' ').collect();
+            let num = |k: usize| f[k].parse::<usize>().unwrap();
+            assert_eq!((num(6), f[7]), (scale, "true"));
+            // the VDP has exactly these places (VDU 23,27,13,x;y;)
+            let pos = [23, 27, 13, num(0) as u8, (num(0) >> 8) as u8, num(1) as u8, (num(1) >> 8) as u8];
+            assert!(m.vdp.stream.windows(7).any(|w| w == pos), "case {case}: part {n} at {l}");
+            let p = num(2) - 4;
+            for sy in 0..16 << scale {
+                for sx in 0..16 << scale {
+                    let (mut u, mut v) = (sx >> scale, sy >> scale);
+                    if f[3] == "true" {
+                        u = 15 - u;
+                    }
+                    if f[4] == "true" {
+                        v = 15 - v;
+                    }
+                    if f[5] == "true" {
+                        (u, v) = (v, 15 - u);
+                    }
+                    let old = got.insert((num(0) + sx, num(1) + sy), (p % 3 * 16 + u, p / 3 * 16 + v));
+                    assert!(old.is_none(), "case {case}: two parts at one place");
+                }
+            }
+        }
+        for sy in 0..h << scale {
+            for sx in 0..w << scale {
+                let (mut u, mut v) = (sx >> scale, sy >> scale);
+                if mx {
+                    u = w - 1 - u;
+                }
+                if my {
+                    v = h - 1 - v;
+                }
+                if rot {
+                    (u, v) = (v, 31 - u);
+                }
+                assert_eq!(got.get(&(60 + sx, 230 + sy)), Some(&(u, v)), "case {case}: {sx}, {sy}");
+            }
+        }
+        if case % 3 == 0 {
+            assert_eq!(run_asm(&sh.compile(&src).unwrap()), out, "case {case}: self-hosted");
+        }
+    }
+}
+
+#[test]
+fn composite_sprite_parts() {
+    let src = r#"
+layer2_mode(L2_320)
+sprite[1].position(500, 100)        -- 12 pixels off the left edge
+sprite[1].show(4)
+sprite[2].attach(-16, 8, 1)
+sprite[3].attach(16, 8, 1)
+sprite[4].position(200, 40)
+sprite[4].show(5)
+sprite[10].compose(2, 3)
+sprite[10].position(50, 50)
+sprite[10].show(0)
+sprite[20].position(81, 97)
+sprite[20].show(0)
+print(sprite[10].overlaps(sprite[20]), sprite[20].overlaps(sprite[10]), sprite[11].overlaps(sprite[20]))
+sprite[10].rotate = true
+sprite[10].update()
+print(sprite[10].overlaps(sprite[20]))
+sprite[10].hide()
+spg_send(10, 11)
+print(spg_part.visible)
+spg_send(1, 2)
+print(sword(spg_part.x), spg_part.y, spg_part.pattern)
+spg_send(1, 3)
+print(sword(spg_part.x), spg_part.y, spg_part.pattern)
+print(sprite_collision())
+sprite[11].compose(1, 1)
+sprite[11].position(7, 9)
+print(sprite[11].cols, sprite[126].cols)
+sprite[126].compose(3, 3)
+print(sprite[127].cols)
+"#;
+    let want = "true true false\nfalse\nfalse\n-28 108 5\n4 108 5\nfalse\n1 1\n0\n";
+    assert_eq!(run_with("attach", src, |_| {}).unwrap().0, want);
+    assert_eq!(run_asm(&SelfHost::new().compile(src).unwrap()), want);
+}

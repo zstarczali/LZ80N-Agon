@@ -90,6 +90,38 @@ struct Line {
     args: String,
 }
 
+/// Assembly names outside comments and quoted data, for dependency selection.
+/// This uses the assembler's own identifier/comment rules, including AF'.
+pub(crate) fn identifiers(src: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let line = strip_comment(line);
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    if bytes[i] == b'\\' && quote == b'"' { i += 1; }
+                    i += 1;
+                }
+                i += usize::from(i < bytes.len());
+            } else if is_ident_start(bytes[i]) {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && is_ident_char(bytes[i]) { i += 1; }
+                let name = &line[start..i];
+                names.push(name);
+                if name.eq_ignore_ascii_case("af") && bytes.get(i) == Some(&b'\'') { i += 1; }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    names
+}
+
 /// Strip a `;` comment (outside quotes).
 fn strip_comment(s: &str) -> &str {
     let b = s.as_bytes();

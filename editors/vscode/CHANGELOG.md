@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+
+* For LZ80N for the Agon 1.10.0: `JOY_FIRE2`, the optional argument of `kempston`, and the
+  members `compose`, `attach`, `cols` and `rows` of `sprite[n]`.
+
 ## 1.6.0
 
 * For LZ80N for the Agon 1.8.0: hover, completion and highlighting for

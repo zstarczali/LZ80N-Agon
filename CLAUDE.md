@@ -258,3 +258,10 @@ the user asks.
 Speed only: the self-hosted compiler, the batched drawing, `long` division, `native16` (see "Speed").
 The checklist is done; the VS Code extension stays 1.6.0. To check on the hardware: christmas and
 shooter (the drawing path changed). The commit, the push and the `v1.9.1` tag only when the user asks.
+
+### 1.10.0 (2026-12-28)
+From LZ80N 2.1.0: the library selection by names (#46 / #47 there), `compose` / `attach`,
+`kempston(1)`, `JOY_FIRE2`. The pins of joystick port 2 (PC0/2/4/6, PD4/6) are those of the Fab
+emulator's `joypad.rs`: not yet confirmed on the hardware. `composite.lz80n` is right in the Fab
+emulator in every direction and size. To check on the hardware: the same, a second
+joystick. The VS Code extension is 1.7.0. The push and the `v1.10.0` tag only when the user asks.
