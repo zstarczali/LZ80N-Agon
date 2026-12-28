@@ -23,7 +23,9 @@ On every new version update all of these, in one go:
    Check with `node --check builtins.js extension.js`, then build the package with
    `npx @vscode/vsce package` (the `.vsix` is gitignored)
 
-Releasing: the `v*` tag must match `Cargo.toml`; it starts `release.yml`. Push, merge and tagging
+Releasing: the `v*` tag must match `Cargo.toml`; it starts `release.yml`. `publish.yml`
+(workflow_dispatch, needs the `FTP_PASSWORD` secret) uploads the archives to the site by FTP
+(`downloads/LZ80N-Agon/`; served by `download.php?file=lz80n-agon-…`). Push, merge and tagging
 only when asked.
 
 ## Agon lessons (keep this up to date)
