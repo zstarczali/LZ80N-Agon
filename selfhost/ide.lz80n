@@ -235,6 +235,7 @@ function screen_init()
         vdu(22)
         vdu(want)
     end
+    vdu(26)                     -- the whole screen (save_screen)
     vdu(23)                     -- the mouse in pixels from the top, not in
     vdu(0)                      -- BBC BASIC's 1280 x 1024 from the bottom
     vdu(0xC0)
@@ -458,8 +459,16 @@ end
 
 -- the screen as it is (characters and colours) into ide.scr: the compiler's
 -- stages show it behind their window
+-- (the Agon: it simply stays on the screen. The runtime of the next program
+-- clears the text viewport when it starts: that is one cell of the window)
 function save_screen()
-    return
+    byte y = 7
+    if ROWS == 60 then y = 22 end
+    vdu(28)
+    vdu(6)
+    vdu(y)
+    vdu(6)
+    vdu(y)
 end
 
 -- after a compile: the mouse arrow where the stages left it
@@ -4290,6 +4299,7 @@ function start_compile(string nm_, bool run)
     save_screen()
     string lx = lexer_file()
     if not file_run(lx) then
+        vdu(26)
         set_msg("cannot start " .. lx, C_ERR)
         save_session(false)
         redraw_all = true

@@ -18,6 +18,8 @@ language's; the splash screen and Help -> About show both.
   sound is played.
 * Fixed: the mouse. The IDE did not ask the VDP for pixel coordinates: the right
   button's menu opened in the wrong place, and clicks went beside their target.
+* Fixed: the screen turned light blue during a compile. The compiler's window has
+  the IDE's colours now, and the program stays in sight behind it.
 
 ## 1.10.0 — 2026-12-28
 
