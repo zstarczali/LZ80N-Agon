@@ -264,6 +264,10 @@ Speed only: the self-hosted compiler, the batched drawing, `long` division, `nat
 The checklist is done; the VS Code extension stays 1.6.0. To check on the hardware: christmas and
 shooter (the drawing path changed). The commit, the push and the `v1.9.1` tag only when the user asks.
 
+### 1.10.1 (2026-12-29)
+IDE 2.0.0 (projects, export, find in all files, file in line), the mouse in pixels, the compile window
+in the IDE's colours. No change in the language.
+
 ### 1.10.0 (2026-12-28)
 From LZ80N 2.1.0: the library selection by names (#46 / #47 there), `compose` / `attach`,
 `kempston(1)`, `JOY_FIRE2`. The pins of joystick port 2 (PC0/2/4/6, PD4/6) are those of the Fab

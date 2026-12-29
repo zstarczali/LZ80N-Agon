@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.10.1 — 2026-12-29
+
+The language and the compiler are those of 1.10.0; the IDE is new.
 
 **IDE 2.0.0.** The IDE has a version of its own from now on, independent of the
 language's; the splash screen and Help -> About show both.
@@ -20,6 +22,7 @@ language's; the splash screen and Help -> About show both.
   button's menu opened in the wrong place, and clicks went beside their target.
 * Fixed: the screen turned light blue during a compile. The compiler's window has
   the IDE's colours now, and the program stays in sight behind it.
+* Fixed: no black screen between the end of a compile and the IDE.
 
 ## 1.10.0 — 2026-12-28
 
