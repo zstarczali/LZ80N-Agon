@@ -260,7 +260,9 @@ function screen_init()
     ag_blocks()
     vdu(17)
     vdu(128)
-    vdu(12)
+    -- after a compile: the screen as it was, until it is drawn again
+    bool fresh = ag_mode ~= want or not file_exists("ide.on")
+    if fresh then vdu(12) end
     word i = 0
     while i < word(ROWS) * 80 do
         sc_c[i] = ' '
@@ -269,7 +271,9 @@ function screen_init()
     end
     ag_last = 255
     row_clear(C_TEXT)
-    for r = 0, ROWS - 1 do put_row(byte(r)) end
+    if fresh then
+        for r = 0, ROWS - 1 do put_row(byte(r)) end
+    end
 end
 
 -- the attributes of n cells of screen row r from column c (no other
@@ -1532,7 +1536,7 @@ function item_text(byte it) -> string
         return "Match case: off"
     end
     if it == 30 then return "Indent        EXT T" end
-    if it == 31 then return "Unindent  EXT CAPS+T" end
+    if it == 31 then return "Unindent      EXT CAPS+T" end
     if it == 32 then return "Comment       EXT -" end
     if it == 33 then return "Definition    EXT D" end
     if it == 34 then return "Functions...  EXT U" end
