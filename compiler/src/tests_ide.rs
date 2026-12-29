@@ -122,19 +122,25 @@ fn selfhost_ide_selection() {
 
 /// The splash screen at the start (the logo, the version from
 /// version.txt), closed by a key.
+/// The VDP reports the mouse in its current coordinates: the IDE wants pixels.
+#[test]
+fn selfhost_ide_mouse_in_pixels() {
+    assert_eq!(ide_run(&[], &[b'a']).vdp.logical, 0);
+}
+
 #[test]
 fn selfhost_ide_splash() {
     let mut cpu = ide_cpu(&[("lib/version.txt", b"9.8.7\n")]);
     cpu.run_frames(30).unwrap();
     let screen = cpu.vdp.text();
-    assert!(screen.contains("v9.8.7 - github"), "{screen}");
+    assert!(screen.contains("IDE 2.0.0 - LZ80N 9.8.7"), "{screen}");
     // a box over the editor: the menu bar and the status line around it
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"), "{}", ide_row(&cpu, 0));
 
     // a key: the editor
     cpu.key(b'h', 0, 0);
     cpu.run_frames(10).unwrap();
-    assert!(!cpu.vdp.text().contains("v9.8.7"), "the splash screen is still there");
+    assert!(!cpu.vdp.text().contains("LZ80N 9.8.7"), "the splash screen is still there");
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"), "{}", ide_row(&cpu, 0));
     assert_eq!(ide_row(&cpu, 1), "   1", "the key closing the splash is not typed");
 
@@ -403,6 +409,74 @@ fn selfhost_ide_manual() {
         assert_eq!(ide_row(&cpu, r), at9[r - 1], "row {r} after the ups");
     }
     assert_eq!(ide_attr(&cpu, 1, 40), 36, "the cursor line at the top");
+}
+
+/// Projects: EXT CAPS+P asks for the file's name and writes it, EXT CAPS+M sets the main
+/// program; opening the .prj brings the files back; EXT CAPS+F finds in the files that are not
+/// open too; EXT CAPS+O opens the file a line names.
+#[test]
+fn selfhost_ide_projects() {
+    let main: &[u8] = b"include \"part.lz80n\"\nprint(hit())\n";
+    let part: &[u8] = b"-- a part\nfunction hit() -> byte\n    return 7\nend\n";
+    let files: Vec<(&str, &[u8])> = vec![("game/main.lz80n", main), ("game/part.lz80n", part), ("other.txt", b"other\n"), ("ide.ses", b"game/main.lz80n\n0\n0\n0\n0\n")];
+    let named = [XK | b'P', 13];
+    let cpu = ide_run(&files, &named);
+    assert_eq!(ide_file(&cpu, "game/main.prj"), "LZ80N project\nmain=main.lz80n\ntext=main.lz80n\nline=1\nfront=0\n");
+    assert!(ide_row(&cpu, STATUS).contains("project game/main.prj"), "{}", ide_row(&cpu, STATUS));
+    // the include opened from its line, a file outside the project, all saved again
+    let mut k = named.to_vec();
+    k.extend([XK | b'O', K_DOWN, K_DOWN, XK | b'o', K_UP, 13]);
+    k.extend(b"other.txt\r");
+    k.push(XK | b'2');
+    k.push(XK | b'P');
+    let cpu = ide_run(&files, &k);
+    let prj = ide_file(&cpu, "game/main.prj");
+    assert_eq!(prj, "LZ80N project\nmain=main.lz80n\ntext=main.lz80n\nline=1\ntext=part.lz80n\nline=3\ntext=:other.txt\nline=1\nfront=1\n");
+    assert_eq!(ide_row(&cpu, 3), "   3     return 7");
+    assert!(ide_row(&cpu, 0).contains("[game/main.l"), "{}", ide_row(&cpu, 0));
+    // closed (File, the tenth item): an empty file
+    k.push(7);
+    k.extend([K_DOWN; 9]);
+    k.push(13);
+    let cpu = ide_run(&files, &k);
+    assert!(ide_row(&cpu, STATUS).contains("the project is closed"), "{}", ide_row(&cpu, STATUS));
+    assert_eq!(ide_row(&cpu, 1), "   1");
+    // opened by its name: the three files, the second one in front, on its line
+    let mut fs = files[..3].to_vec();
+    fs.push(("game/main.prj", prj.as_bytes()));
+    let mut k = vec![XK | b'o', K_UP, 13];
+    k.extend(b"game/main.prj\r");
+    let cpu = ide_run(&fs, &k);
+    assert_eq!(ide_row(&cpu, 3), "   3     return 7");
+    assert!(ide_row(&cpu, STATUS).contains("Ln     3") && ide_row(&cpu, STATUS).contains("project game/main.prj"), "{}", ide_row(&cpu, STATUS));
+    let ses = ide_file(&cpu, "ide.ses");
+    assert!(ses.contains("\n3 1\n") && ses.ends_with("game/main.prj\n"), "{ses}");
+    // the session knows the project
+    fs.push(("ide.ses", ses.as_bytes()));
+    let cpu = ide_run(&fs, &[]);
+    assert!(ide_row(&cpu, STATUS).contains("Project game/main.prj"), "{}", ide_row(&cpu, STATUS));
+    // not a project
+    let bad: Vec<(&str, &[u8])> = vec![("bad.prj", b"hello\n")];
+    let mut k = vec![XK | b'o', K_UP, 13];
+    k.extend(b"bad.prj\r");
+    let cpu = ide_run(&bad, &k);
+    assert!(ide_row(&cpu, STATUS).contains("is not a project"), "{}", ide_row(&cpu, STATUS));
+
+    // find in all files: the list, then to the place in the file that was not open
+    let mut k = vec![XK | b'F'];
+    k.extend(b"HIT\r");
+    let cpu = ide_run(&files, &k);
+    let rows: Vec<String> = (2..6).map(|r| ide_row(&cpu, r)).collect();
+    assert!(rows[0].contains("Found: HIT"), "{rows:?}");
+    assert!(rows[1].contains("main.lz80n  print(hit())") && rows[2].contains("part.lz80n  function hit() -> byte"), "{rows:?}");
+    k.extend([K_DOWN, 13]);
+    let cpu = ide_run(&files, &k);
+    assert!(ide_row(&cpu, 0).ends_with("game/part.lz80n"), "{}", ide_row(&cpu, 0));
+    assert!(ide_row(&cpu, STATUS).contains("Ln     2"), "{}", ide_row(&cpu, STATUS));
+    let cpu = ide_run(&files, &[XK | b'F', b'q', b'q', b'q', 13]);
+    assert!(ide_row(&cpu, STATUS).contains("not found in 2 files: qqq"), "{}", ide_row(&cpu, STATUS));
+    let cpu = ide_run(&files, &[K_DOWN, XK | b'O']);
+    assert!(ide_row(&cpu, STATUS).contains("no file name in this line"), "{}", ide_row(&cpu, STATUS));
 }
 
 /// Undo (EXT Z) and redo (EXT Y): typing is undone a word at a time, a run
@@ -908,6 +982,67 @@ fn selfhost_ide_run_returns() {
     m.poke(0x0AF100, 0xA5);
     m.run(2_000_000_000).unwrap();
     assert!(m.vdp.text().contains("hi 42") && !m.vdp.text().contains("Press a key"), "{}", m.vdp.text());
+}
+
+/// Build -> Export: the program and the folder data beside its source go into export/;
+/// EXT CAPS+O in the line of a picture shows it and comes back.
+#[test]
+fn selfhost_ide_export_and_view() {
+    let png = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/assets/badge.png")).unwrap();
+    let big: Vec<u8> = (0..3000u32).map(|i| (i * 7) as u8).collect();
+    let start = |ses: &[u8], key: u8, main: &str, extra: (&str, Vec<u8>)| {
+        let mut mos = Mos::default();
+        for (n, d) in crate::tests_ez80::selfhost_sd() {
+            mos.files.insert(n, d);
+        }
+        let game: [(&str, &[u8]); 8] = [
+            ("game/main.lz80n", main.as_bytes()),
+            ("game/part.lz80n", b"function hit() -> byte\n    return 7\nend\n"),
+            ("game/p.png", &png),
+            ("game/data/one.lev", &big),
+            ("game/data/more/two.lev", b"two"),
+            ("ide.ses", ses),
+            ("ide.once", b""),
+            ("ide.key", &[key]),
+        ];
+        for (n, d) in game {
+            mos.files.insert(n.into(), d.to_vec());
+        }
+        mos.files.insert(extra.0.into(), extra.1);
+        let bin = mos.files["ide.bin"].clone();
+        Agon::new(&bin, mos)
+    };
+    let wait = |cpu: &mut Agon, f: &dyn Fn(&Agon) -> bool| {
+        for _ in 0..600 {
+            cpu.run_frames(50).unwrap_or_else(|e| panic!("{e}\n{}", cpu.vdp.text()));
+            if f(cpu) {
+                return;
+            }
+        }
+        panic!("too long: {}\n{:?}", cpu.vdp.text(), cpu.mos.files.keys());
+    };
+    let mut cpu = start(b"game/part.lz80n\n0\n0\n0\n0\ngame/main.lz80n\n", XK | b'E', "include \"part.lz80n\"\nprint(hit())\nasset p = image(\"p.png\")\n", ("x", vec![]));
+    wait(&mut cpu, &|c| ide_row(c, STATUS).contains("exported"));
+    assert!(ide_row(&cpu, STATUS).contains("exported: game/export/main.bin and 2 files"), "{}", ide_row(&cpu, STATUS));
+    let fs = &cpu.mos.files;
+    assert!(fs["game/export/main.bin"] == fs["game/main.bin"]);
+    assert!(fs["game/export/data/one.lev"] == big && fs["game/export/data/more/two.lev"] == b"two");
+
+    let asset = |n: &str| std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/assets").join(n)).unwrap();
+    for (line, name, data) in [
+        ("asset p = image(\"p.png\")", "game/p.png", png.clone()),
+        ("asset p = \"b.wav\"", "game/b.wav", asset("boom.wav")),
+        ("asset p = \"s.spr\"", "game/s.spr", (0..768u32).map(|i| i as u8).collect()),
+    ] {
+    let mut cpu = start(b"game/main.lz80n\n2\n0\n0\n0\ngame/main.lz80n\n", XK | b'O', &format!("print(1)\n\n{line}\n"), (name, data));
+    wait(&mut cpu, &|c| c.mos.files.contains_key("ide.ret"));
+    cpu.run_frames(100).unwrap();
+    assert!(cpu.vdp.text().contains("Press a key to go back"), "{}", cpu.vdp.text());
+    cpu.key(b' ', 0, 0);
+    wait(&mut cpu, &|c| !c.mos.files.contains_key("ide.ret") && ide_row(c, STATUS).starts_with(" Ln"));
+    assert_eq!(ide_row(&cpu, 3), format!("   3 {line}"));
+    assert!(!cpu.mos.files.contains_key("ide.view") && !cpu.vdp.text().contains("Build output"), "{}", cpu.vdp.text());
+    }
 }
 
 /// Four open files of 775 lines together (more than the 640 line slots of

@@ -4,6 +4,9 @@
 
 On every new version update all of these, in one go:
 
+(The IDE has a version of its own: `IDE_VERSION` in `selfhost/ide.lz80n`. Raise it when the IDE changes
+and name it in `CHANGELOG.md`; it does not follow the language's version.)
+
 1. `compiler/Cargo.toml` and `compiler/Cargo.lock` (`lz80nc --version`). The Windows `.exe`
    version information (Properties -> Details) is built from `Cargo.toml` by `compiler/build.rs`;
    only the copyright year (`year`) and `COMPANY` are written there by hand

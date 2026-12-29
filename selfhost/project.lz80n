@@ -1,0 +1,566 @@
+-- project.lz80n -- projects, the finished program in a folder of its own, finding a text in
+-- all files of the program, and opening what a line names; ide.lz80n includes it.
+--
+-- A project file (NAME.prj) is text: `LZ80N project`, `main=FILE`, then for each open file
+-- `text=FILE` and `line=N`, and `front=N`, the file that was seen. FILE begins at the folder
+-- of the project; one outside it has a `:` in front and begins at the IDE's folder.
+
+string prj = ""             -- the project's file, "": none is open
+bool viewing = false        -- a picture or sound was shown: the IDE has come back from it
+
+function ends_with(string t, string e) -> bool
+    byte n = len(t)
+    byte m = len(e)
+    if n < m then return false end
+    return lower(sub(t, n - m, m)) == e
+end
+
+-- a name without its folder and its ending
+function base_name(string f) -> string
+    byte a = len(folder(f))
+    byte b = len(f)
+    byte i = b
+    while i > a + 1 do
+        i -= 1
+        if asc(f, i) == '.' then
+            b = i
+            i = a
+        end
+    end
+    return sub(f, a, b - a)
+end
+
+function prj_rel(string f) -> string
+    string d = folder(prj)
+    if d == "" then return f end
+    if len(f) > len(d) and sub(f, 0, len(d)) == d then return sub(f, len(d), len(f) - len(d)) end
+    return ":" .. f
+end
+
+function prj_abs(string f) -> string
+    if f == "" then return f end
+    if asc(f, 0) == ':' then return sub(f, 1, len(f) - 1) end
+    return folder(prj) .. f
+end
+
+-- write the project as it is now
+function prj_write() -> bool
+    if prj == "" then return true end
+    buf_store()
+    byte h = file_open(prj, FILE_WRITE)
+    if h == FILE_ERROR then
+        set_msg("cannot write " .. prj, C_ERR)
+        redraw_line = true
+        return false
+    end
+    fh = h
+    fpos = 0
+    for_text("LZ80N project")
+    if main_name ~= "" then for_text("main=" .. prj_rel(main_name)) end
+    byte n = 0
+    byte front = 0
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] and b_name[b] ~= "" then
+            if b == cb then front = n end
+            for_text("text=" .. prj_rel(b_name[b]))
+            for_text("line=" .. str(b_cy[b] + 1))
+            n += 1
+        end
+        b += 1
+    end
+    for_text("front=" .. str(front))
+    if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
+    file_close(fh)
+    return true
+end
+
+-- the program's name with the ending .prj is offered
+function prj_ask()
+    string t = main_name
+    if t == "" then t = fname end
+    prompt(8, "Project file:", folder(t) .. base_name(t) .. ".prj")
+end
+
+function prj_save_cmd()
+    if prj == "" then
+        if fname == "" and main_name == "" then
+            set_msg("save the program first (EXT S)", C_ERR)
+            redraw_line = true
+            return
+        end
+        prj_ask()
+        return
+    end
+    if prj_write() then set_msg("saved " .. prj, C_STATUS) end
+    redraw_line = true
+end
+
+function prj_named(string t)
+    if t == "" then return end
+    if not ends_with(t, ".prj") then t = t .. ".prj" end
+    if main_name == "" then main_name = fname end
+    prj = t
+    if prj_write() then
+        add_recent(prj)
+        set_msg("project " .. prj .. ", main program " .. main_name, C_STATUS)
+    else
+        prj = ""
+    end
+    redraw_all = true
+end
+
+-- the open file is the main program from now on: it is what is compiled
+function prj_main_cmd()
+    if fname == "" then
+        set_msg("save the program first (EXT S)", C_ERR)
+        redraw_line = true
+        return
+    end
+    main_name = fname
+    bar_dirty = true
+    if prj == "" then
+        prj_ask()
+        return
+    end
+    if prj_write() then set_msg("the main program is " .. main_name, C_STATUS) end
+    redraw_line = true
+end
+
+-- everything with a name is saved; false: a new file has no name yet
+function prj_leave() -> bool
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] and bname(b) == "" and bmod(b) then
+            buf_switch(b)
+            set_msg("save or close this new file first", C_ERR)
+            redraw_all = true
+            return false
+        end
+        b += 1
+    end
+    if not save_all() then return false end
+    return prj_write()
+end
+
+-- all files closed, an empty one in the first place
+function prj_clear()
+    while buf_count() > 1 do buf_close() end
+    buf_close()
+    b_used[cb] = false
+    cb = 0
+    lb = 0
+    nlines = 0
+    b_used[0] = true
+    new_text()
+    main_name = ""
+    prj = ""
+end
+
+function prj_close_cmd()
+    if prj == "" then
+        set_msg("no project is open", C_STATUS)
+        redraw_line = true
+        return
+    end
+    if not prj_leave() then return end
+    prj_clear()
+    set_msg("the project is closed", C_STATUS)
+end
+
+string pj_f[4]
+word pj_l[4]
+
+function prj_open(string name)
+    if not file_exists(name) then
+        set_msg("cannot read " .. name, C_ERR)
+        redraw_line = true
+        return
+    end
+    if not prj_leave() then return end
+    prj_clear()
+    prj = name
+    byte n = 0
+    byte front = 0
+    -- (all read first: file_getc has one buffer for the files)
+    sh = file_open(name, FILE_READ)
+    if read_long() and sline ~= "LZ80N project" then
+        file_close(sh)
+        prj = ""
+        set_msg(name .. " is not a project", C_ERR)
+        return
+    end
+    while read_long() do
+        byte e = 0
+        while e < len(sline) and asc(sline, e) ~= '=' do e += 1 end
+        string k = sub(sline, 0, e)
+        string v = ""
+        if e + 1 < len(sline) then v = sub(sline, e + 1, len(sline) - e - 1) end
+        if k == "main" then main_name = prj_abs(v) end
+        if k == "front" then front = byte(num_at(v, 0)) end
+        if k == "text" and n < NBUF then
+            b_name[n] = prj_abs(v)
+            b_cy[n] = 0
+            n += 1
+        end
+        if k == "line" and n > 0 then b_cy[n - 1] = num_at(v, 0) - 1 end
+    end
+    file_close(sh)
+    byte b = 0
+    while b < n do
+        pj_f[b] = b_name[b]
+        pj_l[b] = b_cy[b]
+        b += 1
+    end
+    byte k2 = 0
+    b = 0
+    while b < n do
+        if file_exists(pj_f[b]) then
+            word t = 0
+            if pj_l[b] > 10 then t = pj_l[b] - 10 end
+            if b == front then front = k2 + 100 end
+            ses_file(k2, pj_f[b], pj_l[b], 0, t, 0)
+            buf_store()
+            k2 += 1
+        end
+        b += 1
+    end
+    if front >= 100 then buf_switch(front - 100) else buf_switch(0) end
+    add_recent(prj)
+    if k2 == 0 then
+        set_msg("no file of " .. name .. " was found", C_ERR)
+    else
+        set_msg("project " .. name, C_STATUS)
+    end
+    redraw_all = true
+end
+
+-- as read_ln, for longer lines
+function read_long() -> bool
+    sline = ""
+    word c = file_getc(sh)
+    if c == FILE_EOF then return false end
+    while c ~= FILE_EOF and c ~= 10 do
+        if c ~= 13 and len(sline) < 100 then sline = sline .. chr(byte(c)) end
+        c = file_getc(sh)
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------- the finished program
+
+-- Build -> Export: compile, then (export_now, when the IDE is back) the program under its own
+-- name into the folder `export` beside its source, and what is in the folder `data` there
+function export_cmd()
+    touch("ide.exp")
+    cmd_compile(false)
+    if not quit_now and file_exists("ide.exp") then file_delete("ide.exp") end
+end
+
+function copy_block(string from, string to) -> bool
+    byte h = file_open(from, FILE_READ)
+    if h == FILE_ERROR then return false end
+    byte w = file_open(to, FILE_WRITE)
+    if w == FILE_ERROR then
+        file_close(h)
+        return false
+    end
+    bool ok = true
+    word n = file_read(h, addr(fbuf), 256)
+    while n > 0 and ok do
+        ok = file_write(w, addr(fbuf), n) == n
+        n = file_read(h, addr(fbuf), 256)
+    end
+    file_close(w)
+    file_close(h)
+    return ok
+end
+
+-- the files of a folder and of the folders in it (at most 16) to another one; how many,
+-- 255: one could not be written
+function copy_folder(string from, string to) -> byte
+    byte done = 0
+    byte i = 0
+    inc_n = 0
+    inc_push("data/")
+    while i < inc_n do
+        string d = inc_get(i)
+        byte h = file_opendir(from .. sub(d, 0, len(d) - 1))
+        if h ~= FILE_ERROR then
+            make_dir(to .. sub(d, 0, len(d) - 1))
+            -- (the names first: the folder is closed before its files are read)
+            br_n = 0
+            while br_n < BR_MAX and file_readdir(h, addr(dbuf)) do
+                word o = word(br_n) * 64
+                byte k = 0
+                while dbuf[1 + k] ~= 0 and k < 63 do
+                    br_names[o + k] = dbuf[1 + k]
+                    k += 1
+                end
+                br_len[br_n] = k
+                br_attr[br_n] = dbuf[0]
+                -- (not `.` and `..`)
+                if k > 0 and dbuf[1] ~= '.' then br_n += 1 end
+            end
+            file_close(h)
+            byte e = 0
+            while e < br_n do
+                string t = d .. br_name(e)
+                if br_attr[e] & 0x10 ~= 0 then
+                    inc_push(t .. "/")
+                else
+                    if not copy_block(from .. t, to .. t) then return 255 end
+                    if done < 254 then done += 1 end
+                end
+                e += 1
+            end
+        end
+        i += 1
+    end
+    return done
+end
+
+function export_now()
+    string d = folder(main_name) .. "export/"
+    string t = d .. base_name(main_name) .. OUT_END
+    make_dir(sub(d, 0, len(d) - 1))
+    if not copy_block(out_name(), t) then
+        set_msg("cannot write " .. t, C_ERR)
+        return
+    end
+    byte n = copy_folder(folder(main_name), d)
+    if n == 255 then
+        set_msg("cannot copy the folder data, is the card full?", C_ERR)
+    elseif n == 0 then
+        set_msg("exported: " .. t, C_STATUS)
+    else
+        set_msg("exported: " .. t .. " and " .. str(n) .. " files of data", C_STATUS)
+    end
+end
+
+-- ---------------------------------------------------------------- find in all files
+
+-- the next line of the file sh into lbuf (false at the end)
+function fif_ln() -> bool
+    blen = 0
+    word c = file_getc(sh)
+    if c == FILE_EOF then return false end
+    while c ~= FILE_EOF and c ~= 10 do
+        if c ~= 13 and blen < 255 then
+            lbuf[blen] = byte(c)
+            blen += 1
+        end
+        c = file_getc(sh)
+    end
+    return true
+end
+
+-- lbuf, line l of file i of inc_get: into the list when find_text is in it
+function fif_line(byte i, string name, word l)
+    word p = 0
+    bool hit = false
+    while not hit and p + len(find_text) <= blen do
+        hit = match_at(p)
+        p += 1
+    end
+    if not hit or br_n >= BR_MAX then return end
+    byte a = 0
+    while a < blen and lbuf[a] == ' ' do a += 1 end
+    string t = name .. "  "
+    word o = word(br_n) * 64
+    byte k = 0
+    while k < len(t) do
+        br_names[o + k] = asc(t, k)
+        k += 1
+    end
+    while a < blen and k < 43 do
+        br_names[o + k] = lbuf[a]
+        k += 1
+        a += 1
+    end
+    br_len[br_n] = k
+    br_attr[br_n] = 0x80 | i
+    br_size[br_n] = l + 1
+    br_key[br_n] = asc(name, 0) | 32
+    br_order[br_n] = br_n
+    br_n += 1
+end
+
+-- the main program, all that it includes and the open files
+function find_all(string t)
+    if t == "" then return end
+    find_text = t
+    set_msg("searching ...", C_STATUS)
+    draw_status()
+    buf_store()
+    string start = main_name
+    if start == "" or (prj == "" and not inc_walk(start, fname, 1)) then start = fname end
+    if start ~= "" then inc_walk(start, "", 1) else inc_n = 0 end
+    byte b = 0
+    while b < NBUF do
+        if b_used[b] and b_name[b] ~= "" then inc_push(b_name[b]) end
+        b += 1
+    end
+    br_n = 0
+    br_first = 0
+    br_cur = 0
+    byte i = 0
+    while i < inc_n do
+        string f = inc_get(i)
+        string name = sub(f, len(folder(f)), 14)
+        word l = 0
+        b = buf_find(f)
+        if b ~= 255 then
+            -- an open file as it is on the screen
+            word klb = lb
+            word kn = nlines
+            cur_line = 0xFFFF
+            lb = word(b) * MAXLINES
+            nlines = b_nlines[b]
+            while l < nlines do
+                get_ln(l)
+                fif_line(i, name, l)
+                l += 1
+            end
+            lb = klb
+            nlines = kn
+        else
+            sh = file_open(f, FILE_READ)
+            if sh ~= FILE_ERROR then
+                while fif_ln() do
+                    fif_line(i, name, l)
+                    l += 1
+                end
+                file_close(sh)
+            end
+        end
+        i += 1
+    end
+    load_cur(cy)
+    redraw_all = true
+    if br_n == 0 then
+        set_msg("not found in " .. str(inc_n) .. " files: " .. t, C_ERR)
+        return
+    end
+    set_msg("", C_STATUS)
+    br_mode = 3
+    br_open = true
+end
+
+-- ENTER in the list: to the place, the text is selected
+function fif_enter(byte i)
+    word l = br_size[i] - 1
+    if not open_file(inc_get(br_attr[i] & 0x7F)) then return end
+    if l >= nlines then return end
+    move_to(l, 0)
+    find_next()
+    redraw_all = true
+end
+
+-- ---------------------------------------------------------------- what a line names
+
+-- (Words that would take a module of the library into the IDE are in two pieces here.)
+-- A program that shows the file, in in.lz80n; the compiler makes it and it runs like any
+-- other; ide.view tells the IDE that it was this one
+function view_file(string f)
+    byte count = 0
+    if ends_with(f, ".spr") then
+        byte h = file_open(f, FILE_READ)
+        if h ~= FILE_ERROR then
+            long n = file_size(h) / 256
+            file_close(h)
+            if n > 64 then n = 64 end
+            count = byte(n)
+        end
+    end
+    if prj ~= "" then
+        if not prj_write() then return end
+    end
+    byte h = file_open("in.lz80n", FILE_WRITE)
+    if h == FILE_ERROR then
+        set_msg("cannot write in.lz80n", C_ERR)
+        return
+    end
+    fh = h
+    fpos = 0
+    bool aud = ends_with(f, ".wav") or ends_with(f, ".pt3")
+    if aud or count > 0 then
+        for_text("asset p = \"" .. f .. "\"")
+    else
+        for_text("asset p = im" .. "age(\"" .. f .. "\")")
+    end
+    if count > 0 then
+        for_text("cl" .. "s()")
+        for_text("sp" .. "rite_load(0, p)")
+        for_text("for n = 0, " .. str(count - 1) .. " do")
+        for_text("word x = word(40 + n % 8 * 28)")
+        for_text("word y = word(48 + n / 8 * 20)")
+        for_text("sp" .. "rite[byte(n)].position(x, y)")
+        for_text("sp" .. "rite[byte(n)].show(byte(n))")
+        for_text("end")
+        for_text("sp" .. "rites_visible(true, false)")
+    elseif aud then
+        for_text("cl" .. "s()")
+        for_text("at(2, 2)")
+        for_text("wr" .. "ite(\"" .. sub(f, len(folder(f)), 28) .. "\")")
+        if ends_with(f, ".wav") then for_text("sa" .. "mple_play(p)") else for_text("mu" .. "sic_play(p)") end
+    else
+        for_text("la" .. "yer2_visible(true)")
+        for_text("la" .. "yer2_clear(0)")
+        for_text("dr" .. "aw_image(p, 0, 0)")
+        for_text("la" .. "yer2_flip()")
+    end
+    view_end()
+    if fpos > 0 then file_write(fh, addr(fbuf), fpos) end
+    file_close(fh)
+    touch("ide.view")
+    start_compile("in.lz80n", true)
+    if not quit_now then file_delete("ide.view") end
+end
+
+-- open the file in the quotes: the ones the cursor is in or before, or the first ones
+function line_open_cmd()
+    load_cur(cy)
+    byte a = 0
+    byte b = 0
+    byte from = 0
+    byte to = 0
+    while a < cur_len do
+        while a < cur_len and cur[a] ~= '"' do a += 1 end
+        b = a + 1
+        while b < cur_len and cur[b] ~= '"' do b += 1 end
+        if b < cur_len and (to == 0 or a <= cx) then
+            from = a + 1
+            to = b
+        end
+        a = b + 1
+        if b == 255 then a = cur_len end
+    end
+    redraw_line = true
+    if to <= from then
+        set_msg("no file name in this line", C_ERR)
+        return
+    end
+    string t = ""
+    byte i = from
+    while i < to and i - from < 60 do
+        t = t .. chr(cur[i])
+        i += 1
+    end
+    -- paths begin at the folder of the source file
+    string f = folder(fname) .. t
+    if not file_exists(f) and main_name ~= "" then f = folder(main_name) .. t end
+    if not file_exists(f) then
+        set_msg("there is no " .. folder(fname) .. t, C_ERR)
+        return
+    end
+    if ends_with(f, ".png") or ends_with(f, ".spr") or ends_with(f, ".wav") or ends_with(f, ".pt3") then
+        -- the files are saved: the compiler takes the place of the IDE
+        if save_all() then view_file(f) end
+    elseif ends_with(f, ".lz80n") or ends_with(f, ".asm") or ends_with(f, ".txt") or ends_with(f, ".md") or ends_with(f, ".bas") then
+        open_file(f)
+        redraw_all = true
+    else
+        set_msg("this kind of file cannot be shown", C_ERR)
+    end
+end

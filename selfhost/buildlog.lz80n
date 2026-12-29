@@ -58,10 +58,10 @@ function log_time()
     log_s(" s)")
 end
 
--- The screen is the IDE's as it was when the compile started (ide.scr: the
--- characters and colours of the screen, written by the IDE), with a window with the
--- log in the middle; without ide.scr, a menu bar and a status line like the
--- IDE's. The window's colours are pairs 48..55, after the IDE's.
+-- The screen is the IDE's as it was when the compile started, with a window
+-- with the log in the middle; without the IDE, a menu bar and a status line
+-- like the IDE's. Every program clears the text viewport when it starts, so
+-- the one before makes that a single cell of the window (log_keep).
 const LB_X = 6              -- the window: columns 6..73, rows 7..22 (of 60: 22..37)
 const LB_W = 68
 byte lb_y = 7
@@ -161,6 +161,7 @@ end
 function log_start(bool fresh)
     log_t0 = frames()
     log_len = 0
+    log_first = fresh
     log_screen()
     if fresh then
         if file_exists("build.log") then file_delete("build.log") end
@@ -175,6 +176,8 @@ function log_start(bool fresh)
     end
     file_close(h)
     log_len = 0
+    -- what the stage before wrote below that (log_note)
+    if log_row < LB_ROWS then lfill(lb_y + 1 + log_row, LB_X, LB_W, ' ', LA_BOX) end
 end
 
 -- the file of a stage: "lexer" -> "lexer.bin"
@@ -185,7 +188,9 @@ end
 -- start the next program (file_run); a message when it cannot
 function log_exec(string nex)
     log_mouse_save()
+    if not log_run then log_keep() end
     if not file_run(nex) then
+        lvdu(26)
         log_s("cannot start ")
         log_s(nex)
         log_s(", error ")
@@ -195,10 +200,13 @@ function log_exec(string nex)
 end
 
 -- the colours (foreground, background) of the pairs LA_DIM..LA_RED in the
--- 16-colour palette
+-- 16-colour palette of the VDP, then in the IDE's own (ide.lz80n: ag_rgb)
 const LA_DIM = 96
-byte la_fg[8] = {8, 8, 0, 4, 0, 15, 14, 9}
-byte la_bg[8] = {4, 4, 7, 7, 6, 4, 4, 4}
+byte la_fg[16] = {8, 8, 0, 4, 0, 15, 14, 9, 9, 9, 1, 3, 1, 1, 4, 1}
+byte la_bg[16] = {0, 0, 7, 7, 6, 4, 4, 4, 0, 0, 5, 5, 6, 2, 2, 11}
+bool log_ide = false        -- started by the IDE: its colours, its screen
+bool log_first = false      -- the first stage
+bool log_run = false        -- log_exec starts the compiled program
 
 -- a byte to the VDP
 function lvdu(byte b)
@@ -211,6 +219,7 @@ end
 -- the colours of attribute a
 function lattr(byte a)
     byte i = (a - LA_DIM) >> 1
+    if log_ide then i += 8 end
     lvdu(17)
     lvdu(la_fg[i])
     lvdu(17)
@@ -244,7 +253,16 @@ function ltext(byte r, byte c, string t, byte a)
     end
 end
 
--- the program's name behind the window (no IDE screen)
+-- the text viewport: the first cell of the window
+function log_keep()
+    lvdu(28)
+    lvdu(LB_X)
+    lvdu(lb_y)
+    lvdu(LB_X)
+    lvdu(lb_y)
+end
+
+-- the menu bar and the status line (no IDE screen)
 function log_backdrop()
     -- the menu bar, the status line
     lfill(0, 0, 80, ' ', LA_MENU)
@@ -257,7 +275,7 @@ function log_backdrop()
         k += 1
     end
     lfill(ls_row, 0, 80, ' ', LA_STATUS)
-    ltext(ls_row, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+    ltext(ls_row, 1, "Compiling...", LA_STATUS)
 end
 
 -- the screen: 80x30 or 80x60 characters, the IDE's look, the window
@@ -273,6 +291,7 @@ function log_screen()
         ld (g_log_mode),a
         pop ix
     end
+    log_ide = (log_mode == 0 or log_mode == 4) and file_exists("ide.on")
     if log_mode == 0 then
         lb_y = 22
         ls_row = 59
@@ -280,6 +299,7 @@ function log_screen()
         lvdu(22)
         lvdu(4)
     end
+    lvdu(26)                      -- the whole screen (log_keep)
     lvdu(23)                      -- no text cursor
     lvdu(1)
     lvdu(0)
@@ -288,14 +308,19 @@ function log_screen()
     lvdu(1)
     lvdu(0xFE)
     log_read_name()
-    log_backdrop()
+    if log_ide then
+        lfill(ls_row, 0, 79, ' ', LA_STATUS)
+        ltext(ls_row, 1, "Compiling...  the IDE comes back when it is done", LA_STATUS)
+    elseif log_first then
+        log_backdrop()
+    end
     log_window()
 end
 
 -- the window: a title row, the log rows, a bottom row
 function log_window()
-    byte r = lb_y
-    while r < lb_y + LB_ROWS + 2 do
+    byte r = lb_y + 1
+    while log_first and r < lb_y + LB_ROWS + 2 do
         lfill(r, LB_X, LB_W, ' ', LA_BOX)
         r += 1
     end
