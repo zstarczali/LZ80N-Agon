@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.10.1 — 2026-12-29
+
+The language and the compiler are those of 1.10.0; the IDE is new.
 
 **IDE 2.0.0.** The IDE has a version of its own from now on, independent of the
 language's; the splash screen and Help -> About show both.
