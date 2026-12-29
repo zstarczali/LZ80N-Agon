@@ -16,6 +16,8 @@ language's; the splash screen and Help -> About show both.
 * Search -> File in line (Ctrl+Shift+O): opens the file that the line names. An
   included source opens in a tab, a picture or a sprite sheet is shown, a
   sound is played.
+* Fixed: the mouse. The IDE did not ask the VDP for pixel coordinates: the right
+  button's menu opened in the wrong place, and clicks went beside their target.
 
 ## 1.10.0 — 2026-12-28
 

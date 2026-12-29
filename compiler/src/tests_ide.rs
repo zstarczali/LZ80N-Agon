@@ -122,6 +122,12 @@ fn selfhost_ide_selection() {
 
 /// The splash screen at the start (the logo, the version from
 /// version.txt), closed by a key.
+/// The VDP reports the mouse in its current coordinates: the IDE wants pixels.
+#[test]
+fn selfhost_ide_mouse_in_pixels() {
+    assert_eq!(ide_run(&[], &[b'a']).vdp.logical, 0);
+}
+
 #[test]
 fn selfhost_ide_splash() {
     let mut cpu = ide_cpu(&[("lib/version.txt", b"9.8.7\n")]);

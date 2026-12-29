@@ -235,6 +235,10 @@ function screen_init()
         vdu(22)
         vdu(want)
     end
+    vdu(23)                     -- the mouse in pixels from the top, not in
+    vdu(0)                      -- BBC BASIC's 1280 x 1024 from the bottom
+    vdu(0xC0)
+    vdu(0)
     vdu(23)                     -- no text cursor
     vdu(1)
     vdu(0)
@@ -6320,6 +6324,10 @@ if leaving then
     vdu(23)
     vdu(0)
     vdu(0x89)
+    vdu(1)
+    vdu(23)
+    vdu(0)
+    vdu(0xC0)
     vdu(1)
     vdu(22)
     vdu(0)
