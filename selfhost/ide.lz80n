@@ -1531,7 +1531,7 @@ function item_text(byte it) -> string
     if it == 42 then return "Export        EXT CAPS+E" end
     if it == 43 then return "In all files  EXT CAPS+F" end
     if it == 44 then return "File in line  EXT CAPS+O" end
-    if it == 37 then return "Exit      EXT CAPS+Q" end
+    if it == 37 then return "Exit          EXT CAPS+Q" end
     if it == 38 then
         if ROWS == 60 then return "28 lines      EXT 5" end
         return "58 lines      EXT 5"
