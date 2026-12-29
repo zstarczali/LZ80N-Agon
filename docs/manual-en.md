@@ -2007,7 +2007,8 @@ syntax highlighting, line numbers, a scroll bar, a status line, and the
 mouse with the VDP's pointer (click, drag to select, double click a word,
 click a line number for the whole line or a tab for its file, the right
 button opens a menu, the scroll bar pages and drags). It starts with a
-splash screen (Help -> About shows it again).
+splash screen (Help -> About shows it again). It shows two versions: the
+IDE has one of its own, whatever the version of the language is.
 
 | Keys | |
 |------|---|
@@ -2032,6 +2033,7 @@ splash screen (Help -> About shows it again).
 | Ctrl + B / Ctrl + R | compile / compile and run |
 | Ctrl + 5 | 28 or 58 lines of text on the screen |
 | Ctrl + L / Ctrl + H | the build output / the manual at the word under the cursor |
+| Ctrl + Shift + P M E F O | save the project, main program, export, find in all files, open the file in the line |
 
 **Files.** Up to four files are open; their tabs are on the right of the
 menu bar (the open one highlighted, `*` after a file with changes, the
@@ -2094,6 +2096,32 @@ file it opens that file in a tab). **Compile & run** starts the program when
 it compiled; when the program ends it says "Press a key to go
 back", and after a key the IDE comes back with the files as they were. (A
 program that never ends goes back only with a reset.)
+
+**Projects.** A project keeps together what belongs to a program: its main
+program, the open files and the line of each. File -> Save project (Ctrl+Shift+P)
+asks for a name the first time and writes `name.prj`; open that file as any
+other (File -> Open, Recent files) and everything is back as it was. While a
+project is open the status line shows its name, and Compile and Run always
+take the main program, whichever file you are in. Build -> Main program
+(Ctrl+Shift+M) makes the open file the main program. File -> Close project saves
+the files, writes the project and closes them. The project file is text, with
+paths that begin at its own folder, so the folder can be moved or copied.
+
+**The finished program.** Build -> Export (Ctrl+Shift+E) compiles the program and
+puts it under its own name into the folder `export` beside its source
+(`game/main.lz80n` gives `game/export/main.bin`), with a copy of the folder
+`data` beside the source when there is one: keep the files there that the
+program opens while it runs. Pictures and sounds declared with `asset` are in
+the program already.
+
+**Find in all files.** Search -> In all files (Ctrl+Shift+F) looks for a text in
+the main program, in every file it includes and in the open files, and lists
+the lines (at most 255); ENTER goes to one. Files with changes are searched as
+they are on the screen.
+
+**What a line names.** Search -> File in line (Ctrl+Shift+O) opens the file whose
+name is in quotes in the cursor's line: an included source opens in a tab, a
+`.png` picture or a `.spr` sheet is shown, a `.wav` is played; after it a key brings the IDE back.
 
 **Edit -> Format code** (Ctrl+I) indents every line by its blocks, 4
 spaces a level: `function`, `if`, `while` / `for` ... `do`, `struct`,

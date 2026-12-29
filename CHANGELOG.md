@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+**IDE 2.0.0.** The IDE has a version of its own from now on, independent of the
+language's; the splash screen and Help -> About show both.
+
+* Projects: File -> Save project (Ctrl+Shift+P) keeps the main program, the
+  open files and their lines in `name.prj`; open it as any other file. With a
+  project open the main program is what is compiled. Build -> Main program
+  (Ctrl+Shift+M) chooses it, File -> Close project closes them all.
+* Build -> Export (Ctrl+Shift+E): the finished program under its own name in the
+  folder `export`, with the files of the folder `data` beside the source.
+* Search -> In all files (Ctrl+Shift+F): a text in the main program, all it
+  includes and the open files, as a list to choose from.
+* Search -> File in line (Ctrl+Shift+O): opens the file that the line names. An
+  included source opens in a tab, a picture or a sprite sheet is shown, a
+  sound is played.
+
 ## 1.10.0 — 2026-12-28
 
 The new things of LZ80N 2.1.0 for the Next, as far as the Agon can do them:

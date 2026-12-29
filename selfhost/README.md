@@ -113,6 +113,15 @@ variables.
   line names, Backspace goes back, C contents, I index, F finds a text in all
   topics, N again. F1 opens the help of the word under the cursor.
 * A splash screen with the version (`lib/version.txt`).
+* `project.lz80n` (included): projects, export, find in all files, the file
+  that a line names. A project file (`NAME.prj`) is text: `LZ80N project`,
+  `main=FILE`, then `text=FILE` and `line=N` for each open file, and `front=N`.
+  FILE begins at the project's folder; with a `:` in front, at the IDE's. The
+  project's name is the last line of `ide.ses`. `ide.exp` exists while a
+  program is compiled for export; `ide.view` while a picture or a sound is
+  shown, by a small program written into `in.lz80n`.
+* `IDE_VERSION` in `ide.lz80n` is the IDE's version, independent of the
+  language's (`lib/version.txt`).
 * `ide.key`: when it exists its bytes are the keys (`$80` + a letter =
   EXTEND + that letter) and the IDE ends at its end; the tests drive the
   IDE this way.
