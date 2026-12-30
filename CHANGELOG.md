@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.10.2 — 2026-12-30
+
+The language and the compiler are those of 1.10.1.
+
+**IDE 2.1.0.**
+
+* It finishes names. Tab, or Ctrl + SPACE behind the first letters writes the rest, or
+  opens a list below the line: the functions of the library with what they
+  want, the names of the open files and of what they include, and behind a
+  point the fields and methods of the variable. Also Edit -> Finish name. Where no name begins, Tab indents as before.
+* The status line shows what the function around the cursor wants and marks the
+  next argument, or names of the library that begin like the word.
+
 ## 1.10.1 — 2026-12-29
 
 The language and the compiler are those of 1.10.0; the IDE is new.

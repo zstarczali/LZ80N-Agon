@@ -1,0 +1,1257 @@
+-- selfhost/complete.lz80n - the IDE finishes names (part of ide.lz80n; the
+-- same file for the Next and the Agon)
+--
+-- EXT SPACE (on the Agon also Ctrl + SPACE and TAB) behind the first letters
+-- of a name: the rest of it, or a list below the line. When nothing was
+-- typed for a moment, the status line shows what the function around the
+-- cursor wants, or names that begin like the word.
+--
+-- The names of the library are lib/help/names.txt (helpfiles.rs), a line
+-- each: f + how a function is written, c a constant, k a keyword or type, x
+-- a line of a struct as in a program. The file is loaded into ht, the memory
+-- of the manual's topic, and what the included files define comes behind it
+-- in the same form. The open files are read as they are. The names found are
+-- kept in the arrays of the file browser: br_names (62 characters: the name
+-- and what follows it), br_len, br_key (the length of the name), br_attr
+-- (the colour).
+
+const NM_TOPIC = 254        -- hv_topic: ht has the names
+word nm_end = 0             -- so many bytes
+word nm_for = 0             -- the files they are for (nm_key)
+byte nw = 0                 -- the letters before the cursor, in wbuf in small letters
+byte wbuf[32]
+
+const CP_MAX = 200
+const CP_ROWS = 10
+const CP_W = 64
+bool cp_open = false
+bool cp_field = false       -- behind a point
+bool cp_more = false        -- there was no room for all
+byte cp_x = 0
+byte cp_y = 0
+byte cp_w = 0
+byte cp_n = 0               -- rows shown
+
+function is_name(byte c) -> bool
+    return is_alpha(c) or is_digit(c)
+end
+
+function small(byte c) -> byte
+    if c >= 'A' and c <= 'Z' then return c + 32 end
+    return c
+end
+
+-- ---------------------------------------------------------------- the names
+
+function nm_put(byte c)
+    if nm_end < HT_N then
+        ht[nm_end] = c
+        nm_end += 1
+    end
+end
+
+-- lbuf[a..b) as a line of the kind k
+function nm_line(byte k, byte a, byte b)
+    if word(HT_N) - nm_end < 260 then return end
+    nm_put(k)
+    while a < b do
+        nm_put(lbuf[a])
+        a += 1
+    end
+    nm_put(10)
+end
+
+-- lbuf without its comment and the spaces at its end
+function nm_cut()
+    byte i = 0
+    byte q = 0
+    while i < blen do
+        byte c = lbuf[i]
+        if q ~= 0 then
+            if c == q then
+                q = 0
+            elseif c == '\\' then
+                i += 1
+            end
+        elseif c == '"' or c == 39 then
+            q = c
+        elseif c == '-' and i + 1 < blen and lbuf[i + 1] == '-' then
+            blen = i
+        end
+        i += 1
+    end
+    while blen > 0 and lbuf[blen - 1] == ' ' do blen -= 1 end
+end
+
+-- the word of lbuf at i or behind the spaces there: lbuf[wd_a..wd_b)
+byte wd_a = 0
+byte wd_b = 0
+function next_word(byte i) -> bool
+    while i < blen and lbuf[i] == ' ' do i += 1 end
+    wd_a = i
+    while i < blen and is_name(lbuf[i]) do i += 1 end
+    wd_b = i
+    return wd_b > wd_a
+end
+
+-- a line of an included file (inc_walk calls it, the line in lbuf): what it
+-- defines goes behind the names
+bool nm_in = false          -- in a struct or class
+byte nm_ind = 0
+function nm_take()
+    nm_cut()
+    if not next_word(0) then return end
+    byte a = wd_a
+    byte b = wd_b
+    if nm_in then
+        nm_line('x', 0, blen)
+        if a <= nm_ind and word_is(a, b, "end") then nm_in = false end
+    elseif a == 0 then
+        if word_is(a, b, "function") then
+            nm_line('f', b + 1, blen)
+        elseif word_is(a, b, "struct") or word_is(a, b, "class") then
+            nm_line('x', 0, blen)
+            nm_in = true
+            nm_ind = a
+        elseif word_kind(a, b) ~= C_KEY or word_is(a, b, "const") or word_is(a, b, "asset") or word_is(a, b, "far") or word_is(a, b, "var") or word_is(a, b, "noinit") then
+            -- a declaration: a second word follows
+            if lbuf[b] == ' ' and b + 1 < blen and is_alpha(lbuf[b + 1]) then nm_line('x', 0, blen) end
+        end
+    end
+end
+
+-- a number for the open files and the main program: another one, other names
+function nm_key() -> word
+    word k = buf_count() + cb * 8
+    byte i = 0
+    while i < len(fname) do
+        k = k * 31 + asc(fname, i)
+        i += 1
+    end
+    i = 0
+    while i < len(main_name) do
+        k = k * 31 + asc(main_name, i)
+        i += 1
+    end
+    return k
+end
+
+function nm_load()
+    word key_ = nm_key()
+    if hv_topic == NM_TOPIC and nm_for == key_ then return end
+    byte h = file_open("lib/help/names.txt", FILE_READ)
+    hv_topic = NM_TOPIC
+    nm_end = 0
+    nm_for = key_
+    if h ~= FILE_ERROR then
+        word c = file_getc(h)
+        while c ~= FILE_EOF and nm_end < HT_N do
+            if c ~= 13 then nm_put(byte(c)) end
+            c = file_getc(h)
+        end
+        file_close(h)
+    end
+    if fname ~= "" then inc_walk(fname, "", 3) end
+    if main_name ~= "" and main_name ~= fname then inc_walk(main_name, "", 3) end
+end
+
+-- ---------------------------------------------------------------- all lines
+-- it_next: the next line in lbuf: the open file, the other open ones, then
+-- the lines of the kind x. it_start and it_end around it.
+
+byte it_state = 0           -- 0 the open file, 1 the others, 2 the names
+byte it_b = 0
+word it_l = 0
+word it_p = 0
+word it_lb = 0
+word it_nl = 0
+word it_cl = 0
+
+function it_start()
+    store_cur()
+    it_lb = lb
+    it_nl = nlines
+    it_cl = cur_line
+    it_state = 0
+    it_b = 0
+    it_l = 0
+    it_p = 0
+end
+
+function it_end()
+    lb = it_lb
+    nlines = it_nl
+    cur_line = it_cl
+end
+
+function it_next() -> bool
+    while it_state < 2 do
+        while it_l < nlines do
+            it_l += 1
+            if lasm[lb + it_l - 1] == 0 then
+                get_ln(it_l - 1)
+                if blen > 0 then return true end
+            end
+        end
+        if it_state == 1 then it_b += 1 end
+        it_state = 1
+        while it_b < NBUF and (not b_used[it_b] or it_b == cb) do it_b += 1 end
+        if it_b < NBUF then
+            cur_line = 0xFFFF
+            lb = word(it_b) * MAXLINES
+            nlines = b_nlines[it_b]
+            it_l = 0
+        else
+            it_end()
+            it_state = 2
+        end
+    end
+    while it_p < nm_end do
+        bool x = ht[it_p] == 'x'
+        it_p += 1
+        blen = 0
+        byte c = ht[it_p]
+        while c ~= 10 and it_p < nm_end do
+            if x then
+                lbuf[blen] = c
+                blen += 1
+            end
+            it_p += 1
+            c = ht[it_p]
+        end
+        it_p += 1
+        if x then return true end
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------- the list
+
+-- does lbuf[a..) begin like the word?
+function begins(byte a) -> bool
+    byte i = 0
+    while i < nw do
+        if small(lbuf[a + i]) ~= wbuf[i] then return false end
+        i += 1
+    end
+    return true
+end
+
+-- lbuf[a..b) before (0), the same as (1) or behind (2) the name e
+function cp_order(byte a, byte b, byte e) -> byte
+    word o = word(e) * 64
+    byte n = br_key[e]
+    byte i = 0
+    byte tie = 1
+    while a + i < b and i < n do
+        byte c = lbuf[a + i]
+        byte d = br_names[o + i]
+        if c ~= d then
+            if tie == 1 then
+                if c < d then tie = 0 else tie = 2 end
+            end
+            c = small(c)
+            d = small(d)
+            if c < d then return 0 end
+            if c > d then return 2 end
+        end
+        i += 1
+    end
+    if b - a < n then return 0 end
+    if b - a > n then return 2 end
+    return tie
+end
+
+function cp_fill(byte e, byte a, byte b, byte to, byte colour)
+    word o = word(e) * 64
+    byte i = 0
+    while a + i < to and i < 62 do
+        br_names[o + i] = lbuf[a + i]
+        i += 1
+    end
+    br_len[e] = i
+    br_key[e] = b - a
+    br_attr[e] = colour
+end
+
+-- the name lbuf[a..b) for the list, with what follows it up to `to`
+function cp_add(byte a, byte b, byte to, byte colour)
+    if b - a > 60 or a == b then return end
+    byte i = 0
+    byte j = br_n
+    while i < j do
+        byte k = (i + j) / 2
+        byte e = br_order[k]
+        byte r = cp_order(a, b, e)
+        if r == 1 then
+            -- it is there: now with what it wants
+            if to > b and br_len[e] == br_key[e] then cp_fill(e, a, b, to, colour) end
+            return
+        end
+        if r == 0 then j = k else i = k + 1 end
+    end
+    if br_n == CP_MAX then
+        cp_more = true
+        return
+    end
+    j = br_n
+    while j > i do
+        br_order[j] = br_order[j - 1]
+        j -= 1
+    end
+    br_order[i] = br_n
+    cp_fill(br_n, a, b, to, colour)
+    br_n += 1
+end
+
+-- the next name of lbuf from i on that begins with the letter wbuf[0] (with
+-- nw = 0: any), not in texts and comments: nx_i, 255: none. In assembler,
+-- as it goes through whole programs; it is the same for the Z80N and the eZ80
+byte nx_i = 0
+function next_name(byte i)
+    asm
+        ld a,(p_next_name_i)
+        ld c,a
+        ld de,0
+        ld e,a
+        ld hl,g_lbuf
+        add hl,de
+        ld a,(g_blen)
+        sub c
+        jp z,.none
+        jp c,.none
+        ld b,a                  ; so many characters are left
+.next:
+        ld a,(hl)
+        cp 97
+        jr c,.low
+        cp 123
+        jr nc,.other
+        jr .word
+.low:
+        cp 95
+        jr z,.word
+        cp 65
+        jr c,.digit
+        cp 91
+        jr nc,.other
+        or 32
+.word:
+        ld e,a
+        ld a,(g_wbuf)
+        cp e
+        jp z,.found
+        ld a,(g_nw)
+        or a
+        jp z,.found
+.skip:                          ; the rest of a name or number
+        inc hl
+        inc c
+        dec b
+        jp z,.none
+        ld a,(hl)
+        cp 48
+        jr c,.other
+        cp 58
+        jr c,.skip
+        cp 65
+        jr c,.other
+        cp 91
+        jr c,.skip
+        cp 95
+        jr z,.skip
+        cp 97
+        jr c,.other
+        cp 123
+        jr c,.skip
+.other:
+        cp 34
+        jr z,.text
+        cp 39
+        jr z,.text
+        cp 45
+        jr z,.minus
+.step:
+        inc hl
+        inc c
+        djnz .next
+        jp .none
+.digit:
+        cp 36
+        jr z,.skip
+        cp 48
+        jr c,.other
+        cp 58
+        jr c,.skip
+        jr .step
+.minus:
+        ld a,b
+        cp 2
+        jp c,.none
+        inc hl
+        ld a,(hl)
+        dec hl
+        cp 45
+        jr nz,.step
+        jp .none                ; a comment
+.text:
+        ld e,a
+.char:
+        inc hl
+        inc c
+        dec b
+        jp z,.none
+        ld a,(hl)
+        cp e
+        jr z,.step
+        cp 92
+        jr nz,.char
+        inc hl
+        inc c
+        dec b
+        jr nz,.char
+.none:
+        ld c,255
+.found:
+        ld a,c
+        ld (g_nx_i),a
+    end
+end
+
+-- the names of lbuf that begin like the word; fields: only those behind a
+-- point. skip: the word ends there (255: none), it is what is being typed
+function cp_scan(bool fields, byte skip)
+    byte i = 0
+    while true do
+        next_name(i)
+        byte a = nx_i
+        if a == 255 then return end
+        i = a + 1
+        while i < blen and is_name(lbuf[i]) do i += 1 end
+        if i - a >= nw and i ~= skip then
+            bool dot = a > 0 and lbuf[a - 1] == '.'
+            if dot == fields and begins(a) then
+                bool def = false
+                if a >= 9 then def = lbuf[a - 1] == ' ' and word_is(a - 9, a - 1, "function") end
+                if def then
+                    byte e = blen
+                    nm_cut()
+                    cp_add(a, i, blen, C_TEXT)
+                    blen = e
+                else
+                    cp_add(a, i, i, C_TEXT)
+                end
+            end
+        end
+    end
+end
+
+-- the kinds f, c and k of the names
+function cp_names()
+    word p = 0
+    while p < nm_end do
+        byte k = ht[p]
+        p += 1
+        byte c = ht[p]
+        bool take = k ~= 'x' and small(c) == wbuf[0]
+        blen = 0
+        while c ~= 10 and p < nm_end do
+            if take then
+                lbuf[blen] = c
+                blen += 1
+            end
+            p += 1
+            c = ht[p]
+        end
+        p += 1
+        if take and blen >= nw then
+            if begins(0) and next_word(0) then
+                byte colour = C_BUILTIN
+                if k == 'k' then colour = C_KEY end
+                if k == 'c' then colour = C_NUM end
+                if wd_b >= nw then cp_add(0, wd_b, blen, colour) end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------- behind a point
+
+byte ty[33]                 -- the name of a struct or class
+byte ty_n = 0               -- its length, 0: not known
+byte up[33]                 -- what it extends
+byte up_n = 0
+byte pt_a[6]                -- the parts of a.b[1].c in cur
+byte pt_b[6]
+byte pt_n = 0
+
+-- lbuf[a..b) is the type
+function ty_set(byte a, byte b)
+    ty_n = 0
+    while a < b and ty_n < 32 do
+        ty[ty_n] = lbuf[a]
+        ty_n += 1
+        a += 1
+    end
+end
+
+function ty_is(byte a, byte b) -> bool
+    if b - a ~= ty_n then return false end
+    byte i = 0
+    while i < ty_n do
+        if lbuf[a + i] ~= ty[i] then return false end
+        i += 1
+    end
+    return true
+end
+
+-- is lbuf[a..b) part k?
+function is_part(byte a, byte b, byte k) -> bool
+    byte o = pt_a[k]
+    if b - a ~= pt_b[k] - o then return false end
+    byte i = 0
+    while a + i < b do
+        if lbuf[a + i] ~= cur[o + i] then return false end
+        i += 1
+    end
+    return true
+end
+
+-- lbuf[a..b) as the type, when it is no word of the language
+function try_type(byte a, byte b)
+    if a == b or not is_alpha(lbuf[a]) then return end
+    byte k = word_kind(a, b)
+    if k == C_KEY or k == C_TYPE then return end
+    ty_set(a, b)
+end
+
+-- the type of the variable that is part k: the word before its name where it
+-- is declared, the last such place before the cursor
+function type_of(byte k)
+    ty_n = 0
+    it_start()
+    while it_next() do
+        if it_state > 0 or it_l > cy + 1 then
+            if ty_n > 0 then break end
+        end
+        byte i = 0
+        byte pa = 0             -- the word before, with only spaces between
+        byte pb = 0
+        byte fa = 0             -- the first word of the line
+        byte fb = 0
+        bool list = false       -- after a comma
+        while i < blen do
+            byte c = lbuf[i]
+            if is_alpha(c) then
+                byte a = i
+                while i < blen and is_name(lbuf[i]) do i += 1 end
+                if fb == 0 then
+                    fa = a
+                    fb = i
+                end
+                if c == cur[pt_a[k]] and not (a > 0 and lbuf[a - 1] == '.') and is_part(a, i, k) then
+                    if pb > pa then
+                        try_type(pa, pb)
+                    elseif list and fb < blen and lbuf[fb] == ' ' and is_alpha(lbuf[fb + 1]) then
+                        try_type(fa, fb)
+                    end
+                end
+                pa = a
+                pb = i
+                list = false
+            else
+                if c == '-' and i + 1 < blen and lbuf[i + 1] == '-' then break end
+                if c ~= ' ' then
+                    pa = 0
+                    pb = 0
+                    list = c == ','
+                end
+                if c == '"' then
+                    i += 1
+                    while i < blen and lbuf[i] ~= '"' do i += 1 end
+                end
+                i += 1
+            end
+        end
+    end
+    it_end()
+end
+
+-- the class the cursor is in
+function class_here()
+    ty_n = 0
+    it_start()
+    while it_next() do
+        if it_state > 0 or it_l > cy then break end
+        if next_word(0) then
+            if word_is(wd_a, wd_b, "class") then
+                if next_word(wd_b) then ty_set(wd_a, wd_b) end
+            end
+        end
+    end
+    it_end()
+end
+
+-- the fields and methods of the type: into the list, or (k < 6) the type of
+-- the one that is part k. false: there is no such struct
+function members(byte k) -> bool
+    byte levels = 0
+    bool any = false
+    while ty_n > 0 and levels < 6 do
+        bool inside = false
+        byte ind = 0
+        byte first = 255
+        up_n = 0
+        it_start()
+        while it_next() do
+            nm_cut()
+            if next_word(0) then
+                byte a = wd_a
+                byte b = wd_b
+                if not inside then
+                    if word_is(a, b, "class") or word_is(a, b, "struct") then
+                        if next_word(b) then
+                            if ty_is(wd_a, wd_b) then
+                                inside = true
+                                any = true
+                                ind = a
+                                if next_word(wd_b) then
+                                    if word_is(wd_a, wd_b, "extends") and next_word(wd_b) then
+                                        while up_n < 32 and wd_a + up_n < wd_b do
+                                            up[up_n] = lbuf[wd_a + up_n]
+                                            up_n += 1
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                else
+                    if a <= ind and word_is(a, b, "end") then break end
+                    if first == 255 then first = a end
+                    if a == first then
+                        if word_is(a, b, "function") then
+                            if k >= 6 and next_word(b) then
+                                if wd_b - wd_a >= nw and begins(wd_a) then cp_add(wd_a, wd_b, blen, C_TEXT) end
+                            end
+                        else
+                            byte i = b
+                            bool again = true
+                            while again and next_word(i) do
+                                again = false
+                                if k < 6 then
+                                    if is_part(wd_a, wd_b, k) then
+                                        ty_set(a, b)
+                                        it_end()
+                                        return true
+                                    end
+                                elseif wd_b - wd_a >= nw and begins(wd_a) then
+                                    cp_add(wd_a, wd_b, wd_b, C_TEXT)
+                                end
+                                -- to the comma
+                                i = wd_b
+                                byte depth = 0
+                                while i < blen and not again do
+                                    byte c = lbuf[i]
+                                    if c == '[' or c == '(' or c == '{' then depth += 1 end
+                                    if c == ']' or c == ')' or c == '}' then depth -= 1 end
+                                    again = c == ',' and depth == 0
+                                    i += 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        it_end()
+        ty_n = up_n
+        byte i = 0
+        while i < up_n do
+            ty[i] = up[i]
+            i += 1
+        end
+        levels += 1
+    end
+    ty_n = 0
+    return any
+end
+
+-- the names behind the point at column p of the cursor's line
+function cp_point(byte p)
+    pt_n = 0
+    bool good = true
+    bool more = true
+    byte q = p                  -- behind the part
+    while more and good do
+        if q > 0 and cur[q - 1] == ']' then
+            byte depth = 0
+            bool on = true
+            while q > 0 and on do
+                q -= 1
+                if cur[q] == ']' then depth += 1 end
+                if cur[q] == '[' then depth -= 1 end
+                on = depth > 0
+            end
+        end
+        byte e = q
+        while q > 0 and is_name(cur[q - 1]) do q -= 1 end
+        if q == e or pt_n == 6 then
+            good = false
+        else
+            pt_a[pt_n] = q
+            pt_b[pt_n] = e
+            pt_n += 1
+            more = q > 0 and cur[q - 1] == '.'
+            if more then q -= 1 end
+        end
+    end
+    if good then
+        -- the first part
+        byte k = pt_n - 1
+        blen = pt_b[k] - pt_a[k]
+        byte i = 0
+        while i < blen do
+            lbuf[i] = cur[pt_a[k] + i]
+            i += 1
+        end
+        if word_is(0, blen, "sprite") then
+            lbuf[0] = 'S'
+            ty_set(0, 6)
+        elseif word_is(0, blen, "self") or word_is(0, blen, "super") then
+            class_here()
+        else
+            type_of(k)
+        end
+        while k > 0 and ty_n > 0 do
+            k -= 1
+            if not members(k) then ty_n = 0 end
+        end
+        if ty_n > 0 then
+            if members(255) then return end
+        end
+    end
+    -- not known: all that stands behind a point anywhere
+    it_start()
+    while it_next() do
+        byte skip = 255
+        if it_state == 0 and it_l == cy + 1 then skip = cx end
+        cp_scan(true, skip)
+    end
+    it_end()
+end
+
+-- ---------------------------------------------------------------- finishing
+
+-- the letters before the cursor into wbuf; where they begin
+function cp_word() -> byte
+    load_cur(cy)
+    byte a = cx
+    while a > 0 and is_name(cur[a - 1]) do a -= 1 end
+    nw = cx - a
+    if nw > 31 then nw = 31 end
+    byte i = 0
+    while i < nw do
+        wbuf[i] = small(cur[a + i])
+        i += 1
+    end
+    return a
+end
+
+-- is column c of the cursor's line in a comment or a text?
+function in_comment(byte c) -> bool
+    byte i = 0
+    byte q = 0
+    if lasm[lb + cy] ~= 0 then return true end
+    while i < c do
+        byte d = cur[i]
+        if q ~= 0 then
+            if d == q then
+                q = 0
+            elseif d == '\\' then
+                i += 1
+            end
+        elseif d == '"' or d == 39 then
+            q = d
+        elseif d == '-' and i + 1 < cur_len and cur[i + 1] == '-' then
+            return true
+        end
+        i += 1
+    end
+    return q ~= 0
+end
+
+function cp_gather()
+    byte a = cp_word()
+    br_n = 0
+    cp_more = false
+    nm_load()
+    if cp_field then
+        cp_point(a - 1)
+        return
+    end
+    it_start()
+    while it_next() do
+        byte skip = 255
+        if it_state == 0 and it_l == cy + 1 then skip = cx end
+        cp_scan(false, skip)
+    end
+    it_end()
+    cp_names()
+end
+
+-- the name of entry k instead of the letters
+function cp_accept(byte k)
+    byte e = br_order[k]
+    word o = word(e) * 64
+    byte n = br_key[e]
+    load_cur(cy)
+    byte a = cx - nw
+    bool func = n < br_len[e] and br_names[o + n] == '('
+    byte i = 0
+    while i < n do
+        tbuf[i] = br_names[o + i]
+        i += 1
+    end
+    if func and not (cx < cur_len and cur[cx] == '(') then
+        tbuf[n] = '('
+        n += 1
+        if br_names[o + n] == ')' then
+            tbuf[n] = ')'
+            n += 1
+        end
+    end
+    if word(cur_len) - nw + n > 255 then
+        set_msg("the line would be too long", C_ERR)
+        redraw_line = true
+        return
+    end
+    u_kind = 0
+    -- (one step for EXT Z)
+    u_newstep = true
+    if nw > 0 then ed_delete(cy, a, cy, cx) end
+    cx = a
+    src_kind = SRC_TBUF
+    if ed_insert(cy, a, n) then move_to(ed_l, ed_c) end
+    changed()
+    update_asm(cy, cy)
+end
+
+-- the box: below the cursor's line, or above it
+function cp_place()
+    byte i = 0
+    cp_w = 14
+    while i < br_n do
+        if br_len[br_order[i]] + 2 > cp_w then cp_w = br_len[br_order[i]] + 2 end
+        i += 1
+    end
+    cp_n = br_n
+    if cp_n > CP_ROWS then cp_n = CP_ROWS end
+    byte r = byte(cy - top) + TEXT_TOP
+    if r + cp_n < TEXT_TOP + TEXT_ROWS then cp_y = r + 1 else cp_y = r - cp_n end
+    byte c = cx - nw - left_ + GUTTER
+    if c > 0 then c -= 1 end
+    if c + cp_w > 79 then c = 79 - cp_w end
+    cp_x = c
+    br_first = 0
+    br_cur = 0
+end
+
+function cp_row(byte r)
+    byte k = br_first + (r - cp_y)
+    byte e = br_order[k]
+    word o = word(e) * 64
+    byte n = br_len[e]
+    byte colour = C_BOX * 2
+    if k == br_cur then colour = C_MENUHI * 2 end
+    build_text_row(r)
+    byte i = 0
+    while i < cp_w do
+        rowc[cp_x + i] = ' '
+        rowa[cp_x + i] = colour
+        if i > 0 and i <= n then rowc[cp_x + i] = br_names[o + i - 1] end
+        i += 1
+    end
+    -- more of them above or below
+    if r == cp_y and br_first > 0 then rowc[cp_x + cp_w - 1] = '^' end
+    if r == cp_y + cp_n - 1 and br_first + cp_n < br_n then rowc[cp_x + cp_w - 1] = '+' end
+    put_row(r)
+end
+
+function draw_cp()
+    byte i = 0
+    while i < cp_n do
+        cp_row(cp_y + i)
+        i += 1
+    end
+end
+
+function cp_close()
+    if not cp_open then return end
+    cp_open = false
+    mark_rows(cp_y, cp_y + cp_n - 1)
+end
+
+-- EXT SPACE; false: there is nothing to finish
+function cp_cmd() -> bool
+    if sel_on then return false end
+    byte a = cp_word()
+    if cx < cur_len and is_name(cur[cx]) then return false end
+    if in_comment(a) then return false end
+    cp_field = a > 0 and cur[a - 1] == '.'
+    if cp_field then
+        -- (3.5 and .. have no names behind them)
+        if a < 2 then return false end
+        byte c = cur[a - 2]
+        if not is_name(c) and c ~= ']' and c ~= ')' then return false end
+        if nw > 0 and is_digit(cur[a]) then return false end
+    else
+        if nw == 0 or is_digit(cur[a]) then return false end
+    end
+    cp_gather()
+    if br_n == 0 then return false end
+    if br_n == 1 then
+        cp_accept(0)
+        return true
+    end
+    scroll_to_cursor()
+    cp_place()
+    cp_open = true
+    hn = 0
+    h_line = 0xFFFF
+    redraw_line = true
+    box_dirty = true
+    return true
+end
+
+-- entry k is the selected one
+function cp_select(byte k)
+    byte f = br_first
+    byte old = br_cur
+    br_cur = k
+    if k < f then f = k end
+    if k >= f + cp_n then f = k - cp_n + 1 end
+    if f ~= br_first then
+        br_first = f
+        draw_cp()
+    else
+        cp_row(cp_y + (old - f))
+        cp_row(cp_y + (k - f))
+    end
+end
+
+-- a letter was typed: those that still fit
+function cp_filter()
+    byte i = 0
+    byte n = 0
+    while i < br_n do
+        byte e = br_order[i]
+        bool fits = br_key[e] >= nw
+        word o = word(e) * 64
+        byte k = 0
+        while fits and k < nw do
+            fits = small(br_names[o + k]) == wbuf[k]
+            k += 1
+        end
+        if fits then
+            br_order[n] = e
+            n += 1
+        end
+        i += 1
+    end
+    br_n = n
+end
+
+-- a key while the list is open; false: it closed the list and means what it
+-- always means
+function cp_key(word k) -> bool
+    if k == K_DOWN then
+        if br_cur + 1 < br_n then cp_select(br_cur + 1) else cp_select(0) end
+        return true
+    end
+    if k == K_UP then
+        if br_cur > 0 then cp_select(br_cur - 1) else cp_select(br_n - 1) end
+        return true
+    end
+    if k == K_PGDN then
+        if br_cur + CP_ROWS < br_n then cp_select(br_cur + CP_ROWS) else cp_select(br_n - 1) end
+        return true
+    end
+    if k == K_PGUP then
+        if br_cur > CP_ROWS then cp_select(br_cur - CP_ROWS) else cp_select(0) end
+        return true
+    end
+    cp_close()
+    if k == K_BREAK then return true end
+    if k == K_ENTER or k == K_EXT + ' ' or k == K_TAB then
+        cp_accept(br_cur)
+        return true
+    end
+    bool back = k == K_BS and nw > 0
+    if not back and not (k < 127 and k > 32 and is_name(byte(k))) then return false end
+    if back then backspace() else insert_char(byte(k)) end
+    cp_word()
+    if nw == 0 and not cp_field then return true end
+    if back or cp_more then cp_gather() else cp_filter() end
+    if br_n > 0 then
+        cp_place()
+        cp_open = true
+        box_dirty = true
+    end
+    return true
+end
+
+function cp_click(word r, word c)
+    if r >= cp_y and r < cp_y + cp_n and c >= cp_x and c < cp_x + cp_w then
+        byte k = br_first + byte(r - cp_y)
+        cp_close()
+        u_newstep = true
+        cp_accept(k)
+        u_step_end()
+        return
+    end
+    cp_close()
+end
+
+-- ---------------------------------------------------------------- the status line
+
+far byte hbuf[80]               -- what it says
+byte hn = 0                 -- its length, 0: nothing
+byte h_a = 0                -- this part comes next
+byte h_b = 0
+word h_line = 0xFFFF        -- the function it is about: where its name stands
+byte h_at = 0
+byte h_len = 0
+bool typed = false          -- the last key was a letter
+
+function h_put(byte c)
+    if hn < 66 then
+        hbuf[hn] = c
+        hn += 1
+    end
+end
+
+-- how the function cur[p..p + l) is written -> hbuf
+function h_find(byte p, byte l) -> bool
+    word q = 0
+    byte c0 = cur[p]
+    while q < nm_end do
+        bool f = ht[q] == 'f' and ht[q + 1] == c0
+        q += 1
+        if f and ht[q + l] == '(' then
+            byte i = 1
+            while i < l and ht[q + i] == cur[p + i] do i += 1 end
+            if i == l then
+                while q < nm_end and ht[q] ~= 10 do
+                    h_put(ht[q])
+                    q += 1
+                end
+                return true
+            end
+        end
+        while q < nm_end and ht[q] ~= 10 do q += 1 end
+        q += 1
+    end
+    -- one of the open files
+    pt_a[0] = p
+    pt_b[0] = p + l
+    bool hit = false
+    it_start()
+    while not hit and it_next() do
+        if it_state == 2 then break end
+        if next_word(0) then
+            if wd_b - wd_a == 8 and word_is(wd_a, wd_b, "function") and next_word(wd_b) then
+                if is_part(wd_a, wd_b, 0) then
+                    hit = true
+                    nm_cut()
+                    byte i = wd_a
+                    while i < blen do
+                        h_put(lbuf[i])
+                        i += 1
+                    end
+                end
+            end
+        end
+    end
+    it_end()
+    return hit
+end
+
+-- the place of argument n in hbuf
+function h_arg(byte n)
+    byte i = 0
+    byte depth = 0
+    h_a = 0
+    h_b = 0
+    while i < hn and hbuf[i] ~= '(' do i += 1 end
+    i += 1
+    byte b = i
+    while i < hn do
+        byte c = hbuf[i]
+        if depth == 0 and (c == ',' or c == ')') then
+            if n == 0 then
+                while b < i and hbuf[b] == ' ' do b += 1 end
+                h_a = b
+                h_b = i
+                return
+            end
+            if c == ')' then return end
+            n -= 1
+            b = i + 1
+        elseif c == '(' then
+            depth += 1
+        elseif c == ')' then
+            depth -= 1
+        end
+        i += 1
+    end
+end
+
+-- names of the library that begin like the word before the cursor
+function h_names()
+    byte a = cp_word()
+    if nw < 2 or (cx < cur_len and is_name(cur[cx])) then return end
+    if a > 0 and cur[a - 1] == '.' then return end
+    byte i = 0
+    while i < len(CP_KEY) do
+        h_put(asc(CP_KEY, i))
+        i += 1
+    end
+    h_put(':')
+    byte n0 = hn
+    word p = 0
+    while p < nm_end and hn < 60 do
+        bool take = ht[p] ~= 'x' and small(ht[p + 1]) == wbuf[0]
+        p += 1
+        if take then
+            i = 1
+            while i < nw and small(ht[p + i]) == wbuf[i] do i += 1 end
+            take = i == nw and is_name(ht[p + nw])
+        end
+        if take then
+            byte l = 0
+            while is_name(ht[p + l]) do l += 1 end
+            if hn + l + 2 > 62 then
+                h_put(' ')
+                h_put('.')
+                h_put('.')
+                return
+            end
+            h_put(' ')
+            h_put(' ')
+            i = 0
+            while i < l do
+                h_put(ht[p + i])
+                i += 1
+            end
+        end
+        while p < nm_end and ht[p] ~= 10 do p += 1 end
+        p += 1
+    end
+    if hn == n0 then hn = 0 end
+end
+
+-- nothing was typed for a moment
+function cp_hint()
+    byte at_[8]
+    byte arg[8]
+    byte depth = 0
+    byte i = 0
+    byte b = 255                -- a name that ends here
+    byte was = hn
+    byte wasa = h_a
+    byte wasb = h_b
+    byte call = 255
+    byte n = 0
+    load_cur(cy)
+    h_a = 0
+    h_b = 0
+    if in_comment(cx) then
+        hn = 0
+        h_line = 0xFFFF
+    else
+        while i < cx do
+            byte c = cur[i]
+            if is_name(c) then
+                b = i
+                while i < cx and is_name(cur[i]) do i += 1 end
+            else
+                if c == '"' or c == 39 then
+                    i += 1
+                    while i < cx and cur[i] ~= c do
+                        if cur[i] == '\\' then i += 1 end
+                        i += 1
+                    end
+                elseif c == '(' or c == '[' or c == '{' then
+                    if depth < 8 then
+                        at_[depth] = 255
+                        if c == '(' then at_[depth] = b end
+                        arg[depth] = 0
+                        depth += 1
+                    end
+                elseif c == ')' or c == ']' or c == '}' then
+                    if depth > 0 then depth -= 1 end
+                elseif c == ',' and depth > 0 then
+                    arg[depth - 1] += 1
+                end
+                b = 255
+                i += 1
+            end
+        end
+        -- the innermost call
+        while depth > 0 and call == 255 do
+            depth -= 1
+            if at_[depth] ~= 255 then
+                -- (not `while (`)
+                i = at_[depth]
+                blen = 0
+                while is_name(cur[i]) do
+                    lbuf[blen] = cur[i]
+                    blen += 1
+                    i += 1
+                end
+                if word_kind(0, blen) ~= C_KEY then
+                    call = at_[depth]
+                    n = arg[depth]
+                end
+            end
+        end
+        if call ~= 255 then
+            byte l = 0
+            while call + l < cur_len and is_name(cur[call + l]) do l += 1 end
+            if h_line ~= cy or h_at ~= call or h_len ~= l then
+                hn = 0
+                h_line = cy
+                h_at = call
+                h_len = l
+                nm_load()
+                h_find(call, l)
+                load_cur(cy)
+            end
+            if hn > 0 then h_arg(n) end
+        else
+            hn = 0
+            h_line = 0xFFFF
+            if typed then
+                nm_load()
+                h_names()
+            end
+        end
+    end
+    if hn ~= was or h_a ~= wasa or h_b ~= wasb or hn > 0 then redraw_line = true end
+end
+
+function h_draw()
+    byte i = 0
+    while i < hn do
+        rowc[1 + i] = hbuf[i]
+        if i >= h_a and i < h_b then rowa[1 + i] = C_MENUHI * 2 end
+        i += 1
+    end
+    row_num(70, 4, cy + 1, C_STATUS)
+    rowc[74] = ':'
+    byte w = 3
+    if cx < 99 then w = 2 end
+    if cx < 9 then w = 1 end
+    row_num(75, w, word(cx) + 1, C_STATUS)
+end

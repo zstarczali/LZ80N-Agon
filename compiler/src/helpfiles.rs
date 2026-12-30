@@ -5,6 +5,8 @@
 //! * `01.txt` ... the language reference (`docs/help/*.md`), then the manual,
 //!   a file for each chapter, with consecutive numbers.
 //! * `99.txt` every word of the reference with what it does, A to Z.
+//! * `names.txt` every name with its signature, for the IDE's code completion
+//!   (see selfhost/complete.lz80n).
 //! * `words.txt` a line `word NN LLLL` for each word: the topic and the line
 //!   (from 0) that describe it, for the help of the word under the cursor.
 //!
@@ -199,6 +201,43 @@ fn manual_topics(md: &str) -> Vec<Topic> {
     out
 }
 
+/// The names the IDE finishes: `f` and the signature of a function, `c` a
+/// constant, `k` another word; then what a hardware sprite has, as a struct
+/// (lines with `x`).
+fn names_file(words: &[Word]) -> String {
+    let mut list: Vec<String> = words
+        .iter()
+        // (what stands behind the point of a sprite is no name of its own)
+        .filter(|w| w.name.len() > 1 && !SPRITE.contains(&format!("function {}(", w.name)))
+        .map(|w| {
+            let sig = ascii(&w.signature);
+            if sig[w.name.len()..].starts_with('(') {
+                format!("f{sig}")
+            } else if w.name == w.name.to_uppercase() {
+                format!("c{}", w.name)
+            } else {
+                format!("k{}", w.name)
+            }
+        })
+        .collect();
+    list.sort_by_key(|l| l[1..].to_lowercase());
+    list.extend(SPRITE.lines().map(|l| format!("x{l}")));
+    list.join("\n") + "\n"
+}
+
+const SPRITE: &str = "struct Sprite
+    word x, y
+    byte pattern, palette, scale, id, cols, rows
+    bool mirror_x, mirror_y, rotate, visible
+    function position(x, y)
+    function show(pattern)
+    function hide()
+    function update()
+    function compose(cols, rows)
+    function attach(dx, dy, pattern)
+    function overlaps(other) -> bool
+end";
+
 /// The files of `lib/help/`: (name, text). `manual` is the manual without
 /// what is about the PC.
 pub fn help_files(manual: &str) -> Vec<(String, String)> {
@@ -254,6 +293,7 @@ pub fn help_files(manual: &str) -> Vec<(String, String)> {
 
     let mut list: Vec<String> = words.iter().map(|w| format!("{} {:02} {:04}", w.name, w.topic, w.line)).collect();
     list.push(String::new());
+    let names = names_file(&words);
     // the keys have a table of their own
     words.retain(|w| !w.name.starts_with("KEY_"));
     words.sort_by_key(|w| (w.name.to_lowercase(), w.name.clone()));
@@ -266,6 +306,7 @@ pub fn help_files(manual: &str) -> Vec<(String, String)> {
         out.push((format!("{:02}.txt", i + 1), text(&t.lines)));
     }
     out.push(("99.txt".to_string(), text(&index)));
+    out.push(("names.txt".to_string(), names));
     out.push(("words.txt".to_string(), list.join("\n")));
     out
 }
@@ -312,7 +353,7 @@ mod tests {
     pub fn check(files: &[(String, String)]) {
         for (name, text) in files {
             assert!(text.is_ascii(), "{name}");
-            if name == "words.txt" {
+            if name == "words.txt" || name == "names.txt" {
                 continue;
             }
             let lines: Vec<&str> = text.lines().collect();
@@ -333,11 +374,11 @@ mod tests {
         check(&files);
         let text = |n: &str| &files.iter().find(|f| f.0 == n).unwrap_or_else(|| panic!("no {n}")).1;
         // the numbers have no gaps
-        for i in 0..files.len() - 2 {
+        for i in 0..files.len() - 3 {
             text(&format!("{i:02}.txt"));
         }
         // the contents name every topic
-        assert_eq!(text("00.txt").lines().filter(|l| l.starts_with(LINK)).count(), files.len() - 2);
+        assert_eq!(text("00.txt").lines().filter(|l| l.starts_with(LINK)).count(), files.len() - 3);
         assert!(text("00.txt").contains("9. Strings"));
         // every word's line describes it
         for l in text("words.txt").lines() {

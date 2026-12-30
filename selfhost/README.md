@@ -120,6 +120,12 @@ variables.
   project's name is the last line of `ide.ses`. `ide.exp` exists while a
   program is compiled for export; `ide.view` while a picture or a sound is
   shown, by a small program written into `in.lz80n`.
+* `complete.lz80n` (included; the same file for the Next and the Agon): finishing
+  names (EXT SPACE; TAB on the Agon) and the hint in the status line. The names
+  of the library come from `lib/help/names.txt` (`compiler/src/helpfiles.rs`),
+  loaded into the memory of the manual's topic; what the included files define
+  is put behind them. The list uses the arrays of the file browser, so that no
+  more far memory is needed.
 * `IDE_VERSION` in `ide.lz80n` is the IDE's version, independent of the
   language's (`lib/version.txt`).
 * `ide.key`: when it exists its bytes are the keys (`$80` + a letter =

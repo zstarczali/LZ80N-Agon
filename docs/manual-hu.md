@@ -9,7 +9,7 @@ amely közvetlenül fut az Agonon vagy emulátorban. Nincs interpreter, nincs
 virtuális gép és nincs szemétgyűjtő: amit leírsz, az eZ80 utasításokká
 válik.
 
-Ez a kézikönyv a nyelvet és a könyvtárait az 1.10.1-es verzió állapota szerint
+Ez a kézikönyv a nyelvet és a könyvtárait az 1.10.2-es verzió állapota szerint
 írja le (lásd [`CHANGELOG.md`](../CHANGELOG.md)). Az angol változat: [`manual-en.md`](manual-en.md). A tömör műszaki
 specifikáció: [`spec.md`](spec.md).
 
@@ -2047,7 +2047,9 @@ Nyitóképpel indul (Help -> About újra megmutatja).
 | Backspace / Delete | törlés visszafelé / előre |
 | F10 | a menük |
 | Esc | mégse |
-| Tab / Shift + Tab | a sorok beljebb / kijjebb húzása |
+| Tab | a kurzor előtti név befejezése; máshol a sorok beljebb húzása |
+| Shift + Tab | a sorok kijjebb húzása |
+| Ctrl + SPACE | a kurzor előtti név befejezése |
 | F1 | a kézikönyv a kurzor alatti szónál |
 | Ctrl + N O S Q | új, megnyitás (fájlböngésző), mentés, bezárás |
 | Ctrl + Shift + Q | kilépés a MOS-ba |
@@ -2101,6 +2103,15 @@ záró zárójel visszaugrik a blokkja behúzására. Az Edit -> Indent (Tab) é
 Unindent (Shift+Tab) a kijelölés (vagy a kurzor sorának) sorait 4 szóközzel
 mozgatja; az Edit -> Comment (Ctrl+-) `-- `-t tesz eléjük, vagy elveszi,
 ha mindegyiken ott van.
+
+**Nevek befejezése.** A Tab (vagy Ctrl+SPACE) egy név első betűi után beírja a többit, vagy
+listát mutat az így kezdődő nevekről, a függvényeket a paramétereikkel: a
+kurzorbillentyűk választanak, az ENTER beírja, további betűkre a lista
+szűkül, az Esc bezárja. Ismeri a könyvtárat, a megnyitott fájlokat és amit azok
+beszúrnak (`include`), pont után pedig a változó mezőit és metódusait. Ha egy
+pillanatra megállsz a gépeléssel, az utolsó sor megmutatja, mit vár a kurzor
+körüli függvény (a soron következő paraméter kiemelve), vagy a könyvtár így
+kezdődő neveit. Ahol nem kezdődik név, a Tab behúzza a sort.
 
 **Keresés.** A Find (Ctrl+F) kijelöli a találatot (gépeléssel felülírható);
 a Ctrl+J és a Ctrl+P a következőt és az előzőt keresi, a szöveg végén
