@@ -4,7 +4,7 @@
 
 The language and the compiler are those of 1.10.1.
 
-**IDE 2.1.0.**
+**IDE 2.1.1.**
 
 * It finishes names. Tab, or Ctrl + SPACE behind the first letters writes the rest, or
   opens a list below the line: the functions of the library with what they
@@ -12,6 +12,8 @@ The language and the compiler are those of 1.10.1.
   point the fields and methods of the variable. Also Edit -> Finish name. Where no name begins, Tab indents as before.
 * The status line shows what the function around the cursor wants and marks the
   next argument, or names of the library that begin like the word.
+* The menus, the box Help -> Keys and the messages name the keys of the Agon's
+  keyboard: Ctrl, Shift, Tab and Esc instead of the Next's EXT, CAPS and BREAK.
 
 ## 1.10.1 — 2026-12-29
 
