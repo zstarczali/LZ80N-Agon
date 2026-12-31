@@ -133,7 +133,7 @@ fn selfhost_ide_splash() {
     let mut cpu = ide_cpu(&[("lib/version.txt", b"9.8.7\n")]);
     cpu.run_frames(30).unwrap();
     let screen = cpu.vdp.text();
-    assert!(screen.contains("IDE 2.1.0 - LZ80N 9.8.7"), "{screen}");
+    assert!(screen.contains("IDE 2.1.1 - LZ80N 9.8.7"), "{screen}");
     // a box over the editor: the menu bar and the status line around it
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"), "{}", ide_row(&cpu, 0));
 
@@ -149,6 +149,25 @@ fn selfhost_ide_splash() {
     assert!(ide_row(&cpu, 2).contains("Open"), "{}", ide_row(&cpu, 2));
     let hi: Vec<u8> = (1..6).map(|r| ide_attr(&cpu, r, 2)).collect();
     assert_eq!(hi, [33, 29, 33, 33, 33], "item 2 highlighted");
+}
+
+/// Menus, Help -> Keys and messages name the keys of a PC keyboard, not the Next's.
+#[test]
+fn selfhost_ide_names_its_keys() {
+    let src = include_str!("../../selfhost/ide.lz80n").to_string() + include_str!("../../selfhost/project.lz80n");
+    for l in src.lines().filter(|l| !l.trim_start().starts_with("--")) {
+        for s in l.split('"').skip(1).step_by(2) {
+            assert!(!["EXT", "BREAK", "CAPS+", "SYM+"].iter().any(|w| s.contains(w) && s != "EXT"), "{l}");
+        }
+    }
+    // the Edit menu: Unindent is the longest item and must fit its box
+    let cpu = ide_run_files(&[("ide.key", &[7, 4])]);
+    let text = cpu.vdp.text();
+    assert!(text.contains("Unindent      Ctrl+Shift+T"), "{text}");
+    assert!(text.contains("Finish name   Tab"), "{text}");
+    let (row, line) = text.lines().enumerate().find(|(_, l)| l.contains("Unindent")).unwrap();
+    let end = line.chars().position(|c| c == 'U').unwrap() + 25;
+    assert_eq!(ide_attr(&cpu, row, end), ide_attr(&cpu, row, end - 20), "{text}");
 }
 
 /// Edit -> Format code (EXT I): the blocks indented, the line ends trimmed,
@@ -598,7 +617,7 @@ fn selfhost_ide_files() {
     k2.extend([XK | b'2', XK | b'q']);
     let cpu = ide_run(&files, &k2);
     assert!(ide_row(&cpu, 13).contains("Save the changes to (new)?"), "{}", ide_row(&cpu, 13));
-    assert!(ide_row(&cpu, 15).contains("[Y] Yes   [N] No   [BREAK] Cancel"), "{}", ide_row(&cpu, 15));
+    assert!(ide_row(&cpu, 15).contains("[Y] Yes   [N] No   [Esc] Cancel"), "{}", ide_row(&cpu, 15));
     // N: dropped (b.txt opens, the next one)
     let mut k3 = k2.clone();
     k3.push(b'n');

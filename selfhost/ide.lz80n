@@ -754,7 +754,7 @@ function line_len(word l) -> byte
 end
 
 -- ---------------------------------------------------------------- bookmarks
--- up to 8 lines of each file (EXT 9 sets / clears, EXT 0 goes to the next)
+-- up to 8 lines of each file (Ctrl+9 sets / clears, EXT 0 goes to the next)
 
 const NBM = 8
 word bmk[32]                -- file b: bmk[b * 8 ..]; 0xFFFF: none
@@ -1495,7 +1495,7 @@ function draw_status()
         if extend then row_text(24, "EXT", C_STATUS) end
         if marking then row_text(28, "MARK", C_STATUS) end
         if rp_on then
-            row_text(34, "Replace? Y yes  N no (next)  A all  BREAK stop", C_MENUKEY)
+            row_text(34, "Replace? Y yes  N no (next)  A all  Esc stop", C_MENUKEY)
         elseif message ~= "" then
             byte mc = msg_colour
             row_text(34, message, mc)
@@ -1509,56 +1509,56 @@ end
 -- the open menu: a box below its name, or the pop-up menu of the right
 -- button at the mouse arrow; the items are command numbers (run_item)
 function item_text(byte it) -> string
-    if it == 0 then return "New           EXT N" end
-    if it == 1 then return "Open...       EXT O" end
-    if it == 2 then return "Save          EXT S" end
+    if it == 0 then return "New           Ctrl+N" end
+    if it == 1 then return "Open...       Ctrl+O" end
+    if it == 2 then return "Save          Ctrl+S" end
     if it == 3 then return "Save as..." end
-    if it == 4 then return "Cut           EXT X" end
-    if it == 5 then return "Copy          EXT C" end
-    if it == 6 then return "Paste         EXT V" end
-    if it == 7 then return "Select all    EXT A" end
-    if it == 8 then return "Mark          EXT M" end
-    if it == 9 then return "Delete line   EXT K" end
-    if it == 10 then return "Find...       EXT F" end
-    if it == 11 then return "Find next     EXT J" end
-    if it == 12 then return "Go to line... EXT G" end
-    if it == 13 then return "Compile       EXT B" end
-    if it == 14 then return "Compile & run EXT R" end
+    if it == 4 then return "Cut           Ctrl+X" end
+    if it == 5 then return "Copy          Ctrl+C" end
+    if it == 6 then return "Paste         Ctrl+V" end
+    if it == 7 then return "Select all    Ctrl+A" end
+    if it == 8 then return "Mark          Ctrl+M" end
+    if it == 9 then return "Delete line   Ctrl+K" end
+    if it == 10 then return "Find...       Ctrl+F" end
+    if it == 11 then return "Find next     Ctrl+J" end
+    if it == 12 then return "Go to line... Ctrl+G" end
+    if it == 13 then return "Compile       Ctrl+B" end
+    if it == 14 then return "Compile & run Ctrl+R" end
     if it == 15 then return "Keys" end
     if it == 16 then return "About" end
-    if it == 18 then return "Build output  EXT L" end
+    if it == 18 then return "Build output  Ctrl+L" end
     if it == 19 then return "Language manual" end
-    if it == 20 then return "Format code   EXT I" end
-    if it == 21 then return "Undo          EXT Z" end
-    if it == 22 then return "Redo          EXT Y" end
+    if it == 20 then return "Format code   Ctrl+I" end
+    if it == 21 then return "Undo          Ctrl+Z" end
+    if it == 22 then return "Redo          Ctrl+Y" end
     if it == 23 then return "Recent files..." end
-    if it == 24 then return "Close         EXT Q" end
-    if it == 25 then return "Next file     EXT W" end
+    if it == 24 then return "Close         Ctrl+Q" end
+    if it == 25 then return "Next file     Ctrl+W" end
     if it == 26 then return "Save all" end
-    if it == 27 then return "Find previous EXT P" end
-    if it == 28 then return "Replace...    EXT E" end
+    if it == 27 then return "Find previous Ctrl+P" end
+    if it == 28 then return "Replace...    Ctrl+E" end
     if it == 29 then
         if find_case then return "Match case: on" end
         return "Match case: off"
     end
-    if it == 30 then return "Indent        EXT T" end
-    if it == 31 then return "Unindent      EXT CAPS+T" end
-    if it == 32 then return "Comment       EXT -" end
-    if it == 33 then return "Definition    EXT D" end
-    if it == 34 then return "Functions...  EXT U" end
-    if it == 35 then return "Bookmark      EXT 9" end
-    if it == 36 then return "Next bookmark EXT 0" end
-    if it == 39 then return "Save project  EXT CAPS+P" end
+    if it == 30 then return "Indent        Ctrl+T" end
+    if it == 31 then return "Unindent      Ctrl+Shift+T" end
+    if it == 32 then return "Comment       Ctrl+-" end
+    if it == 33 then return "Definition    Ctrl+D" end
+    if it == 34 then return "Functions...  Ctrl+U" end
+    if it == 35 then return "Bookmark      Ctrl+9" end
+    if it == 36 then return "Next bookmark Ctrl+0" end
+    if it == 39 then return "Save project  Ctrl+Shift+P" end
     if it == 40 then return "Close project" end
-    if it == 41 then return "Main program  EXT CAPS+M" end
-    if it == 42 then return "Export        EXT CAPS+E" end
-    if it == 43 then return "In all files  EXT CAPS+F" end
-    if it == 44 then return "File in line  EXT CAPS+O" end
-    if it == 45 then return "Finish name   TAB" end
-    if it == 37 then return "Exit          EXT CAPS+Q" end
+    if it == 41 then return "Main program  Ctrl+Shift+M" end
+    if it == 42 then return "Export        Ctrl+Shift+E" end
+    if it == 43 then return "In all files  Ctrl+Shift+F" end
+    if it == 44 then return "File in line  Ctrl+Shift+O" end
+    if it == 45 then return "Finish name   Tab" end
+    if it == 37 then return "Exit          Ctrl+Shift+Q" end
     if it == 38 then
-        if ROWS == 60 then return "28 lines      EXT 5" end
-        return "58 lines      EXT 5"
+        if ROWS == 60 then return "28 lines      Ctrl+5" end
+        return "58 lines      Ctrl+5"
     end
     return ""
 end
@@ -1567,7 +1567,7 @@ byte menu_order[45] = {0, 1, 23, 2, 3, 26, 24, 25, 39, 40, 37, 21, 22, 4, 5, 6, 
 byte menu_first[6] = {0, 11, 25, 37, 42, 45}
 byte popup_items[8] = {21, 4, 5, 6, 7, 10, 33, 13}
 const NPOPUP = 8
-const BOXW = 26
+const BOXW = 28
 bool menu_open = false
 bool popup = false
 byte menu_cur = 0
@@ -1664,23 +1664,21 @@ bool help_open = false
 const NHELP = 25
 function help_line(byte i) -> string
     if i == 0 then return "LZ80N IDE - keys" end
-    if i == 2 then return "CAPS+5 6 7 8     cursor left down up right" end
-    if i == 3 then return "CAPS+3 / CAPS+4  page up / page down" end
-    if i == 4 then return "CAPS+0 / CAPS+9  delete back / forward" end
-    if i == 5 then return "CAPS+1 (EDIT)    menus    CAPS+SPACE  cancel (BREAK)" end
-    if i == 6 then return "SYM+Q W E A S D F G  [ ] ^ ~ | \\ { }   CAPS+2  caps lock" end
-    if i == 8 then return "EXTEND (CAPS+SYM), then:" end
-    if i == 9 then return "  N new  O open  S save  Q close  W next file  1-4 a file" end
-    if i == 10 then return "  Z undo  Y redo  X cut  C copy  V paste  K delete line" end
-    if i == 11 then return "  M mark (the cursor keys select)  A select all" end
-    if i == 12 then return "  T indent  CAPS+T unindent  - comment  SPACE finish name" end
-    if i == 13 then return "  F find  J next  P previous  E replace  G go to line" end
-    if i == 14 then return "  D definition  U functions  9 bookmark  0 next one" end
-    if i == 15 then return "  B compile  R compile & run  L build output" end
-    if i == 16 then return "  H the manual at the word  I format  5 28 / 58 rows" end
-    if i == 17 then return "  cursor left / right: start / end of the line" end
-    if i == 18 then return "  cursor up / down: start / end of the text" end
-    if i == 19 then return "  CAPS+  P project  M main  E export  F find in all  O open" end
+    if i == 2 then return "Cursor keys, Page Up / Down   move" end
+    if i == 3 then return "Home / End       start / end of the line, Ctrl+ the text" end
+    if i == 4 then return "F10  menus    Esc  cancel    F1  the manual at the word" end
+    if i == 5 then return "Tab  finish a name or indent    Shift+Tab  unindent" end
+    if i == 7 then return "Ctrl+" end
+    if i == 8 then return "  N new  O open  S save  Q close  W next  1-4 a file" end
+    if i == 9 then return "  Z undo  Y redo  X cut  C copy  V paste  K delete line" end
+    if i == 10 then return "  M mark (the cursor keys select)  A select all" end
+    if i == 11 then return "  T indent  - comment  I format  SPACE finish name" end
+    if i == 12 then return "  F find  J next  P previous  E replace  G go to line" end
+    if i == 13 then return "  D definition  U functions  9 bookmark  0 next one" end
+    if i == 14 then return "  B compile  R compile & run  L build output" end
+    if i == 15 then return "  H the manual at the word  5 28 / 58 rows" end
+    if i == 17 then return "Ctrl+Shift+" end
+    if i == 18 then return "  P project  M main  E export  F find all  O open  Q exit" end
     if i == 20 then return "Mouse: click to move the cursor, drag to select, double" end
     if i == 21 then return "click a word, a line number for the line, a tab for its" end
     if i == 22 then return "file; the right button: a menu; the wheel scrolls." end
@@ -3890,10 +3888,10 @@ function draw_ask()
             if t == "" then t = "(new)" end
             row_text(AK_X + 2, "Save the changes to " .. t .. "?", C_BOX)
         elseif i == 3 then
-            row_text(AK_X + 3, "[Y] Yes   [N] No   [BREAK] Cancel", C_BOX)
+            row_text(AK_X + 3, "[Y] Yes   [N] No   [Esc] Cancel", C_BOX)
             rowa[AK_X + 4] = C_MENUKEY * 2
             rowa[AK_X + 14] = C_MENUKEY * 2
-            put_attr_row(AK_X + 23, 5)
+            put_attr_row(AK_X + 23, 3)
         end
         put_row(r)
         i += 1
@@ -4263,7 +4261,7 @@ end
 -- which come back here
 function cmd_compile(bool run)
     if fname == "" then
-        set_msg("save the program first (EXT S)", C_ERR)
+        set_msg("save the program first (Ctrl+S)", C_ERR)
         redraw_line = true
         return
     end
@@ -4742,7 +4740,7 @@ function bm_toggle()
     i = 0
     while i < NBM and bmk[cb * NBM + i] ~= 0xFFFF do i += 1 end
     if i == NBM then
-        set_msg("8 bookmarks already (EXT 9 clears one)", C_ERR)
+        set_msg("8 bookmarks already (Ctrl+9 clears one)", C_ERR)
     else
         bmk[cb * NBM + i] = cy
         set_msg("bookmark set", C_STATUS)
@@ -4765,7 +4763,7 @@ function bm_next()
     end
     if best == 0xFFFF then best = first end
     if best == 0xFFFF then
-        set_msg("no bookmarks (EXT 9 sets one)", C_STATUS)
+        set_msg("no bookmarks (Ctrl+9 sets one)", C_STATUS)
         redraw_line = true
         return
     end
@@ -5486,9 +5484,9 @@ function draw_browser()
                     row_text(BR_X + 1, "Open: " .. d, C_BOX)
                 end
             elseif br_mode >= 2 then
-                row_text(BR_X + 1, "ENTER go to it  BREAK cancel  a letter: jump", C_BOX)
+                row_text(BR_X + 1, "ENTER go to it  Esc cancel  a letter: jump", C_BOX)
             else
-                row_text(BR_X + 1, "ENTER open  BREAK cancel  a letter: jump", C_BOX)
+                row_text(BR_X + 1, "ENTER open  Esc cancel  a letter: jump", C_BOX)
             end
         else
             br_entry_row(br_first + byte(r - BR_Y - 1))
@@ -6193,7 +6191,7 @@ byte agon_fig[384] = {
 }
 
 -- the IDE has a version of its own, whatever the version of the language is
-const IDE_VERSION = "2.1.0"
+const IDE_VERSION = "2.1.1"
 
 -- the version of the compiler (lib/version.txt)
 function version_text() -> string
