@@ -10,7 +10,7 @@ interpreter, no virtual machine and no garbage collector: what you write
 becomes eZ80 instructions.
 
 This manual describes the language and its libraries as implemented in
-version 1.10.1 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
+version 1.10.2 (see [`CHANGELOG.md`](../CHANGELOG.md)). A Hungarian translation is in [`manual-hu.md`](manual-hu.md).
 The compact technical specification is [`spec.md`](spec.md).
 
 **New in 1.10.0:**
@@ -2018,7 +2018,9 @@ IDE has one of its own, whatever the version of the language is.
 | Backspace / Delete | delete back / forward |
 | F10 | the menus |
 | Esc | cancel |
-| Tab / Shift + Tab | indent / unindent the lines |
+| Tab | finish the name before the cursor; elsewhere indent the lines |
+| Shift + Tab | unindent the lines |
+| Ctrl + SPACE | finish the name before the cursor |
 | F1 | the manual at the word under the cursor |
 | Ctrl + N O S Q | new, open (the file browser), save, close |
 | Ctrl + Shift + Q | exit to MOS |
@@ -2070,6 +2072,15 @@ typed alone on a line goes back to the indentation of its block. Edit ->
 Indent (Tab) and Unindent (Shift+Tab) move the lines of the selection (or
 the cursor's line) by 4 spaces; Edit -> Comment (Ctrl+-) puts `-- ` before
 them, or takes it away when they all have it.
+
+**Finishing names.** Tab (or Ctrl+SPACE) behind the first letters of a name writes the rest,
+or shows a list of the names that begin like this, functions with what they
+want: the cursor keys choose, ENTER takes one, more letters make the list
+shorter, Esc closes it. It knows the library, the open files and what they
+include, and behind a point the fields and methods of the variable. When you
+stop typing for a moment, the last row shows what the function around the
+cursor wants, with the next argument marked, or names of the library that
+begin like the word. Where no name begins, Tab indents the line.
 
 **Search.** Find (Ctrl+F) selects the match (typing replaces it); Ctrl+J
 and Ctrl+P find the next and the previous one, around the end of the text.

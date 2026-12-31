@@ -133,7 +133,7 @@ fn selfhost_ide_splash() {
     let mut cpu = ide_cpu(&[("lib/version.txt", b"9.8.7\n")]);
     cpu.run_frames(30).unwrap();
     let screen = cpu.vdp.text();
-    assert!(screen.contains("IDE 2.0.0 - LZ80N 9.8.7"), "{screen}");
+    assert!(screen.contains("IDE 2.1.0 - LZ80N 9.8.7"), "{screen}");
     // a box over the editor: the menu bar and the status line around it
     assert!(ide_row(&cpu, 0).contains("LZ80N IDE"), "{}", ide_row(&cpu, 0));
 
@@ -831,6 +831,86 @@ fn selfhost_ide_navigate() {
 }
 
 
+/// EXT SPACE finishes names: from the library, the program, an included file, the fields behind
+/// a point; the status line shows what a function wants.
+#[test]
+fn selfhost_ide_completion() {
+    let main = "include \"part.lz80n\"\nstruct Player\n    fixed xpos, ypos\n    byte lives\nend\nclass Ship extends Player\n    Player partner\n    function shoot(byte how)\n        self.lives = how\n    end\nend\nfunction fly_away(byte speed, string why) -> bool\n    return true\nend\nPlayer hero\nShip ship[3]\n-- fly_in_comment\n\n";
+    let part = "const FLY_HIGH = 5\nfunction flying(byte a)\nend\nstruct Rock\n    byte weight\nend\n";
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
+    let names = &help.iter().find(|h| h.0.ends_with("names.txt")).unwrap().1;
+    let ses: &[u8] = b"p.lz80n\n0\n0\n0\n0\n";
+    let files = [("p.lz80n", main.as_bytes()), ("part.lz80n", part.as_bytes()), ("lib/help/names.txt", names.as_bytes()), ("ide.ses", ses), ("ide.hint", b"1")];
+    let run = |text: &str, keys: &[u8]| {
+        let mut k = vec![XK | K_DOWN];
+        k.extend(text.bytes());
+        k.extend(keys);
+        ide_run(&files, &k)
+    };
+    let line = |text: &str, keys: &[u8]| {
+        let mut k = keys.to_vec();
+        k.push(XK | b's');
+        let cpu = run(text, &k);
+        ide_file(&cpu, "p.lz80n").trim_end().lines().last().unwrap().to_string()
+    };
+    let sp = XK | b' ';
+    // one name only; with ( and, when the function wants nothing, )
+    assert_eq!(line("layer2_cle", &[sp]), "layer2_clear(");
+    assert_eq!(line("vsy", &[sp]), "vsync()");
+    assert_eq!(line("key_spa", &[sp]), "KEY_SPACE");
+    // a list: fly_away, FLY_HIGH, flying
+    assert_eq!(line("fly", &[sp, 13]), "fly_away(");
+    assert_eq!(line("fly", &[sp, K_DOWN, 13]), "FLY_HIGH");
+    assert_eq!(line("fly", &[sp, K_UP, sp]), "flying(");
+    assert_eq!(line("fl", &[sp, b'y', b'i', 13]), "flying(");
+    assert_eq!(line("fly", &[sp, K_BRK, b'x']), "flyx");
+    assert_eq!(line("flyi", &[sp, XK | b'z']), "flyi");
+    // behind a point
+    assert_eq!(line("hero.x", &[sp]), "hero.xpos");
+    assert_eq!(line("hero.", &[sp, K_DOWN, 13]), "hero.xpos");
+    assert_eq!(line("ship[1].pa", &[sp]), "ship[1].partner");
+    assert_eq!(line("ship[1].partner.y", &[sp]), "ship[1].partner.ypos");
+    assert_eq!(line("ship[2].sh", &[sp]), "ship[2].shoot(");
+    assert_eq!(line("sprite[0].mirror_x = sprite[1].overl", &[sp]), "sprite[0].mirror_x = sprite[1].overlaps(");
+    assert_eq!(line("--layer2_cle", &[sp]), "--layer2_cle");
+    // TAB: the same, but where no name begins it indents the line
+    assert_eq!(line("vsy", &[11]), "vsync()");
+    assert_eq!(line("fly", &[11, 11]), "fly_away(");
+    assert_eq!(line("x = 5", &[11]), "    x = 5");
+    // the list on the screen
+    let cpu = run("fly", &[sp]);
+    let r = (0..30).find(|&r| ide_row(&cpu, r).ends_with(" fly")).expect("no line");
+    let rows: Vec<String> = (1..4).map(|i| ide_row(&cpu, r + i)).collect();
+    assert!(rows[0].contains(" fly_away(byte speed, string why) -> bool"), "{rows:?}");
+    assert!(rows[1].contains(" FLY_HIGH"), "{rows:?}");
+    assert!(rows[2].contains(" flying(byte a)"), "{rows:?}");
+    // gone again, it leaves nothing behind; the same screen as after typing the name
+    let screen = |text: &str, keys: &[u8]| {
+        let cpu = run(text, keys);
+        (0..30).map(|r| ide_row(&cpu, r) + "\n").collect::<String>()
+    };
+    let up = [XK | K_UP, 13, K_UP];
+    for start in [&[][..], &up[..]] {
+        let typed = |t: &[u8]| [start, t].concat();
+        assert_eq!(screen("", &typed(&[b'f', b'l', sp, b'y', K_BS, b'y', b'i', 13])), screen("", &typed(b"flying(")));
+    }
+    // the status line: what a function wants, the next part marked; names of the library
+    let st = |text: &str| run(text, &[]);
+    let cpu = st("plot(1, ");
+    let s = ide_row(&cpu, STATUS);
+    println!("{s}");
+    assert!(s.starts_with(" plot("), "{s}");
+    let c = s.find(',').unwrap() + 2;
+    assert_eq!((ide_attr(&cpu, STATUS, c - 3), ide_attr(&cpu, STATUS, c)), (30, 29));
+    let s = ide_row(&st("if fly_away(3, "), STATUS);
+    assert!(s.starts_with(" fly_away(byte speed, string why) -> bool"), "{s}");
+    let s = ide_row(&st("flying("), STATUS);
+    assert!(s.starts_with(" flying(byte a)"), "{s}");
+    let s = ide_row(&st("layer2_"), STATUS);
+    println!("{s}");
+    assert!(s.contains(":  layer2_"), "{s}");
+}
+
 /// The keyboard through MOS's key events (the handler set with
 /// mos_setkbvector): letters, symbols, shifted letters, the cursor keys,
 /// BACKSPACE and ENTER.
@@ -1105,4 +1185,18 @@ fn selfhost_ide_long_lines_chunks() {
     let first: String = (0..130u32).map(|i| (b'a' + (i % 26) as u8) as char).collect();
     let want = format!("{first}one\ntwo{}\nthree\n", "z".repeat(130));
     assert_eq!(ide_file(&cpu, "p.txt"), want, "status: {}", ide_row(&cpu, STATUS));
+}
+
+#[test]
+#[ignore]
+fn speed_of_completion() {
+    let help: Vec<(String, String)> = crate::ide_help().into_iter().map(|(n, t)| (format!("lib/help/{n}"), t)).collect();
+    let names = &help.iter().find(|h| h.0.ends_with("names.txt")).unwrap().1;
+    for (n, times) in [("shooter", 1usize), ("shooter x 3", 3)] {
+        let src = include_str!("../../examples/shooter.lz80n").replace('\r', "").repeat(times) + "\n\n";
+        let files = [("p.lz80n", src.as_bytes()), ("lib/help/names.txt", names.as_bytes()), ("ide.ses", b"p.lz80n\n0\n0\n0\n0\n" as &[u8])];
+        let t = |keys: &[u8]| ide_run(&files, keys).cycles as f64 / 18_432_000.0;
+        let (a, b, c) = (t(&[XK | K_DOWN, b's']), t(&[XK | K_DOWN, b's', XK | b' ']), t(&[XK | K_DOWN, b's', XK | b' ', K_BRK, XK | b' ']));
+        println!("{n}: {} lines, first {:.2} s, then {:.2} s", src.lines().count(), b - a, c - b);
+    }
 }
